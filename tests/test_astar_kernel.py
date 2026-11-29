@@ -177,7 +177,81 @@ def test_kernel_fallback_paths():
     print('astar kernel fallback OK')
 
 
+def test_kill_switch_takes_effect_without_reset():
+    # #255(a): AIR_ASTAR_KERNEL=0 must be honoured even after the
+    # library has been loaded and cached -- the switch is checked
+    # before the load cache, so no reset is needed for it to bite.
+    try:
+        import pcbnew  # noqa: F401
+        import astar_kernel as ak
+    except Exception:
+        print('SKIP kill switch: no pcbnew'); return
+    if not _ensure_kernel(ak):
+        print('SKIP kill switch: kernel unavailable'); return
+    saved = os.environ.get('AIR_ASTAR_KERNEL')
+    try:
+        os.environ.pop('AIR_ASTAR_KERNEL', None)
+        assert ak.available()
+        os.environ['AIR_ASTAR_KERNEL'] = '0'
+        assert not ak.available(), 'kill switch ignored once the library is cached'
+        os.environ.pop('AIR_ASTAR_KERNEL', None)
+        assert ak.available()
+    finally:
+        if saved is None: os.environ.pop('AIR_ASTAR_KERNEL', None)
+        else: os.environ['AIR_ASTAR_KERNEL'] = saved
+        ak.reset_for_tests()
+
+
+def test_candidates_carry_platform_library_names():
+    # #255(c): the candidate list follows the platform -- .dll on
+    # Windows, .dylib on macOS, .so elsewhere.
+    try:
+        import astar_kernel as ak
+    except Exception:
+        print('SKIP candidates: no astar_kernel'); return
+    saved = os.environ.pop('AIR_ASTAR_KERNEL_SO', None)
+    saved_name, saved_platform = os.name, sys.platform
+    try:
+        base = [os.path.basename(p) for p in ak._candidates()]
+        assert '_astar_kernel.so' in base, base
+        os.name = 'nt'
+        names = [os.path.basename(p) for p in ak._candidates()]
+        assert '_astar_kernel.dll' in names, names
+        os.name = saved_name
+        sys.platform = 'darwin'
+        names = [os.path.basename(p) for p in ak._candidates()]
+        assert '_astar_kernel.dylib' in names, names
+    finally:
+        os.name, sys.platform = saved_name, saved_platform
+        if saved is not None: os.environ['AIR_ASTAR_KERNEL_SO'] = saved
+
+
+def test_max_pops_beyond_32_bits():
+    # #255(b): max_pops travels as int64 end to end. A budget of
+    # 2**33 must behave exactly like the Python search given the
+    # same budget (effectively unlimited on this grid). This is a
+    # portability guard for Windows LLP64, where c_long is
+    # 32-bit -- on Linux LP64 the old binding already passed 64
+    # bits, so it guards rather than discriminates on this bench.
+    try:
+        import pcbnew  # noqa: F401
+        import numpy as np
+        import worker as w
+        import astar_kernel as ak
+    except Exception:
+        print('SKIP max_pops int64: no pcbnew'); return
+    if not _ensure_kernel(ak):
+        print('SKIP max_pops int64: kernel unavailable'); return
+    g = _grid(np, w, 30, 30, 2)
+    b = np.zeros((2, 30, 30), dtype=bool); vb = np.zeros((30, 30), dtype=bool)
+    rk, rp = _both(np, w, ak, g, b, vb, (0.1, 0.1), (2.8, 2.8), (0,), (1,), max_pops=2 ** 33)
+    assert rk == rp and rk[0], (rk, rp)
+
+
 if __name__ == '__main__':
     test_kernel_identity_synthetic()
     test_kernel_fallback_paths()
+    test_kill_switch_takes_effect_without_reset()
+    test_candidates_carry_platform_library_names()
+    test_max_pops_beyond_32_bits()
     print('astar kernel OK')
