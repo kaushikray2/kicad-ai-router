@@ -22,7 +22,7 @@
 Stdlib only. Data dir (env AIR_DATA_DIR, default /data):
   config/config.json  tracemaker/<ver>/...  runs/<jobid>/  selftest/baselines.json
 """
-import base64, hashlib, io, json, os, re, secrets, shutil, socket, subprocess
+import base64, hashlib, io, ipaddress, json, os, re, secrets, shutil, socket, subprocess
 import tarfile, threading, time, urllib.request, uuid, zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs
@@ -53,6 +53,16 @@ def _atomic_write(path, data_bytes):
 
 def cfg_path(): return os.path.join(DATA, 'config', 'config.json')
 
+_cfg_cache = {}
+
+def _cache_store(cfg):
+    try:
+        st = os.stat(cfg_path()); key = (st.st_mtime_ns, st.st_size)
+    except OSError:
+        key = None
+    _cfg_cache['key'] = key
+    _cfg_cache['cfg'] = json.loads(json.dumps(cfg))
+
 def default_config():
     return {'schema_version': SCHEMA_VERSION,
             'auth_token': secrets.token_hex(24),
@@ -67,6 +77,25 @@ def default_config():
             'retention': {'keep_runs': 200}}
 
 def load_config():
+    # S5 (backend-ui P0): _host_ok/_authed call this on EVERY request
+    # and used to re-read + re-parse config.json from disk each time.
+    # Cache keyed on the file's (mtime_ns, size): save_config refreshes
+    # it, an external write changes the key and is picked up on the
+    # next call. Callers get a private copy (json round-trip), the old
+    # fresh-parse semantics -- mutating a result never corrupts the
+    # cached config.
+    p = cfg_path()
+    try:
+        st = os.stat(p); key = (st.st_mtime_ns, st.st_size)
+    except OSError:
+        key = None
+    if key is not None and _cfg_cache.get('key') == key:
+        return json.loads(json.dumps(_cfg_cache['cfg']))
+    cfg = _load_config_uncached()
+    _cache_store(cfg)
+    return cfg
+
+def _load_config_uncached():
     p = cfg_path()
     if not os.path.exists(p):
         cfg = default_config()
@@ -96,6 +125,14 @@ def load_config():
 
 def save_config(cfg):
     _atomic_write(cfg_path(), json.dumps(cfg, indent=1).encode())
+    _cache_store(cfg)
+
+def _tok_eq(given, expected):
+    # S4 (backend-ui P0): compare as BYTES -- secrets.compare_digest
+    # on str raises TypeError for non-ASCII input, which turned a bad
+    # /login token into a 500 instead of a 401.
+    if not isinstance(given, str) or not isinstance(expected, str): return False
+    return secrets.compare_digest(given.encode('utf-8'), expected.encode('utf-8'))
 
 def local_ips():
     ips = {'127.0.0.1', '::1', 'localhost'}
@@ -430,6 +467,77 @@ def selftest_status():
         out.append(row)
     return out
 
+# ------------------------------------------------------------- config validation
+def _layer_cost_spec_ok(spec):
+    # Mirror of ai_router.pipeline.parse_layer_cost's acceptance
+    # grammar (comma-separated LAYER=FACTOR pairs, factor 1..1000
+    # with up to two decimal places, no layer priced twice),
+    # duplicated because the backend stays stdlib-only and cannot
+    # import the plugin package.
+    if not isinstance(spec, str): return False
+    spec = spec.strip()
+    if not spec: return True
+    seen = set()
+    for tok in spec.split(','):
+        tok = tok.strip()
+        if not tok: continue
+        if '=' not in tok: return False
+        name, _eq, fac = tok.partition('=')
+        name = name.strip(); fac = fac.strip()
+        if not name or fac.count('.') > 1: return False
+        whole, dot, frac = fac.partition('.')
+        if not whole.isdigit(): return False
+        if dot and (not frac.isdigit() or len(frac) > 2): return False
+        f = float(fac)
+        if f < 1 or f > 1000: return False
+        if name.lower() in seen: return False
+        seen.add(name.lower())
+    return bool(seen)
+
+def _is_int(v): return isinstance(v, int) and not isinstance(v, bool)
+
+_HOSTNAME_RE = re.compile(r'^(?=.{1,253}$)[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?)*$')
+
+def _host_entry_ok(h):
+    if not isinstance(h, str) or not h or len(h) > 253: return False
+    try:
+        ipaddress.ip_address(h); return True
+    except ValueError:
+        return bool(_HOSTNAME_RE.match(h))
+
+def _validate_config_update(upd):
+    # S3 (backend-ui P0): POST /api/config stored values unvalidated
+    # (max_passes could be "abc", allowed_hosts any JSON at all).
+    # Returns (field, message) for the first problem, or None. Only
+    # the plan-named keys are range-checked; the rest of the routing
+    # whitelist keeps its historical free-form behaviour.
+    if not isinstance(upd, dict): return ('body', 'config update must be a JSON object')
+    llm = upd.get('llm')
+    if llm is not None:
+        if not isinstance(llm, dict): return ('llm', 'llm must be an object')
+        for name in ('endpoint', 'model', 'api_key'):
+            if name in llm and not isinstance(llm[name], str): return ('llm.' + name, 'llm.%s must be a string' % name)
+        if 'clear_api_key' in llm and not isinstance(llm['clear_api_key'], bool): return ('llm.clear_api_key', 'llm.clear_api_key must be a boolean')
+    rt = upd.get('routing')
+    if rt is not None:
+        if not isinstance(rt, dict): return ('routing', 'routing must be an object')
+        if 'mode' in rt and rt['mode'] not in ('auto', 'llm'): return ('routing.mode', "routing.mode must be 'auto' or 'llm'")
+        if 'max_passes' in rt and not (_is_int(rt['max_passes']) and 1 <= rt['max_passes'] <= 8): return ('routing.max_passes', 'routing.max_passes must be an integer 1..8')
+        if 'work' in rt and not (_is_int(rt['work']) and rt['work'] > 0): return ('routing.work', 'routing.work must be a positive integer')
+        if 'time_limit_s' in rt and not (_is_int(rt['time_limit_s']) and rt['time_limit_s'] >= 0): return ('routing.time_limit_s', 'routing.time_limit_s must be an integer >= 0')
+        for name in ('strip_existing', 'deterministic', 'route_open_only'):
+            if name in rt and not isinstance(rt[name], bool): return ('routing.' + name, 'routing.%s must be a boolean' % name)
+        if 'no_tracks_on' in rt and not isinstance(rt['no_tracks_on'], str): return ('routing.no_tracks_on', 'routing.no_tracks_on must be a string')
+        if 'layer_cost' in rt and not _layer_cost_spec_ok(rt['layer_cost']): return ('routing.layer_cost', 'routing.layer_cost is not a valid LAYER=FACTOR spec')
+    if 'allowed_hosts' in upd:
+        ah = upd['allowed_hosts']
+        if not isinstance(ah, list) or any(not _host_entry_ok(h) for h in ah): return ('allowed_hosts', 'allowed_hosts must be a list of hostnames or IP addresses')
+    if 'retention' in upd:
+        ret = upd['retention']
+        if not isinstance(ret, dict): return ('retention', 'retention must be an object')
+        if 'keep_runs' in ret and not (_is_int(ret['keep_runs']) and ret['keep_runs'] >= 1): return ('retention.keep_runs', 'retention.keep_runs must be an integer >= 1')
+    return None
+
 # ------------------------------------------------------------- HTTP
 class Handler(BaseHTTPRequestHandler):
     protocol_version = 'HTTP/1.1'
@@ -449,10 +557,10 @@ class Handler(BaseHTTPRequestHandler):
         tok = self._cfg().get('auth_token', '')
         if not tok: return False
         auth = self.headers.get('Authorization') or ''
-        if auth.startswith('Bearer ') and secrets.compare_digest(auth[7:], tok): return True
+        if auth.startswith('Bearer ') and _tok_eq(auth[7:], tok): return True
         for part in (self.headers.get('Cookie') or '').split(';'):
             part = part.strip()
-            if part.startswith('air_token=') and secrets.compare_digest(part[10:], tok): return True
+            if part.startswith('air_token=') and _tok_eq(part[10:], tok): return True
         return False
 
     def _send(self, code, body, ctype='application/json'):
@@ -542,7 +650,16 @@ class Handler(BaseHTTPRequestHandler):
                         try: out['ledger'] = json.load(open(sorted(ledgers)[-1]))
                         except Exception: pass
                 logp = os.path.join(led, 'job.log')
-                if os.path.exists(logp): out['log_tail'] = open(logp, errors='replace').read()[-2000:]
+                if os.path.exists(logp):
+                    # S2 (backend-ui P0): seek to the tail instead of
+                    # reading the whole job.log into memory for its
+                    # last 2000 characters. A generous byte window
+                    # (a multi-byte char at the cut decodes via
+                    # 'replace'), then the same last-2000-chars.
+                    with open(logp, 'rb') as _lf:
+                        _lf.seek(0, 2); _sz = _lf.tell()
+                        _lf.seek(max(0, _sz - 16384))
+                        out['log_tail'] = _lf.read().decode(errors='replace')[-2000:]
                 self._send(200, out); return
             if path == '/api/selftest':
                 self._send(200, selftest_status()); return
@@ -556,7 +673,7 @@ class Handler(BaseHTTPRequestHandler):
             if path == '/login':
                 if not self._host_ok(): self._send(403, {'error': 'host not allowed'}); return
                 tok = (self._json_body() or {}).get('token', '')
-                if secrets.compare_digest(tok, self._cfg().get('auth_token', '')):
+                if _tok_eq(tok, self._cfg().get('auth_token', '')):
                     body = json.dumps({'ok': True}).encode()
                     self.send_response(200)
                     self.send_header('Content-Type', 'application/json')
@@ -567,7 +684,11 @@ class Handler(BaseHTTPRequestHandler):
                 return
             if not self._guard(): return
             if path == '/api/config':
-                upd = self._json_body(); cfg = self._cfg()
+                upd = self._json_body()
+                _bad = _validate_config_update(upd)
+                if _bad:
+                    self._send(400, {'error': _bad[1], 'field': _bad[0]}); return
+                cfg = self._cfg()
                 llm = upd.get('llm') or {}
                 if 'endpoint' in llm: cfg['llm']['endpoint'] = llm['endpoint']
                 if 'model' in llm: cfg['llm']['model'] = llm['model']
@@ -598,6 +719,12 @@ class Handler(BaseHTTPRequestHandler):
             if path.startswith('/api/runs/') and path.endswith('/cancel'):
                 jid = path.split('/')[3]; rec = _jobs.get(jid)
                 if not rec: self._send(404, {'error': 'no such job'}); return
+                # S1 (backend-ui P0): only a queued or running job can
+                # be cancelled -- the old code overwrote a finished
+                # job's terminal status with 'cancelled' (only the UI
+                # hiding the link masked it).
+                if rec.get('status') not in ('queued', 'running'):
+                    self._send(409, {'error': 'job is not cancellable', 'status': rec.get('status')}); return
                 rec['status'] = 'cancelled'; _write_status(jid)
                 proc = _procs.get(jid)
                 if proc:
