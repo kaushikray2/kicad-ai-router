@@ -1070,6 +1070,30 @@ decisions — protects benchmark integrity on #62 / #45 / #46 /
   flagging same-XY cross-layer overlaps without a via;
   surface in LLM tool payloads and ReportDialog.
 
+   **IMPLEMENTED 2026-11-29** on branch
+   `phase2e-diag-hardening` (off main 35fb3a4; NOT yet
+   merged -- #245/#246/#247 stay open and close at
+   merge): the `.kicad_dru` preflight scanner runs in
+   `Pipeline.__init__` at the workdir copy (warn +
+   ledger only; the copy always proceeds);
+   `cmd_summary` gains the `_pour_stranded` census
+   (gate record keys `pour_stranded` /
+   `pour_stranded_total` -- #116's count extended with
+   REF.PAD, `thermal_gap_mm` and `zone_clearance_mm`
+   per stranded pad) and resolved split endpoints
+   (`split_endpoints` / `split_overlaps` per split
+   net; the gate record's `split_reports` rides the
+   LLM gate payload verbatim and prints on the
+   dialog's final-gate log -- the modeless ReportDialog
+   does not exist on main; it is Section C work).
+   Zero-effect proof: full AUTO runs of the hbridge and
+   mapone fixtures (ML350, ai-router-backend:1.12.5
+   image, plugin tree swapped via AIR_PLUGIN_PATH)
+   delivered byte-identical boards and identical gate
+   records vs main 35fb3a4, and gate output on a routed
+   Nomad board is identical apart from the new keys.
+   Suites on the branch: pytest 249 / standalone 68.
+
 ### P2.7b — C/C++ A* kernel (6–10 h)
 A small ctypes 3D grid A* so the P2.2 / P2.3 searches are not
 interpreter-capped (expected 50–100× on the inner loop). Identical
