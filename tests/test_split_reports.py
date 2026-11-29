@@ -333,6 +333,98 @@ def test_track_ending_just_inside_pad_edge_is_not_dangling():
     assert copper == [], sig['split_endpoints']
 
 
+def _via_landing_board(path, end_x):
+    # #268(a): a via (r = 0.3) sits at (20, 10); a track runs
+    # from U1's pad to end_x on F.Cu. U2 sits unconnected so
+    # the net stays split.
+    b = pcbnew.BOARD()
+    ni = pcbnew.NETINFO_ITEM(b, 'SIG'); b.Add(ni); code = ni.GetNetCode()
+
+    def pad(ref, x, y):
+        fp = pcbnew.FOOTPRINT(b); fp.SetReference(ref); b.Add(fp)
+        p = pcbnew.PAD(fp); p.SetShape(pcbnew.PAD_SHAPE_RECT); p.SetAttribute(pcbnew.PAD_ATTRIB_SMD)
+        p.SetSize(pcbnew.VECTOR2I(NM(2), NM(2)))
+        p.SetPosition(pcbnew.VECTOR2I(NM(x), NM(y)))
+        ls = pcbnew.LSET(); ls.AddLayer(pcbnew.F_Cu); p.SetLayerSet(ls)
+        p.SetNetCode(code); p.SetName('1'); fp.Add(p)
+    pad('U1', 10, 10)
+    pad('U2', 60, 10)
+    v = pcbnew.PCB_VIA(b)
+    v.SetPosition(pcbnew.VECTOR2I(NM(20), NM(10))); v.SetDrill(NM(0.3))
+    v.SetWidth(pcbnew.F_Cu, NM(0.6)); v.SetWidth(pcbnew.B_Cu, NM(0.6))
+    v.SetNetCode(code); v.SetLayerPair(pcbnew.F_Cu, pcbnew.B_Cu); b.Add(v)
+    t = pcbnew.PCB_TRACK(b)
+    t.SetStart(pcbnew.VECTOR2I(NM(10), NM(10))); t.SetEnd(pcbnew.VECTOR2I(NM(end_x), NM(10)))
+    t.SetWidth(NM(0.25)); t.SetLayer(pcbnew.F_Cu); t.SetNetCode(code); b.Add(t)
+    pcbnew.SaveBoard(path, b)
+
+
+def test_track_ending_on_via_annulus_is_not_dangling():
+    # #268(a): the track ends at (20.2, 10) -- 0.2 mm off the
+    # via's centre, inside its 0.3 mm radius: ON the via,
+    # joined. The old excuse needed an exact hit on the via's
+    # rounded centre and reported the landing as dangling.
+    td = tempfile.mkdtemp(); path = os.path.join(td, 's.kicad_pcb')
+    _via_landing_board(path, 20.2)
+    res = w.cmd_summary(path, fast=True)
+    sig = _net(res, 'SIG')
+    assert sig['components'] == 2, sig
+    copper = [e for e in sig['split_endpoints'] if e['kind'] == 'copper']
+    assert copper == [], sig['split_endpoints']
+
+
+def test_track_ending_clear_of_via_is_still_dangling():
+    # #268(a) control: the same track ending at (20.45, 10),
+    # 0.45 mm from the via centre -- clear of the 0.3 mm
+    # radius -- is a genuine dangling end, still reported.
+    td = tempfile.mkdtemp(); path = os.path.join(td, 's.kicad_pcb')
+    _via_landing_board(path, 20.45)
+    res = w.cmd_summary(path, fast=True)
+    sig = _net(res, 'SIG')
+    copper = [e for e in sig['split_endpoints'] if e['kind'] == 'copper']
+    assert len(copper) == 1, sig['split_endpoints']
+    assert (copper[0]['x'], copper[0]['y']) == (20.45, 10.0), copper[0]
+
+
+def _arc_tjoint_board(path):
+    # #268(b): an arc runs (10,10) -> mid (30,20) -> (50,10);
+    # a straight track T-joins it at its mid point (30,20)
+    # and runs up to (30,30). U2 sits unconnected.
+    b = pcbnew.BOARD()
+    ni = pcbnew.NETINFO_ITEM(b, 'SIG'); b.Add(ni); code = ni.GetNetCode()
+
+    def pad(ref, x, y):
+        fp = pcbnew.FOOTPRINT(b); fp.SetReference(ref); b.Add(fp)
+        p = pcbnew.PAD(fp); p.SetShape(pcbnew.PAD_SHAPE_RECT); p.SetAttribute(pcbnew.PAD_ATTRIB_SMD)
+        p.SetSize(pcbnew.VECTOR2I(NM(2), NM(2)))
+        p.SetPosition(pcbnew.VECTOR2I(NM(x), NM(y)))
+        ls = pcbnew.LSET(); ls.AddLayer(pcbnew.F_Cu); p.SetLayerSet(ls)
+        p.SetNetCode(code); p.SetName('1'); fp.Add(p)
+    pad('U1', 10, 10)
+    pad('U2', 80, 10)
+    a = pcbnew.PCB_ARC(b)
+    a.SetStart(pcbnew.VECTOR2I(NM(10), NM(10))); a.SetMid(pcbnew.VECTOR2I(NM(30), NM(20))); a.SetEnd(pcbnew.VECTOR2I(NM(50), NM(10)))
+    a.SetWidth(NM(0.25)); a.SetLayer(pcbnew.F_Cu); a.SetNetCode(code); b.Add(a)
+    t = pcbnew.PCB_TRACK(b)
+    t.SetStart(pcbnew.VECTOR2I(NM(30), NM(20))); t.SetEnd(pcbnew.VECTOR2I(NM(30), NM(30)))
+    t.SetWidth(NM(0.25)); t.SetLayer(pcbnew.F_Cu); t.SetNetCode(code); b.Add(t)
+    pcbnew.SaveBoard(path, b)
+
+
+def test_t_joint_onto_mid_arc_is_not_dangling():
+    # #268(b): the T-joint at (30, 20) lies ON the arc but
+    # 10 mm from its chord; the chord test reported it as
+    # dangling. The arc's far end (50, 10) and the T track's
+    # top end (30, 30) are genuine dangling ends and stay.
+    td = tempfile.mkdtemp(); path = os.path.join(td, 's.kicad_pcb')
+    _arc_tjoint_board(path)
+    res = w.cmd_summary(path, fast=True)
+    sig = _net(res, 'SIG')
+    assert sig['components'] == 2, sig
+    copper = sorted((e['x'], e['y']) for e in sig['split_endpoints'] if e['kind'] == 'copper')
+    assert copper == [(30.0, 30.0), (50.0, 10.0)], sig['split_endpoints']
+
+
 if __name__ == '__main__':
     test_pad_endpoints_are_pin_named()
     test_copper_fragment_endpoint_is_anchored()
@@ -345,4 +437,7 @@ if __name__ == '__main__':
     test_track_ending_outside_pad_is_still_dangling()
     test_track_ending_just_outside_pad_edge_is_dangling()
     test_track_ending_just_inside_pad_edge_is_not_dangling()
+    test_track_ending_on_via_annulus_is_not_dangling()
+    test_track_ending_clear_of_via_is_still_dangling()
+    test_t_joint_onto_mid_arc_is_not_dangling()
     print('split reports OK')

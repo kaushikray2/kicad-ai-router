@@ -267,8 +267,7 @@ def _dangling_ends(items, pads, layer_names):
     # into the middle of another segment of the group.
     tracks = [it for it in items if it.Type() in (pcbnew.PCB_TRACE_T, pcbnew.PCB_ARC_T)]
     if not tracks: return []
-    via_xy = {(round(mm(it.GetPosition().x), 2), round(mm(it.GetPosition().y), 2))
-              for it in items if it.Type() == pcbnew.PCB_VIA_T}
+    group_vias = [it for it in items if it.Type() == pcbnew.PCB_VIA_T]
     group_pads = [it for it in items if it.Type() == pcbnew.PCB_PAD_T]
     pad_pts = set()
     for it in group_pads:
@@ -286,7 +285,11 @@ def _dangling_ends(items, pads, layer_names):
     for t, k, pt in ends:
         if deg[k] != 1: continue
         lay, x, y = k
-        if (x, y) in via_xy: continue
+        # #268(a): a landing anywhere ON a group via is a via
+        # landing -- the old test excused only an exact hit on the
+        # via's rounded CENTRE, so a track ending off-centre inside
+        # the annulus was reported dangling (the via twin of #258).
+        if any(v.IsOnLayer(lay) and v.HitTest(pt) for v in group_vias): continue
         if k in pad_pts: continue
         # #258: a landing anywhere ON a pad of the group is a
         # pad landing, not a dangling end -- pad_pts holds only
@@ -301,6 +304,12 @@ def _dangling_ends(items, pads, layer_names):
         on_seg = False
         for o in tracks:
             if o is t or o.GetLayer() != lay: continue
+            if o.Type() == pcbnew.PCB_ARC_T:
+                # #268(b): test the butt joint against the ARC
+                # itself, not its chord -- a T-joint onto mid-arc
+                # sits far from the chord and was reported dangling.
+                if o.HitTest(pt, nm(0.01)): on_seg = True; break
+                continue
             if seg_pt(x, y, mm(o.GetStart().x), mm(o.GetStart().y), mm(o.GetEnd().x), mm(o.GetEnd().y)) <= 0.01:
                 on_seg = True; break
         if on_seg: continue
