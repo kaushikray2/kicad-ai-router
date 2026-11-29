@@ -1105,6 +1105,13 @@ class RouterDialog(wx.Dialog):
                 self.log('=== DONE === final board: %s' % final)
                 self.log('Final gate: unconnected=%s pour=%s split_nets=%s violations=%s' % (
                     g.get('unconnected_total'), g.get('pour_items'), g.get('split_nets'), g.get('violations_total')))
+                # Section B (#247/#246): the dialog's gate surface is
+                # this log -- show the resolved split endpoints and
+                # any pour-stranded pads behind the counts above.
+                for _sr in (g.get('split_reports') or [])[:3]:
+                    self.log('Split %s: %s' % (_sr['net'], ' | '.join(e['text'] for e in _sr['endpoints'][:6])))
+                if g.get('pour_stranded'):
+                    self.log('Pour-stranded pads (#246): %s' % ', '.join('%s.%s [%s]' % (e['ref'], e['pad'], e['net']) for e in g['pour_stranded'][:5]))
                 # DONE means the run completed, never that the board
                 # is clean -- the gate numbers ride in the same line.
                 self._set_status('DONE', '%s unconnected · %s pour · %s violations · result: %s' % (

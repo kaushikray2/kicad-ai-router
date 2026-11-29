@@ -1,0 +1,135 @@
+# Copyright (C) 2026 SiliconBrane Inc.
+#
+# This file is part of KiCad AI Router.
+#
+# KiCad AI Router is free software: you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# (at your option) any later version.
+#
+# KiCad AI Router is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+# GNU General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License
+# along with KiCad AI Router. If not, see <https://www.gnu.org/licenses/>.
+#
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+"""Section B (#247): pin-named & copper-anchored split reports.
+
+For every split net the summary resolves the open ratsnest
+endpoints (capped): a pad endpoint as REF.PAD (PIN_NAME), a
+pad-less copper fragment as "copper of REF.PAD at (x, y)"
+(nearest pad of the net), and flags same-XY cross-layer endpoint
+overlaps with no via -- the plan-view near-miss that looks
+connected but is not. The gate record carries the reports as
+`split_reports`, which is what the LLM gate tool returns.
+Report-only.
+
+Run: python3 tests/test_split_reports.py"""
+import importlib.machinery, importlib.util, os, sys, tempfile
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', 'ai_router'))
+try:
+    import pcbnew
+except ImportError:
+    import pytest
+    pcbnew = pytest.importorskip('pcbnew')
+ld = importlib.machinery.SourceFileLoader('w', os.path.join(os.path.dirname(__file__), '..', 'ai_router', 'worker.py'))
+sp = importlib.util.spec_from_loader('w', ld); w = importlib.util.module_from_spec(sp); sp.loader.exec_module(w)
+
+
+def NM(v): return int(round(v * 1e6))
+
+
+def _mk_board(path, with_via=False):
+    b = pcbnew.BOARD()
+    codes = {}
+    for name in ('SIG', 'SIG2', 'SIG3'):
+        ni = pcbnew.NETINFO_ITEM(b, name); b.Add(ni); codes[name] = ni.GetNetCode()
+
+    def pad(ref, net, x, y, pinfunc=''):
+        fp = pcbnew.FOOTPRINT(b); fp.SetReference(ref); b.Add(fp)
+        p = pcbnew.PAD(fp); p.SetShape(pcbnew.PAD_SHAPE_RECT); p.SetAttribute(pcbnew.PAD_ATTRIB_SMD)
+        p.SetSize(pcbnew.VECTOR2I(NM(2), NM(2)))
+        p.SetPosition(pcbnew.VECTOR2I(NM(x), NM(y)))
+        ls = pcbnew.LSET(); ls.AddLayer(pcbnew.F_Cu); p.SetLayerSet(ls)
+        p.SetNetCode(codes[net]); p.SetName('1')
+        if pinfunc: p.SetPinFunction(pinfunc)
+        fp.Add(p); return p
+
+    def track(net, x1, y1, x2, y2, layer):
+        t = pcbnew.PCB_TRACK(b)
+        t.SetStart(pcbnew.VECTOR2I(NM(x1), NM(y1))); t.SetEnd(pcbnew.VECTOR2I(NM(x2), NM(y2)))
+        t.SetWidth(NM(0.25)); t.SetLayer(layer); t.SetNetCode(codes[net]); b.Add(t); return t
+    # SIG: two unconnected pads, one with a pin function
+    pad('U1', 'SIG', 20, 20)
+    pad('U2', 'SIG', 60, 20, pinfunc='CLK')
+    # SIG2: two pads + a dangling copper fragment between them
+    pad('U3', 'SIG2', 20, 60)
+    pad('U4', 'SIG2', 90, 60)
+    track('SIG2', 50, 60, 56, 60, pcbnew.F_Cu)
+    # SIG3: F.Cu pad with a B.Cu track starting at the same XY
+    pad('U5', 'SIG3', 30, 90)
+    pad('U6', 'SIG3', 80, 90)
+    track('SIG3', 30, 90, 44, 90, pcbnew.B_Cu)
+    if with_via:
+        v = pcbnew.PCB_VIA(b)
+        v.SetPosition(pcbnew.VECTOR2I(NM(30), NM(90))); v.SetDrill(NM(0.3)); v.SetWidth(NM(0.6))
+        v.SetNetCode(codes['SIG3']); v.SetLayerPair(pcbnew.F_Cu, pcbnew.B_Cu); b.Add(v)
+    pcbnew.SaveBoard(path, b)
+
+
+def _net(res, name):
+    return [n for n in res['nets'] if n['net'] == name][0]
+
+
+def test_pad_endpoints_are_pin_named():
+    td = tempfile.mkdtemp(); path = os.path.join(td, 's.kicad_pcb')
+    _mk_board(path)
+    res = w.cmd_summary(path, fast=True)
+    sig = _net(res, 'SIG')
+    assert sig['components'] == 2, sig
+    texts = [e['text'] for e in sig['split_endpoints']]
+    assert 'U1.1' in texts, texts
+    assert 'U2.1 (CLK)' in texts, texts
+
+
+def test_copper_fragment_endpoint_is_anchored():
+    td = tempfile.mkdtemp(); path = os.path.join(td, 's.kicad_pcb')
+    _mk_board(path)
+    res = w.cmd_summary(path, fast=True)
+    sig2 = _net(res, 'SIG2')
+    assert sig2['components'] == 2, sig2
+    copper = [e for e in sig2['split_endpoints'] if e['kind'] == 'copper']
+    assert len(copper) == 1, sig2['split_endpoints']
+    assert copper[0]['text'] == 'copper of U3.1 at (50.00, 60.00)', copper[0]
+
+
+def test_cross_layer_same_xy_overlap_flagged():
+    td = tempfile.mkdtemp(); path = os.path.join(td, 's.kicad_pcb')
+    _mk_board(path)
+    res = w.cmd_summary(path, fast=True)
+    sig3 = _net(res, 'SIG3')
+    assert sig3['components'] == 2, sig3
+    ovs = sig3['split_overlaps']
+    assert len(ovs) == 1, ovs
+    assert ovs[0]['x'] == 30.0 and ovs[0]['y'] == 90.0, ovs
+    assert ovs[0]['layers'] == ['B.Cu', 'F.Cu'], ovs
+
+
+def test_via_at_overlap_removes_flag():
+    td = tempfile.mkdtemp(); path = os.path.join(td, 's.kicad_pcb')
+    _mk_board(path, with_via=True)
+    res = w.cmd_summary(path, fast=True)
+    sig3 = _net(res, 'SIG3')
+    assert sig3.get('split_overlaps') in (None, []), sig3
+
+
+if __name__ == '__main__':
+    test_pad_endpoints_are_pin_named()
+    test_copper_fragment_endpoint_is_anchored()
+    test_cross_layer_same_xy_overlap_flagged()
+    test_via_at_overlap_removes_flag()
+    print('split reports OK')
