@@ -175,6 +175,16 @@ def test_voltage_named_rails():
     assert all(c['loads'] == 'unknown' for c in got)
 
 
+def test_zero_volt_ground_alias_is_not_a_rail():
+    # #243: '0V' is a common ground alias, but it matches the
+    # voltage-named rail pattern -- a 0V net feeding several
+    # parts must not be suggested as a power rail.
+    nets = {'0V': [['U1', '2'], ['U2', '2'], ['U3', '2'], ['C1', '2']],
+            '3V3': [['U1', '1'], ['U2', '1'], ['U3', '1']]}
+    got = suggest.detect_power_rails(_data(nets))
+    assert [c['net'] for c in got] == ['3V3'], got
+
+
 def test_aggregator_sorts_and_handles_empty():
     assert suggest.suggest_candidates(None) == []
     assert suggest.suggest_candidates({'nets': {}, 'footprints': {}}) == []
@@ -194,5 +204,6 @@ if __name__ == '__main__':
     test_diff_pair_plus_minus_and_dp_dm()
     test_bus_group_needs_a_shared_endpoint()
     test_voltage_named_rails()
+    test_zero_volt_ground_alias_is_not_a_rail()
     test_aggregator_sorts_and_handles_empty()
     print('suggest candidates OK')

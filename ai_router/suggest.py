@@ -143,8 +143,9 @@ _RAIL_VOLT = re.compile(r'^\d+V\d*(?:_|$)')
 def detect_power_rails(data):
     out = []
     for name, eps in data['nets'].items():
-        if name == 'GND' or name.startswith('GND'):
+        if name == 'GND' or name == '0V' or name.startswith('GND'):
             continue  # pours serve ground; the power tree is for rails
+            # (0V is a ground alias, not a voltage-named rail - #243)
         if len(_refs_of(eps)) < 3:
             continue  # a rail feeds several loads; 1-2 endpoints is a stub
         if _RAIL_HEAD.match(name):
