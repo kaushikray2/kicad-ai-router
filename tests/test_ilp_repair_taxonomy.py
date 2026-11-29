@@ -27,9 +27,11 @@ per-net status string, and the stage that ate the attempts in the
 33-run item-4 campaign (0 routes landed) was unobservable.
 
 These tests pin the taxonomy on synthetic cases: a no-candidate
-net (both no-plan reasons), the #263 name-collapsed net, a
-conflicted candidate set, a priced-out net, a leg that comes back
-with an error status, and the totals aggregator (incl. the
+net (both no-plan reasons), the #263 duplicate-pad-name net
+(plans and routes since the #267 identity keying; the defensive
+no_cross_pair branch is pinned separately via a degenerate
+_comp_of), a conflicted candidate set, a priced-out net, a leg
+that comes back with an error status, and the totals aggregator
 rolled-back 'failed' leg and the no_result/timeout classes).
 
 Run: python3 tests/test_ilp_repair_taxonomy.py  (needs pcbnew;
@@ -134,7 +136,13 @@ def test_no_candidate_reasons_are_recorded():
     assert r1['SIG_SPLIT']['plan'] == 'ok' and r1['SIG_SPLIT']['candidates'] == 1, r1
 
 
-def test_name_collapsed_net_is_no_candidate_with_reason():
+def test_duplicate_pad_name_net_now_plans_and_routes():
+    # #267: this board's two pads share footprint AND number, so
+    # the pre-#267 _comp_of (keyed by pad name) collapsed them
+    # into one component and ilp_repair reported the net
+    # no_candidate with plan_reason 'no_cross_pair'. Keyed by pad
+    # UUID the pads are two components: generation must record
+    # plan 'ok' and the net must route end-to-end.
     td = tempfile.mkdtemp(); path = os.path.join(td, 'dup.kicad_pcb'); out = os.path.join(td, 'out.kicad_pcb')
     b = pcbnew.BOARD()
     n = pcbnew.NETINFO_ITEM(b, 'SIG'); b.Add(n); code = n.GetNetCode()
@@ -147,8 +155,28 @@ def test_name_collapsed_net_is_no_candidate_with_reason():
     p.SetNetCode(code); p.SetName('1'); fp.Add(p)
     pcbnew.SaveBoard(path, b)
     res = w.cmd_ilp_repair(path, out, ['SIG'])
-    assert res['nets'] == {'SIG': 'no_candidate'}, res['nets']
+    assert res['nets'] == {'SIG': 'routed'}, res['nets']
     g = res['diag']['rounds'][0]['generation']['SIG']
+    assert g['plan'] == 'ok' and g['plan_reason'] == 'ok', g
+
+
+def test_no_cross_pair_reason_via_degenerate_comp_map():
+    # Defensive #263 guard coverage: with #267's UUID keying the
+    # name-collapse that emptied the cross-component pair set no
+    # longer occurs naturally, so substitute a degenerate _comp_of
+    # (every pad mapped to component 0) and prove the guard branch
+    # still records plan_reason 'no_cross_pair' and degrades the
+    # net to no_candidate instead of crashing on the unpack.
+    td = tempfile.mkdtemp(); path = os.path.join(td, 'split.kicad_pcb'); out = os.path.join(td, 'out.kicad_pcb')
+    _split_board(path)
+    orig = w._comp_of
+    w._comp_of = lambda pads, clusters: {p[4].m_Uuid.AsString(): 0 for p in pads}
+    try:
+        res = w.cmd_ilp_repair(path, out, ['SIGA'])
+    finally:
+        w._comp_of = orig
+    assert res['nets'] == {'SIGA': 'no_candidate'}, res['nets']
+    g = res['diag']['rounds'][0]['generation']['SIGA']
     assert g['plan'] == 'none' and g['plan_reason'] == 'no_cross_pair', g
 
 
@@ -227,7 +255,8 @@ def test_totals_aggregation():
 
 if __name__ == '__main__':
     test_no_candidate_reasons_are_recorded()
-    test_name_collapsed_net_is_no_candidate_with_reason()
+    test_duplicate_pad_name_net_now_plans_and_routes()
+    test_no_cross_pair_reason_via_degenerate_comp_map()
     test_conflicted_set_classification()
     test_compatible_available_classification()
     test_leg_error_outcome_is_recorded()
