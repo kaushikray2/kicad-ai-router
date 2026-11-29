@@ -6,7 +6,7 @@ RUN apt-get update \
  && apt-get update \
  && apt-get install -y --no-install-recommends \
       kicad=10.0.8~ubuntu24.04.1 kicad-footprints=10.0.8~ubuntu24.04.1 kicad-symbols=10.0.8~ubuntu24.04.1 \
-      python3 python3-numpy python3-scipy python3-pip curl unzip git fontconfig \
+      python3 python3-numpy python3-scipy python3-pip curl unzip git fontconfig g++ \
  && rm -rf /var/lib/apt/lists/*
 # v1.9.5 (Phase 1.2): portfolio engines. Freerouting 2.5.0 JVM
 # distribution (the native CLI build crashes on KiCad DSNs) and
@@ -27,6 +27,14 @@ RUN git clone -q https://github.com/drandyhaas/KiCadRoutingTools.git /opt/krt \
  && echo "0d3e028c392081a0266f3f7e5f967ba89c9aafc92559e355e541d5c3b2ea52f2  /opt/krt/rust_router/grid_router.so" | sha256sum -c - \
  && python3 -m pip install --break-system-packages -q "shapely==2.2.0"
 COPY ai_router /opt/ai-router/ai_router
+# P2.7b (#248): native A* kernel, compiled into the package where
+# the ctypes binding (ai_router/astar_kernel.py) looks first. The
+# float discipline (-ffp-contract=off, no fast-math) keeps kernel
+# costs bit-identical to the Python search it accelerates; the
+# worker falls back to Python unchanged if the .so is absent.
+COPY native /opt/ai-router/native
+RUN g++ -O2 -std=c++17 -ffp-contract=off -fno-fast-math -fPIC -shared \
+      /opt/ai-router/native/astar_kernel.cpp -o /opt/ai-router/ai_router/_astar_kernel.so
 COPY docker/server.py docker/run_job.py docker/config_page.html /opt/ai-router/
 COPY docker/selftest /opt/ai-router/selftest
 ENV AIR_DATA_DIR=/data AIR_PORT=8731
