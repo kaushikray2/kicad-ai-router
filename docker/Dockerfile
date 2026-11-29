@@ -35,7 +35,7 @@ COPY ai_router /opt/ai-router/ai_router
 COPY native /opt/ai-router/native
 RUN g++ -O2 -std=c++17 -ffp-contract=off -fno-fast-math -fPIC -shared \
       /opt/ai-router/native/astar_kernel.cpp -o /opt/ai-router/ai_router/_astar_kernel.so
-COPY docker/server.py docker/run_job.py docker/config_page.html /opt/ai-router/
+COPY docker/server.py docker/run_job.py docker/config_page.html docker/auth.py /opt/ai-router/
 COPY docker/selftest /opt/ai-router/selftest
 ENV AIR_DATA_DIR=/data AIR_PORT=8731
 # v1.12.2 (#170): the TraceMaker engine is installed at runtime from

@@ -23,7 +23,7 @@ Stdlib only. Data dir (env AIR_DATA_DIR, default /data):
   config/config.json  tracemaker/<ver>/...  runs/<jobid>/  selftest/baselines.json
 """
 import base64, hashlib, io, ipaddress, json, os, re, secrets, shutil, socket, subprocess
-import tarfile, threading, time, urllib.request, uuid, zipfile
+import sys, tarfile, threading, time, urllib.request, uuid, zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs
 
@@ -34,6 +34,26 @@ PORT = int(os.environ.get('AIR_PORT', '8731'))
 HERE = os.path.dirname(os.path.abspath(__file__))
 MAX_BODY = 200 * 1024 * 1024  # stated cap: whole-board uploads, LAN v1
 _lock = threading.Lock()
+_STARTED_AT = time.time()
+_WORKERS = 0
+
+# Phase 1 (backend-ui): user accounts / sessions / audit live in
+# docker/auth.py (stdlib only). Load it as a sibling module; the
+# path-based fallback covers test loaders that exec this file with
+# docker/ off sys.path.
+try:
+    import auth as _auth_mod
+except ImportError:
+    import importlib.machinery as _ilm, importlib.util as _ilu
+    _ld = _ilm.SourceFileLoader('air_auth', os.path.join(HERE, 'auth.py'))
+    _sp = _ilu.spec_from_loader('air_auth', _ld)
+    _auth_mod = _ilu.module_from_spec(_sp); _ld.exec_module(_auth_mod)
+
+_auth = None
+def auth_store():
+    global _auth
+    if _auth is None: _auth = _auth_mod.Auth(DATA)
+    return _auth
 
 _KC_VERSION = None
 def _kicad_cli_version():
@@ -74,7 +94,12 @@ def default_config():
             'max_concurrent_jobs': 1,
             'selftest_tolerance': {'unconnected': 2, 'split_nets': 0},
             'tracemaker': {'url': os.environ.get('TRACEMAKER_URL', ''), 'selected_version': '', 'sha256': {}},
-            'retention': {'keep_runs': 200}}
+            'retention': {'keep_runs': 200},
+            # Phase 1 (backend-ui): legacy_token_login None = auto
+            # (on while no users exist, off once the first user is
+            # created); cookie_secure/trust_proxy drive the session
+            # cookie's Secure flag.
+            'auth': {'legacy_token_login': None, 'cookie_secure': False, 'trust_proxy': False}}
 
 def load_config():
     # S5 (backend-ui P0): _host_ok/_authed call this on EVERY request
@@ -536,9 +561,63 @@ def _validate_config_update(upd):
         ret = upd['retention']
         if not isinstance(ret, dict): return ('retention', 'retention must be an object')
         if 'keep_runs' in ret and not (_is_int(ret['keep_runs']) and ret['keep_runs'] >= 1): return ('retention.keep_runs', 'retention.keep_runs must be an integer >= 1')
+    if 'auth' in upd:
+        ac = upd['auth']
+        if not isinstance(ac, dict): return ('auth', 'auth must be an object')
+        if 'legacy_token_login' in ac and ac['legacy_token_login'] is not None and not isinstance(ac['legacy_token_login'], bool): return ('auth.legacy_token_login', 'auth.legacy_token_login must be a boolean or null')
+        for name in ('cookie_secure', 'trust_proxy'):
+            if name in ac and not isinstance(ac[name], bool): return ('auth.' + name, 'auth.%s must be a boolean' % name)
     return None
 
 # ------------------------------------------------------------- HTTP
+# Phase 1 (backend-ui): the role matrix, enforced server-side in
+# _guard for every /api/* and /auth/* route. Bearer auth_token and
+# the legacy air_token cookie are admin-equivalent (exactly the
+# power they have always had); session users carry their role.
+ROUTE_ROLES = [
+    ('GET', re.compile(r'^/api/config$'), 'viewer'),
+    ('POST', re.compile(r'^/api/config$'), 'operator'),
+    ('GET', re.compile(r'^/api/tracemaker$'), 'viewer'),
+    ('POST', re.compile(r'^/api/tracemaker/(select|update)$'), 'admin'),
+    ('GET', re.compile(r'^/api/runs$'), 'viewer'),
+    ('POST', re.compile(r'^/api/runs$'), 'operator'),
+    ('GET', re.compile(r'^/api/runs/[^/]+(/result(\.pro|\.dru)?)?$'), 'viewer'),
+    ('POST', re.compile(r'^/api/runs/[^/]+/cancel$'), 'operator'),
+    ('GET', re.compile(r'^/api/runs/[^/]+/log$'), 'viewer'),
+    ('GET', re.compile(r'^/api/runs/[^/]+/preview\.svg$'), 'viewer'),
+    ('GET', re.compile(r'^/api/selftest$'), 'viewer'),
+    ('POST', re.compile(r'^/api/selftest/run$'), 'operator'),
+    ('POST', re.compile(r'^/api/selftest/record$'), 'admin'),
+    ('GET', re.compile(r'^/api/users$'), 'admin'),
+    ('POST', re.compile(r'^/api/users$'), 'admin'),
+    ('PATCH', re.compile(r'^/api/users/[^/]+$'), 'admin'),
+    ('DELETE', re.compile(r'^/api/users/[^/]+$'), 'admin'),
+    ('POST', re.compile(r'^/api/users/[^/]+/reset-password$'), 'admin'),
+    ('GET', re.compile(r'^/api/sessions$'), 'admin'),
+    ('DELETE', re.compile(r'^/api/sessions(/.*)?$'), 'admin'),
+    ('POST', re.compile(r'^/api/token/rotate$'), 'admin'),
+    ('GET', re.compile(r'^/api/audit$'), 'admin'),
+    ('GET', re.compile(r'^/api/system$'), 'viewer'),
+    ('GET', re.compile(r'^/auth/me$'), 'viewer'),
+    ('POST', re.compile(r'^/auth/password$'), 'viewer'),
+]
+
+def _required_role(method, path):
+    for m, rx, role in ROUTE_ROLES:
+        if m == method and rx.match(path): return role
+    return 'admin'  # fail closed: an unlisted route needs admin
+
+def _config_change_names(upd):
+    # Audit records key NAMES only, never values (Phase 1).
+    names = []
+    if isinstance(upd, dict):
+        for sec in ('llm', 'routing'):
+            sub = upd.get(sec)
+            if isinstance(sub, dict): names += ['%s.%s' % (sec, k) for k in sub]
+        for sec in ('allowed_hosts', 'retention', 'auth', 'max_concurrent_jobs'):
+            if sec in upd: names.append(sec)
+    return ','.join(sorted(names))
+
 class Handler(BaseHTTPRequestHandler):
     protocol_version = 'HTTP/1.1'
     def log_message(self, *a): pass
@@ -549,26 +628,78 @@ class Handler(BaseHTTPRequestHandler):
         host = (self.headers.get('Host') or '').split(':')[0].strip('[]')
         return host in local_ips() or host in (self._cfg().get('allowed_hosts') or [])
 
-    def _authed(self):
-        # v1.9 (S5): constant-time compares, exact cookie-pair match,
-        # fail closed when no token is configured (the old substring
-        # test degenerated to accepting any 'air_token=' cookie when
-        # the configured token was empty).
-        tok = self._cfg().get('auth_token', '')
-        if not tok: return False
-        auth = self.headers.get('Authorization') or ''
-        if auth.startswith('Bearer ') and _tok_eq(auth[7:], tok): return True
+    def _client_ip(self):
+        return self.client_address[0] if self.client_address else ''
+
+    def _auth_cfg(self):
+        a = self._cfg().get('auth') or {}
+        return a if isinstance(a, dict) else {}
+
+    def _legacy_enabled(self):
+        # auth.legacy_token_login: True/False is the admin's explicit
+        # setting; None (auto) = on while no users exist, off once
+        # the first user is created.
+        v = self._auth_cfg().get('legacy_token_login')
+        if v is not None: return bool(v)
+        return not auth_store().users_exist()
+
+    def _cookies(self):
+        out = {}
         for part in (self.headers.get('Cookie') or '').split(';'):
             part = part.strip()
-            if part.startswith('air_token=') and _tok_eq(part[10:], tok): return True
-        return False
+            if '=' in part:
+                k, _e, v = part.partition('=')
+                out[k] = v
+        return out
 
-    def _send(self, code, body, ctype='application/json'):
+    def _identity(self):
+        # -> {'username', 'role', 'kind', 'csrf', 'sid'} or None.
+        # kind: 'bearer' (plugin), 'session' (user login), 'legacy'
+        # (air_token cookie). v1.9 (S5) discipline kept: constant-time
+        # compares, exact cookie-pair match, fail closed on an empty
+        # configured token.
+        tok = self._cfg().get('auth_token', '')
+        auth = self.headers.get('Authorization') or ''
+        if tok and auth.startswith('Bearer ') and _tok_eq(auth[7:], tok):
+            return {'username': 'token', 'role': 'admin', 'kind': 'bearer', 'csrf': '', 'sid': ''}
+        cookies = self._cookies()
+        sid = cookies.get('air_session')
+        if sid:
+            s = auth_store().get_session(sid)
+            if s: return {'username': s['username'], 'role': s['role'], 'kind': 'session', 'csrf': s['csrf'], 'sid': sid}
+        if tok and self._legacy_enabled() and _tok_eq(cookies.get('air_token', ''), tok):
+            return {'username': 'token', 'role': 'admin', 'kind': 'legacy', 'csrf': '', 'sid': ''}
+        return None
+
+    def _authed(self):
+        return self._identity() is not None
+
+    def _session_cookie_header(self, sid):
+        h = 'air_session=%s; Path=/; HttpOnly; SameSite=Strict' % sid
+        acfg = self._auth_cfg()
+        if acfg.get('cookie_secure') or (acfg.get('trust_proxy') and (self.headers.get('X-Forwarded-Proto') or '') == 'https'):
+            h += '; Secure'
+        return h
+
+    def _send(self, code, body, ctype='application/json', headers=None):
         if isinstance(body, (dict, list)): body = json.dumps(body).encode()
         if isinstance(body, str): body = body.encode()
         self.send_response(code)
         self.send_header('Content-Type', ctype)
         self.send_header('Content-Length', str(len(body)))
+        # Phase 1 (backend-ui): security headers on every response.
+        # The CSP + no-store apply to the JSON surfaces (/api/*,
+        # /auth/*); the legacy page at / keeps inline scripts until
+        # Phase 2 externalises them, so it gets the framing/sniffing
+        # headers only -- the CSP lands on / with the new page.
+        self.send_header('X-Content-Type-Options', 'nosniff')
+        self.send_header('X-Frame-Options', 'DENY')
+        self.send_header('Referrer-Policy', 'same-origin')
+        _p = urlparse(self.path).path
+        if _p.startswith('/api/') or _p.startswith('/auth/'):
+            self.send_header('Content-Security-Policy', "default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; frame-ancestors 'none'")
+            self.send_header('Cache-Control', 'no-store')
+        for k, v in (headers or {}).items(): self.send_header(k, v)
         self.end_headers()
         self.wfile.write(body)
 
@@ -583,8 +714,23 @@ class Handler(BaseHTTPRequestHandler):
     def _guard(self, need_auth=True):
         if not self._host_ok():
             self._send(403, {'error': 'host not allowed'}); return False
-        if need_auth and not self._authed():
+        if not need_auth: return True
+        ident = self._identity()
+        if ident is None:
             self._send(401, {'error': 'unauthorized'}); return False
+        self._ident = ident
+        path = urlparse(self.path).path
+        if path.startswith('/api/') or path.startswith('/auth/'):
+            need = _required_role(self.command, path)
+            if _auth_mod.ROLE_RANK[ident['role']] < _auth_mod.ROLE_RANK[need]:
+                self._send(403, {'error': 'forbidden: requires %s' % need}); return False
+            # CSRF: cookie-session state changes must carry the
+            # session's token. Bearer (plugin) and the legacy cookie
+            # are exempt -- the legacy cookie keeps today's exact
+            # behaviour while it is enabled.
+            if ident['kind'] == 'session' and self.command not in ('GET', 'HEAD'):
+                if not _tok_eq(self.headers.get('X-AIR-CSRF') or '', ident['csrf']):
+                    self._send(403, {'error': 'missing or bad CSRF token'}); return False
         return True
 
     def do_GET(self):
@@ -607,7 +753,34 @@ class Handler(BaseHTTPRequestHandler):
                 if not self._host_ok(): self._send(403, {'error': 'host not allowed'}); return
                 page = open(os.path.join(HERE, 'config_page.html'), 'rb').read()
                 self._send(200, page, 'text/html; charset=utf-8'); return
+            if path == '/auth/setup-status':
+                if not self._host_ok(): self._send(403, {'error': 'host not allowed'}); return
+                self._send(200, {'needs_setup': not auth_store().users_exist()}); return
             if not self._guard(): return
+            if path == '/auth/me':
+                ident = self._ident
+                mcp = False
+                if ident['kind'] == 'session':
+                    u = auth_store().get_user(ident['username'])
+                    mcp = bool(u and u['must_change_pw'])
+                self._send(200, {'username': ident['username'], 'role': ident['role'], 'kind': ident['kind'],
+                                 'csrf': ident['csrf'], 'must_change_pw': mcp,
+                                 'legacy_token_login': self._legacy_enabled()}); return
+            if path == '/api/system':
+                du = shutil.disk_usage(DATA)
+                self._send(200, {'backend_version': BACKEND_VERSION, 'data_dir': DATA,
+                                 'disk_total': du.total, 'disk_used': du.used, 'disk_free': du.free,
+                                 'workers': _WORKERS, 'uptime_s': int(time.time() - _STARTED_AT),
+                                 'jobs_total': len(_jobs_snapshot()), 'queue_depth': _job_queue.qsize()}); return
+            if path == '/api/users':
+                self._send(200, {'users': auth_store().list_users()}); return
+            if path == '/api/sessions':
+                self._send(200, {'sessions': auth_store().list_sessions()}); return
+            if path == '/api/audit':
+                qs = parse_qs(urlparse(self.path).query)
+                try: limit = int(qs.get('limit', ['100'])[0])
+                except ValueError: limit = 100
+                self._send(200, {'entries': auth_store().audit.read(limit=max(1, min(1000, limit)), before=qs.get('before', [None])[0])}); return
             if path == '/api/config':
                 cfg = json.loads(json.dumps(self._cfg()))
                 key = cfg.get('llm', {}).get('api_key', '')
@@ -672,22 +845,105 @@ class Handler(BaseHTTPRequestHandler):
         try:
             if path == '/login':
                 if not self._host_ok(): self._send(403, {'error': 'host not allowed'}); return
+                if not self._legacy_enabled():
+                    self._send(401, {'error': 'legacy token login is disabled'}); return
                 tok = (self._json_body() or {}).get('token', '')
                 if _tok_eq(tok, self._cfg().get('auth_token', '')):
-                    body = json.dumps({'ok': True}).encode()
-                    self.send_response(200)
-                    self.send_header('Content-Type', 'application/json')
-                    self.send_header('Set-Cookie', 'air_token=%s; Path=/; HttpOnly; SameSite=Strict' % tok)
-                    self.send_header('Content-Length', str(len(body)))
-                    self.end_headers(); self.wfile.write(body)
-                else: self._send(401, {'error': 'bad token'})
+                    auth_store().audit.write('token', self._client_ip(), 'login', 'legacy', True)
+                    self._send(200, {'ok': True}, headers={'Set-Cookie': 'air_token=%s; Path=/; HttpOnly; SameSite=Strict' % tok})
+                else:
+                    auth_store().audit.write('legacy', self._client_ip(), 'login_failed', 'legacy', False)
+                    self._send(401, {'error': 'bad token'})
                 return
+            if path == '/auth/login':
+                if not self._host_ok(): self._send(403, {'error': 'host not allowed'}); return
+                req = self._json_body() or {}
+                uname = req.get('username', '') if isinstance(req.get('username', ''), str) else ''
+                pw = req.get('password', '') if isinstance(req.get('password', ''), str) else ''
+                store = auth_store(); ip = self._client_ip()
+                rem = store.lock_remaining(uname, ip)
+                if rem > 0:
+                    store.audit.write(uname, ip, 'login_failed', 'locked', False)
+                    self._send(429, {'error': 'too many failed attempts; try again later', 'retry_after': rem}, headers={'Retry-After': str(rem)}); return
+                rec, _rh = store.verify_login(uname, pw)
+                if rec is None:
+                    store.record_failure(uname, ip)
+                    store.audit.write(uname, ip, 'login_failed', '', False)
+                    self._send(401, {'error': 'invalid username or password'}); return
+                store.record_success(uname, ip)
+                old_sid = self._cookies().get('air_session')
+                if old_sid: store.revoke_session(old_sid)  # regenerate on login (fixation)
+                sid, csrf = store.create_session(rec['username'], rec['role'])
+                store.audit.write(rec['username'], ip, 'login', '', True)
+                self._send(200, {'ok': True, 'username': rec['username'], 'role': rec['role'], 'csrf': csrf, 'must_change_pw': rec['must_change_pw']},
+                           headers={'Set-Cookie': self._session_cookie_header(sid)}); return
+            if path == '/auth/logout':
+                if not self._host_ok(): self._send(403, {'error': 'host not allowed'}); return
+                sid = self._cookies().get('air_session')
+                if sid:
+                    s = auth_store().get_session(sid)
+                    auth_store().revoke_session(sid)
+                    if s: auth_store().audit.write(s['username'], self._client_ip(), 'logout', '', True)
+                self._send(200, {'ok': True}, headers={'Set-Cookie': 'air_session=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0'}); return
+            if path == '/auth/setup':
+                if not self._host_ok(): self._send(403, {'error': 'host not allowed'}); return
+                store = auth_store()
+                if store.users_exist():
+                    self._send(403, {'error': 'setup is not available'}); return
+                req = self._json_body() or {}
+                if not _tok_eq(req.get('token', ''), self._cfg().get('auth_token', '')):
+                    self._send(401, {'error': 'invalid setup token'}); return
+                rec, err = store.create_user(req.get('username', ''), req.get('password', ''), 'admin')
+                if err: self._send(400, {'error': err}); return
+                sid, csrf = store.create_session(rec['username'], 'admin')
+                store.audit.write(rec['username'], self._client_ip(), 'setup', '', True)
+                self._send(200, {'ok': True, 'username': rec['username'], 'role': 'admin', 'csrf': csrf},
+                           headers={'Set-Cookie': self._session_cookie_header(sid)}); return
             if not self._guard(): return
+            if path == '/auth/password':
+                ident = self._ident
+                if ident['kind'] != 'session':
+                    self._send(400, {'error': 'password change requires a user session'}); return
+                req = self._json_body() or {}
+                rec, _rh = auth_store().verify_login(ident['username'], req.get('current', ''))
+                if rec is None: self._send(401, {'error': 'current password is incorrect'}); return
+                err = auth_store().set_password(ident['username'], req.get('new', ''))
+                if err: self._send(400, {'error': err}); return
+                for row in auth_store().list_sessions():
+                    if row['username'] == ident['username'] and row['id'] != ident.get('sid'):
+                        auth_store().revoke_session(row['id'])
+                auth_store().audit.write(ident['username'], self._client_ip(), 'password_change', '', True)
+                self._send(200, {'ok': True}); return
+            if path == '/api/users':
+                req = self._json_body() or {}
+                rec, err = auth_store().create_user(req.get('username', ''), req.get('password', ''), req.get('role', 'viewer'), must_change_pw=True)
+                if err: self._send(400, {'error': err}); return
+                auth_store().audit.write(self._ident['username'], self._client_ip(), 'user_add', rec['username'], True)
+                self._send(200, {'ok': True, 'user': rec}); return
+            if path.startswith('/api/users/') and path.endswith('/reset-password'):
+                name = path.split('/')[3]
+                req = self._json_body() or {}
+                err = auth_store().set_password(name, req.get('password', ''), must_change_pw=True)
+                if err: self._send(404 if err == 'no such user' else 400, {'error': err}); return
+                auth_store().revoke_user(name)
+                auth_store().audit.write(self._ident['username'], self._client_ip(), 'password_reset', name, True)
+                self._send(200, {'ok': True}); return
+            if path == '/api/token/rotate':
+                cfg = self._cfg()
+                cfg['auth_token'] = secrets.token_hex(24)
+                save_config(cfg)
+                auth_store().audit.write(self._ident['username'], self._client_ip(), 'token_rotate', '', True)
+                self._send(200, {'ok': True, 'auth_token': cfg['auth_token'],
+                                 'warning': 'update the stored token in every plugin config'}); return
             if path == '/api/config':
                 upd = self._json_body()
                 _bad = _validate_config_update(upd)
                 if _bad:
                     self._send(400, {'error': _bad[1], 'field': _bad[0]}); return
+                if self._ident['role'] != 'admin':
+                    for _sec in ('allowed_hosts', 'retention', 'auth'):
+                        if _sec in upd:
+                            self._send(403, {'error': 'forbidden: %s requires admin' % _sec}); return
                 cfg = self._cfg()
                 llm = upd.get('llm') or {}
                 if 'endpoint' in llm: cfg['llm']['endpoint'] = llm['endpoint']
@@ -699,15 +955,24 @@ class Handler(BaseHTTPRequestHandler):
                     if k in rt: cfg['routing'][k] = rt[k]
                 if 'allowed_hosts' in upd: cfg['allowed_hosts'] = upd['allowed_hosts']
                 if 'retention' in upd: cfg['retention'] = upd['retention']
-                save_config(cfg); self._send(200, {'ok': True}); return
+                if isinstance(upd.get('auth'), dict):
+                    acfg = cfg.setdefault('auth', {})
+                    for k in ('legacy_token_login', 'cookie_secure', 'trust_proxy'):
+                        if k in upd['auth']: acfg[k] = upd['auth'][k]
+                save_config(cfg)
+                auth_store().audit.write(self._ident['username'], self._client_ip(), 'config_save', _config_change_names(upd), True)
+                self._send(200, {'ok': True}); return
             if path == '/api/tracemaker/select':
                 ver = (self._json_body() or {}).get('version', '')
                 if ver not in tm_versions(): self._send(400, {'error': 'version not installed'}); return
                 cfg = self._cfg(); cfg['tracemaker']['selected_version'] = ver; save_config(cfg)
+                auth_store().audit.write(self._ident['username'], self._client_ip(), 'tracemaker_select', ver, True)
                 self._send(200, {'ok': True, 'selected': ver}); return
             if path == '/api/tracemaker/update':
                 url = (self._json_body() or {}).get('url') or self._cfg().get('tracemaker', {}).get('url', '')
-                res = tm_update(url); self._send(200, res); return
+                res = tm_update(url)
+                auth_store().audit.write(self._ident['username'], self._client_ip(), 'tracemaker_update', str(res.get('version', '')), True)
+                self._send(200, res); return
             if path == '/api/runs':
                 req = self._json_body()
                 board = base64.b64decode(req.get('board_b64') or '')
@@ -730,6 +995,7 @@ class Handler(BaseHTTPRequestHandler):
                 if proc:
                     try: os.killpg(os.getpgid(proc.pid), 15)
                     except Exception: pass
+                auth_store().audit.write(self._ident['username'], self._client_ip(), 'job_cancel', jid, True)
                 self._send(200, {'ok': True}); return
             if path == '/api/selftest/run':
                 ids = []
@@ -747,17 +1013,104 @@ class Handler(BaseHTTPRequestHandler):
                 for row in selftest_status():
                     if row.get('last'): base[row['board']] = row['last']
                 _atomic_write(os.path.join(DATA, 'selftest', 'baselines.json'), json.dumps(base, indent=1).encode())
+                auth_store().audit.write(self._ident['username'], self._client_ip(), 'baseline_record', '', True)
                 self._send(200, {'ok': True, 'baselines': base}); return
             self._send(404, {'error': 'not found'})
         except Exception as e:
             self._send(500, {'error': str(e)[:400]})
 
+    def do_PATCH(self):
+        path = urlparse(self.path).path
+        try:
+            if not self._guard(): return
+            if path.startswith('/api/users/'):
+                name = path.split('/')[3]
+                req = self._json_body() or {}
+                rec, err = auth_store().update_user(name, role=req.get('role'), disabled=req.get('disabled'))
+                if err: self._send(400, {'error': err}); return
+                auth_store().audit.write(self._ident['username'], self._client_ip(), 'user_update', name, True)
+                self._send(200, {'ok': True, 'user': rec}); return
+            self._send(404, {'error': 'not found'})
+        except Exception as e:
+            self._send(500, {'error': str(e)[:400]})
+
+    def do_DELETE(self):
+        path = urlparse(self.path).path
+        try:
+            if not self._guard(): return
+            if path.startswith('/api/users/'):
+                name = path.split('/')[3]
+                err = auth_store().delete_user(name)
+                if err: self._send(400, {'error': err}); return
+                auth_store().audit.write(self._ident['username'], self._client_ip(), 'user_delete', name, True)
+                self._send(200, {'ok': True}); return
+            if path == '/api/sessions/all':
+                auth_store().revoke_all()
+                auth_store().audit.write(self._ident['username'], self._client_ip(), 'session_revoke', 'all', True)
+                self._send(200, {'ok': True}); return
+            if path.startswith('/api/sessions/user/'):
+                name = path.split('/')[4]
+                auth_store().revoke_user(name)
+                auth_store().audit.write(self._ident['username'], self._client_ip(), 'session_revoke', name, True)
+                self._send(200, {'ok': True}); return
+            if path.startswith('/api/sessions/'):
+                sid = path.split('/')[3]
+                auth_store().revoke_session(sid)
+                auth_store().audit.write(self._ident['username'], self._client_ip(), 'session_revoke', sid[:8], True)
+                self._send(200, {'ok': True}); return
+            self._send(404, {'error': 'not found'})
+        except Exception as e:
+            self._send(500, {'error': str(e)[:400]})
+
+def _user_cli(args):
+    # Recovery CLI (Phase 1): python3 server.py user add <name>
+    # [--role R] | user passwd <name> | user list | user disable
+    # <name>. Passwords are read via getpass, never from argv.
+    import getpass
+    store = auth_store()
+    def _usage():
+        print('usage: server.py user add <name> [--role admin|operator|viewer] | passwd <name> | list | disable <name>')
+        sys.exit(2)
+    if not args: _usage()
+    cmd = args[0]
+    if cmd == 'list':
+        for u in store.list_users():
+            print('%-20s %-9s %s' % (u['username'], u['role'], 'disabled' if u['disabled'] else 'enabled'))
+        return
+    if cmd not in ('add', 'passwd', 'disable') or len(args) < 2: _usage()
+    name = args[1]
+    if cmd == 'disable':
+        rec, err = store.update_user(name, disabled=True)
+        print(('disabled %s' % name) if not err else ('error: %s' % err))
+        sys.exit(0 if not err else 1)
+    pw = getpass.getpass('Password for %s: ' % name)
+    if getpass.getpass('Repeat password: ') != pw:
+        print('error: passwords do not match'); sys.exit(1)
+    if cmd == 'passwd':
+        err = store.set_password(name, pw)
+        print(('password updated for %s' % name) if not err else ('error: %s' % err))
+        sys.exit(0 if not err else 1)
+    role = 'viewer'
+    if '--role' in args:
+        i = args.index('--role')
+        if i + 1 < len(args): role = args[i + 1]
+    rec, err = store.create_user(name, pw, role)
+    print(('created %s (%s)' % (name, role)) if not err else ('error: %s' % err))
+    sys.exit(0 if not err else 1)
+
 def main():
+    global _WORKERS
     os.makedirs(os.path.join(DATA, 'config'), exist_ok=True)
     os.makedirs(tm_root(), exist_ok=True)
     os.makedirs(runs_root(), exist_ok=True)
     os.makedirs(os.path.join(DATA, 'selftest'), exist_ok=True)
     cfg = load_config()
+    _store = auth_store()
+    _uname, _uerr = _store.bootstrap_from_env()
+    if _uname: print('auth: created admin user %s from AIR_ADMIN_USER' % _uname, flush=True)
+    elif _uerr: print('auth bootstrap failed: %s' % _uerr, flush=True)
+    if not _store.users_exist():
+        print('auth: no users configured -- first-run setup is available on the web page (auth_token-gated)', flush=True)
     _kicad_cli_version()  # v1.11.5 (#126): warm the /health cache at startup
     _load_existing_jobs()
     if not tm_versions() or tm_pinned_install_missing(cfg):
@@ -772,6 +1125,7 @@ def main():
             except Exception as e:
                 print('TraceMaker bootstrap failed: %s' % e, flush=True)
     nworkers = max(1, min(64, int(cfg.get('max_concurrent_jobs', 1))))  # ceiling 64 (was 8, 2026-11-22): config is the knob
+    _WORKERS = nworkers
     for _ in range(nworkers):
         threading.Thread(target=_worker_loop, daemon=True).start()
     print('job workers: %d' % nworkers, flush=True)
@@ -780,4 +1134,7 @@ def main():
     srv.serve_forever()
 
 if __name__ == '__main__':
-    main()
+    if len(sys.argv) > 1 and sys.argv[1] == 'user':
+        _user_cli(sys.argv[2:])
+    else:
+        main()
