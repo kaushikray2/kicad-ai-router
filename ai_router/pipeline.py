@@ -450,6 +450,7 @@ def dru_preflight_findings(text):
     # lose design rules without any signal. This scanner reports
     # those classes (plus unterminated strings) as findings; it is
     # a diagnostic only and never judges the file unusable.
+    if text.startswith('\ufeff'): text = text[1:]  # #254(b): a BOM is not a stray token
     findings = []
     depth = 0
     line = 1
@@ -517,7 +518,9 @@ def dru_preflight(path):
     # clean -- and [] when it cannot be read, because a diagnostic
     # must never become a failure mode of its own.
     try:
-        with open(path, encoding='utf-8', errors='replace') as f:
+        # #254(b): utf-8-sig, so a BOM is consumed on read
+        # instead of surfacing as a stray token.
+        with open(path, encoding='utf-8-sig', errors='replace') as f:
             return dru_preflight_findings(f.read())
     except OSError:
         return []

@@ -339,7 +339,6 @@ def _split_details(b, conn, nets, clusters_by_net, tracks, layer_names):
         endpoints.extend(dangling)
         endpoints.sort(key=lambda e: (e['x'], e['y'], e['text']))
         total_eps = len(endpoints)
-        endpoints = endpoints[:10]
         by_xy = {}
         for e in endpoints:
             by_xy.setdefault((e['x'], e['y']), []).append(e)
@@ -348,7 +347,10 @@ def _split_details(b, conn, nets, clusters_by_net, tracks, layer_names):
             layers = sorted({e['layer'] for e in es if e.get('layer')})
             if len(layers) >= 2 and (x, y) not in vias_by_net.get(n, set()):
                 overlaps.append({'x': x, 'y': y, 'layers': layers})
-        out[n] = {'endpoints': endpoints, 'endpoints_total': total_eps, 'overlaps': overlaps[:5]}
+        # #254(a): the cap trims the REPORTED list only -- it is
+        # applied after the overlap scan, so a pair sorted past
+        # the cap is still flagged above.
+        out[n] = {'endpoints': endpoints[:10], 'endpoints_total': total_eps, 'overlaps': overlaps[:5]}
     return out
 
 
@@ -428,16 +430,25 @@ def _pour_stranded(b, nets, layer_names):
                 if id(p) not in assign: continue
                 hit = assign[id(p)]
                 shared = counts.get(hit, 0) if hit is not None else 0
-                key = (p.GetParentFootprint().GetReference(), p.GetName(), net)
+                # #254(c): the key carries the pad's position --
+                # (ref, pad, net) alone merged DISTINCT pads that
+                # share a reference (duplicate / unannotated refs)
+                # into one record. The same pad keeps one key
+                # across zones and layers, so its best record
+                # still wins; on improvement the WHOLE record is
+                # replaced, so zone/layer/gap/clearance describe
+                # the island the count came from.
+                key = (p.GetParentFootprint().GetReference(), p.GetName(), net, round(cx, 2), round(cy, 2))
+                rec = {'ref': key[0], 'pad': key[1], 'net': net,
+                       'zone': z.GetZoneName() or '', 'layer': layer_names.get(L),
+                       'island_pads': shared,
+                       'thermal_gap_mm': round(gap, 3),
+                       'zone_clearance_mm': round(clr, 3)}
                 if key not in best:
                     order.append(key)
-                    best[key] = {'ref': key[0], 'pad': key[1], 'net': net,
-                                 'zone': z.GetZoneName() or '', 'layer': layer_names.get(L),
-                                 'island_pads': shared,
-                                 'thermal_gap_mm': round(gap, 3),
-                                 'zone_clearance_mm': round(clr, 3)}
+                    best[key] = rec
                 elif shared > best[key]['island_pads']:
-                    best[key]['island_pads'] = shared
+                    best[key] = rec
     stranded = [best[k] for k in order if best[k]['island_pads'] < 2]
     return stranded[:50], len(stranded)
 
