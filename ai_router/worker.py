@@ -2015,14 +2015,21 @@ def _finish_attempt(board_path, out_path, net, A, Bp, simp, victims, window):
     pcbnew.SaveBoard(out_path, b)
     return {'status': 'routed', 'net': net, 'from': A[0], 'to': Bp[0], 'displaced_nets': list(victims)}
 
-def _plan_attempts(board_path, net):
+def _plan_attempts(board_path, net, diag=None):
     # Probe one board state and return (A, Bp, attempts): the closest
     # cross-cluster pad pair and the ordered victim tuples to try.
     # Read-only (load + refill + grid plans); safe to call per round.
+    # #262: diag (optional dict) records why planning ended the way
+    # it did, for the ilp_repair failure taxonomy; writes only, no
+    # behaviour change for any caller.
     b0 = pcbnew.LoadBoard(board_path); refill(b0)
     conn0 = b0.GetConnectivity(); conn0.Build(b0)
     pads0, clusters0 = _pad_clusters(b0, conn0, net)
+    if diag is not None:
+        diag['pads'] = len(pads0); diag['clusters'] = len(clusters0)
     if len(pads0) < 2 or len(clusters0) <= 1:
+        if diag is not None:
+            diag['plan_reason'] = 'lt2_pads' if len(pads0) < 2 else 'single_cluster'
         return None
     cof = _comp_of(pads0, clusters0)
     best = None
@@ -2031,6 +2038,14 @@ def _plan_attempts(board_path, net):
             if cof.get(a[0]) == cof.get(c[0]): continue
             d = math.hypot(a[1] - c[1], a[2] - c[2])
             if best is None or d < best[0]: best = (d, a, c)
+    if best is None:
+        if diag is not None: diag['plan_reason'] = 'no_cross_pair'
+        # #263: _comp_of keys components by pad NAME; duplicate pad
+        # numbers / duplicate refs collapse distinct pads into one
+        # component, so a net _pad_clusters counts as split can have
+        # no cross-component pair at all. No pair -> no plan (the
+        # callers' existing None outcome), never an unpack crash.
+        return None
     _, A, Bp = best
     start_xy, goal_xy = (A[1], A[2]), (Bp[1], Bp[2])
     window = (min(start_xy[0], goal_xy[0]) - 6, max(start_xy[0], goal_xy[0]) + 6,
@@ -2099,9 +2114,12 @@ def _plan_attempts(board_path, net):
         _cs_simp, cs_victims = grid0.cutset_astar(hb, hvb, owner, via_owner, start_xy, goal_xy, tuple(A[3]), tuple(Bp[3]), {v: phi_of(v) for v in cs_nets}, nets=cs_nets)
         if cs_victims and 1 <= len(cs_victims) <= 4 and tuple(cs_victims) not in attempts:
             attempts.append(tuple(cs_victims))
+            if diag is not None: diag['cutset_victims'] = list(cs_victims)
     attempts += [(c,) for _, c in singles[:3]]
     if len(singles) >= 2: attempts.append((singles[0][1], singles[1][1]))
     if len(singles) >= 3: attempts.append((singles[0][1], singles[2][1]))
+    if diag is not None:
+        diag['plan_reason'] = 'ok'; diag['attempts'] = len(attempts); diag['singles'] = len(singles)
     return (A, Bp, attempts)
 
 def cmd_finish_leg(board_path, out_path, net, attempt_select=False):
@@ -2211,6 +2229,11 @@ def _plan_path(board_path, net, victims, bump=0.0):
             if cof.get(a[0]) == cof.get(c[0]): continue
             d = math.hypot(a[1] - c[1], a[2] - c[2])
             if best is None or d < best[0]: best = (d, a, c)
+    if best is None:
+        # #263: same name-collapse as _plan_attempts -- no
+        # cross-component pair exists to plan between; report the
+        # existing no_plan outcome instead of crashing the worker.
+        return ({'status': 'no_plan', 'net': net}, None, None, None, None, None)
     _, A, Bp = best
     start_xy, goal_xy = (A[1], A[2]), (Bp[1], Bp[2])
     window = (min(start_xy[0], goal_xy[0]) - 6, max(start_xy[0], goal_xy[0]) + 6,
@@ -3527,10 +3550,29 @@ def _phi_of(v, width_of, pads_of):
     return sc
 
 
-def _ilp_candidates(board_path, net):
-    plan = _plan_attempts(board_path, net)
-    if plan is None: return []
+def _ilp_candidates(board_path, net, diag=None):
+    # #262: diag (optional dict) records this net's failure taxonomy:
+    # the plan outcome/reason (via _plan_attempts' own diag writes),
+    # attempts offered vs priced, and per-reason pricing drops. A
+    # planning or pricing exception is recorded and degrades this
+    # net to no-candidate; before #262 it killed the whole
+    # ilp_repair worker call (cf. #263). Candidate generation,
+    # pricing and order are otherwise exactly as before.
+    if diag is not None:
+        diag.update({'plan': None, 'plan_reason': None, 'exception': None,
+                     'attempts': 0, 'priced': 0, 'dropped': {}, 'candidates': 0})
+    try:
+        plan = _plan_attempts(board_path, net, diag=diag)
+    except Exception as e:
+        if diag is not None:
+            diag['plan'] = 'exception'; diag['exception'] = type(e).__name__
+        return []
+    if plan is None:
+        if diag is not None: diag['plan'] = 'none'
+        return []
     _A, _Bp, attempts = plan
+    if diag is not None:
+        diag['plan'] = 'ok'; diag['attempts'] = len(attempts)
     b0 = pcbnew.LoadBoard(board_path); refill(b0)
     width_of, pads_of = _phi_maps(b0)
     tw = net_class_width(b0, net, W_TRACK); vr = net_class_via(b0, net)[0] / 2
@@ -3539,12 +3581,24 @@ def _ilp_candidates(board_path, net):
         victims = tuple(victims)
         if victims in seen: continue
         seen.add(victims)
-        early, _A2, _B2, simp, _window, cost = _plan_path(board_path, net, list(victims))
-        if early is not None or simp is None: continue
+        try:
+            early, _A2, _B2, simp, _window, cost = _plan_path(board_path, net, list(victims))
+        except Exception as e:
+            if diag is not None:
+                k = 'exception:' + type(e).__name__
+                diag['dropped'][k] = diag['dropped'].get(k, 0) + 1
+            continue
+        if early is not None or simp is None:
+            if diag is not None:
+                k = (early or {}).get('status') or 'no_plan'
+                diag['dropped'][k] = diag['dropped'].get(k, 0) + 1
+            continue
         segs, vias = path_segs_vias(simp)
         price = float(cost or 0.0) + sum(_phi_of(v, width_of, pads_of) for v in victims)
         cands.append({'net': net, 'victims': victims, 'segs': segs, 'vias': vias,
                       'cost': price, 'tw': tw, 'vr': vr})
+        if diag is not None: diag['priced'] += 1
+    if diag is not None: diag['candidates'] = len(cands)
     return cands
 
 
@@ -3602,22 +3656,71 @@ def _ilp_solve(cands, conflicts):
     return chosen, 'greedy'
 
 
+def _ilp_diag_totals(diag_rounds):
+    # #262: aggregate the per-round ilp_repair failure taxonomy by
+    # reason, across every generation event, selection and leg.
+    t = {'generation_events': 0, 'plan_ok': 0, 'plan_none': {}, 'plan_exception': 0,
+         'attempts_offered': 0, 'attempts_priced': 0, 'attempts_dropped': {},
+         'candidates': 0, 'legs_executed': 0, 'legs_by_outcome': {},
+         'legs_no_result': {}, 'not_selected': {}}
+    for rd in diag_rounds:
+        for nd in rd['generation'].values():
+            t['generation_events'] += 1
+            if nd.get('plan') == 'ok':
+                t['plan_ok'] += 1
+            elif nd.get('plan') == 'exception':
+                t['plan_exception'] += 1
+            elif nd.get('plan') == 'none':
+                r = nd.get('plan_reason') or 'unknown'
+                t['plan_none'][r] = t['plan_none'].get(r, 0) + 1
+            t['attempts_offered'] += nd.get('attempts', 0)
+            t['attempts_priced'] += nd.get('priced', 0)
+            for k, v in (nd.get('dropped') or {}).items():
+                t['attempts_dropped'][k] = t['attempts_dropped'].get(k, 0) + v
+        t['candidates'] += rd['candidates']
+        for cls in rd['not_selected'].values():
+            t['not_selected'][cls] = t['not_selected'].get(cls, 0) + 1
+        for leg in rd['legs']:
+            t['legs_executed'] += 1
+            oc = leg.get('outcome')
+            t['legs_by_outcome'][oc] = t['legs_by_outcome'].get(oc, 0) + 1
+            if oc == 'no_result':
+                r = leg.get('reason') or 'unknown'
+                t['legs_no_result'][r] = t['legs_no_result'].get(r, 0) + 1
+    return t
+
+
 def cmd_ilp_repair(board_path, out_path, nets):
     import subprocess, tempfile
     cur = board_path
     results = {}
     solver = None
     rounds = 0
+    # #262: failure taxonomy, recorded into the result (and so into
+    # the pipeline ledger): per round, each net's candidate-
+    # generation outcome, the ILP selection with a classification
+    # for every unselected net, and every executed leg's outcome.
+    # Recording only -- generation, pricing, selection and
+    # execution order below are unchanged (control-pair proof on
+    # the #262 issue).
+    diag_rounds = []
     for round_ in range(2):
         rounds = round_ + 1
         all_cands = []
         cand_counts = {}
+        rdiag = {'round': rounds, 'generation': {}, 'candidates': 0,
+                 'solver': None, 'selected': 0, 'selected_nets': [],
+                 'not_selected': {}, 'legs': []}
+        diag_rounds.append(rdiag)
         for net in nets:
             if results.get(net) == 'routed': continue
-            cs = _ilp_candidates(cur, net)
+            nd = {}
+            cs = _ilp_candidates(cur, net, diag=nd)
+            rdiag['generation'][net] = nd
             cand_counts[net] = len(cs)
             if not cs and net not in results: results[net] = 'no_candidate'
             all_cands += cs
+        rdiag['candidates'] = len(all_cands)
         if not all_cands: break
         b0 = pcbnew.LoadBoard(cur)
         clr = board_clearance(b0); del b0
@@ -3628,9 +3731,16 @@ def cmd_ilp_repair(board_path, out_path, nets):
                     conflicts[i].add(j); conflicts[j].add(i)
         sel, solver = _ilp_solve(all_cands, conflicts)
         sel_nets = {all_cands[i]['net'] for i in sel}
+        rdiag['solver'] = solver
+        rdiag['selected'] = len(sel)
+        rdiag['selected_nets'] = sorted(sel_nets)
+        sel_set = set(sel)
         for net in cand_counts:
             if cand_counts[net] and net not in sel_nets and results.get(net) != 'routed':
                 results[net] = 'not_selected'
+                idxs = [i for i, c in enumerate(all_cands) if c['net'] == net]
+                compat = any(not (conflicts[i] & sel_set) for i in idxs)
+                rdiag['not_selected'][net] = 'compatible_available' if compat else 'all_conflicted'
         if not sel: break
         progressed = False
         for i in sorted(sel, key=lambda k: all_cands[k]['cost']):
@@ -3646,11 +3756,20 @@ def cmd_ilp_repair(board_path, out_path, nets):
             if NO_TRACKS_ON_RAW is not None: cmdline += ['--no-tracks-on', NO_TRACKS_ON_RAW]  # v1.11.2 (#104): forward an explicit '' too
             if LAYER_COST_RAW: cmdline += ['--layer-cost', LAYER_COST_RAW]
             if SKELETON_ON: cmdline += ['--skeleton']
+            leg = {'net': cand['net'], 'victims': list(cand['victims']),
+                   'cost': cand['cost'], 'outcome': None, 'reason': None}
             try:
                 subprocess.run(cmdline, capture_output=True, text=True, timeout=600)
                 res = json.load(open(rpath))
-            except Exception:
+                leg['outcome'] = res.get('status')
+                if res.get('clr_bump'): leg['clr_bump'] = res['clr_bump']
+            except subprocess.TimeoutExpired:
                 res = {'status': 'failed'}
+                leg['outcome'] = 'no_result'; leg['reason'] = 'timeout'
+            except Exception as e:
+                res = {'status': 'failed'}
+                leg['outcome'] = 'no_result'; leg['reason'] = 'exception:' + type(e).__name__
+            rdiag['legs'].append(leg)
             try: os.unlink(rpath)
             except Exception: pass
             results[cand['net']] = res.get('status')
@@ -3660,7 +3779,8 @@ def cmd_ilp_repair(board_path, out_path, nets):
     if cur != board_path:
         import shutil; shutil.copy(cur, out_path)
     return {'status': 'done', 'solver': solver, 'rounds': rounds,
-            'routed': [n for n, s in results.items() if s == 'routed'], 'nets': results}
+            'routed': [n for n, s in results.items() if s == 'routed'], 'nets': results,
+            'diag': {'rounds': diag_rounds, 'totals': _ilp_diag_totals(diag_rounds)}}
 
 
 
