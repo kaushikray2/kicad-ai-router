@@ -296,10 +296,15 @@ def _pour_stranded(b, nets, layer_names):
     # the net sharing that island; a pad that reaches no island
     # holding >= 2 pads of its net is stranded (from there the
     # pour cannot carry its net anywhere). Membership is
-    # distance-based: the filled polygon stops a thermal gap
-    # short of the pad, so a pad belongs to an island when the
-    # island's edge comes within (pad half-diagonal + thermal gap
-    # + slack) of the pad centre. Report-only: nothing here feeds
+    # containment first (#249): a solid-connected pad sits in
+    # the island's interior, far from any outline, and a
+    # distance-only test called it stranded. A thermal-relief
+    # pad is NOT contained (its centre sits in the relief hole
+    # the fill cuts around it), so it falls back to distance:
+    # the filled polygon stops a thermal gap short of the pad,
+    # and the pad belongs to the island when the island's edge
+    # comes within (pad half-diagonal + thermal gap + slack) of
+    # the pad centre. Report-only: nothing here feeds
     # a verdict, an accept key or a routing decision. Returns
     # (entries, total), or None when the board is too large for
     # the census (the caller then omits the keys entirely).
@@ -327,9 +332,8 @@ def _pour_stranded(b, nets, layer_names):
                     sh = polys.Outline(ii)
                     pts = [(mm(sh.CPoint(k).x), mm(sh.CPoint(k).y)) for k in range(sh.PointCount())]
                     if len(pts) < 3: continue
-                    step = max(1, len(pts) // 256)  # thin the outline for the distance pass; reach slack absorbs the chord error
                     xs = [q[0] for q in pts]; ys = [q[1] for q in pts]
-                    islands.append({'pts': pts[::step], 'bbox': (min(xs), min(ys), max(xs), max(ys))})
+                    islands.append({'oi': ii, 'pts': pts, 'bbox': (min(xs), min(ys), max(xs), max(ys))})
             counts = {}
             assign = {}
             for p in pads:
@@ -340,11 +344,20 @@ def _pour_stranded(b, nets, layer_names):
                 reach = 0.5 * math.hypot(mm(p.GetSize().x), mm(p.GetSize().y)) + gap + 0.3
                 hit = None
                 for ii, isl in enumerate(islands):
-                    x0, y0, x1, y1 = isl['bbox']
-                    if not (x0 - reach <= cx <= x1 + reach and y0 - reach <= cy <= y1 + reach): continue
-                    pts = isl['pts']
-                    d = min(seg_pt(cx, cy, pts[k][0], pts[k][1], pts[(k + 1) % len(pts)][0], pts[(k + 1) % len(pts)][1]) for k in range(len(pts)))
-                    if d <= reach: hit = ii; break
+                    if polys.Contains(pt, isl['oi']): hit = ii; break
+                if hit is None:
+                    for ii, isl in enumerate(islands):
+                        x0, y0, x1, y1 = isl['bbox']
+                        if not (x0 - reach <= cx <= x1 + reach and y0 - reach <= cy <= y1 + reach): continue
+                        pts = isl['pts']
+                        d = None
+                        for k in range(len(pts)):
+                            ax, ay = pts[k]; bx, by = pts[(k + 1) % len(pts)]
+                            if max(ax, bx) < cx - reach or min(ax, bx) > cx + reach: continue
+                            if max(ay, by) < cy - reach or min(ay, by) > cy + reach: continue
+                            dd = seg_pt(cx, cy, ax, ay, bx, by)
+                            if d is None or dd < d: d = dd
+                        if d is not None and d <= reach: hit = ii; break
                 assign[id(p)] = hit
                 if hit is not None: counts[hit] = counts.get(hit, 0) + 1
             for p in pads:
