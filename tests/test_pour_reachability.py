@@ -47,7 +47,7 @@ def _board(path, two_zones=True):
     fp = pcbnew.FOOTPRINT(b); fp.SetReference('U1'); b.Add(fp)
 
     def pad(name, x, y):
-        p = pcbnew.PAD(fp); p.SetShape(pcbnew.PAD_SHAPE_RECT)
+        p = pcbnew.PAD(fp); p.SetShape(pcbnew.PAD_SHAPE_RECT); p.SetAttribute(pcbnew.PAD_ATTRIB_SMD)
         p.SetSize(pcbnew.VECTOR2I(NM(2), NM(2)))
         p.SetPosition(pcbnew.VECTOR2I(NM(x), NM(y)))
         ls = pcbnew.LSET(); ls.AddLayer(pcbnew.F_Cu); p.SetLayerSet(ls)
