@@ -281,9 +281,9 @@ def _dangling_ends(items, pads, layer_names):
         for pt in (t.GetStart(), t.GetEnd()):
             k = (lay, round(mm(pt.x), 2), round(mm(pt.y), 2))
             deg[k] = deg.get(k, 0) + 1
-            ends.append((t, k))
+            ends.append((t, k, pt))
     out = []
-    for t, k in ends:
+    for t, k, pt in ends:
         if deg[k] != 1: continue
         lay, x, y = k
         if (x, y) in via_xy: continue
@@ -293,7 +293,11 @@ def _dangling_ends(items, pads, layer_names):
         # pad CENTRES, so a trace stopping off-centre inside a
         # large pad was reported as dangling copper. HitTest
         # tests the pad's real shape (rotated pads included).
-        if any(lay in set(pd.GetLayerSet().CuStack()) and pd.HitTest(pcbnew.VECTOR2I(nm(x), nm(y))) for pd in group_pads): continue
+        # #261: HitTest the TRUE end point (pt, full nm
+        # precision), not the rounded key (x, y) -- the key
+        # misjudges landings within ~0.005 mm of a pad edge
+        # in both directions.
+        if any(lay in set(pd.GetLayerSet().CuStack()) and pd.HitTest(pt) for pd in group_pads): continue
         on_seg = False
         for o in tracks:
             if o is t or o.GetLayer() != lay: continue
