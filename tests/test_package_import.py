@@ -120,7 +120,18 @@ def test_register_fires_with_an_app():
     # wx.App it raises the same PgmOrNull assert, as an
     # exception, before registering anything).
     _require_pcbnew()
-    cp = _run_child(_APP_CHILD, use_xvfb=bool(shutil.which('xvfb-run')))
+    # Display handling: creating wx.App needs a display on POSIX.
+    # With a real display the child runs directly; with DISPLAY
+    # unset it runs under xvfb-run when available; with neither,
+    # skip -- in a headless CI image wx.App() does not raise, it
+    # aborts the child outright ("Unable to access the X
+    # Display"), so the child's NO_DISPLAY guard never runs there
+    # (CI 46296351642 on the #260 merge: 1 failed / 268 passed).
+    have_display = os.name == 'nt' or bool(os.environ.get('DISPLAY'))
+    if not have_display and not shutil.which('xvfb-run'):
+        _skip('no DISPLAY and no xvfb-run: cannot create wx.App headless')
+        return
+    cp = _run_child(_APP_CHILD, use_xvfb=not have_display)
     if 'NO_DISPLAY' in cp.stdout:
         _skip('wx.App could not be created (no display)')
         return
