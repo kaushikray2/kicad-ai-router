@@ -177,7 +177,11 @@ def _via_on_pad_census(b, tracks):
         if t.Type() != pcbnew.PCB_VIA_T:
             continue
         vx, vy = mm(t.GetPosition().x), mm(t.GetPosition().y)
-        vr = mm(t.GetWidth()) / 2.0
+        # #253: the layer argument is mandatory -- the no-arg
+        # PCB_VIA::GetWidth() asserts (a modal dialog, i.e. a
+        # hang of cmd_summary, on wxMSW) because a via's width
+        # is per-layer.
+        vr = mm(t.GetWidth(t.TopLayer())) / 2.0
         try:
             lo = stack.index(t.TopLayer()); hi = stack.index(t.BottomLayer())
         except ValueError:
