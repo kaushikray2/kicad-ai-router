@@ -327,3 +327,205 @@ int air_astar_path(int* out, int cap) {
 }
 
 }  // extern "C"
+
+// ---- #259 phase 2: air_stamp_grid ----
+// Rasterises a Grid's copper into blocked / via_block, replicating
+// worker.Grid.build's stamp loops EXACTLY — same window arithmetic
+// (int() truncation toward zero, same clamp order), same distance
+// expressions in the same operation order, same strict < tests.
+// Every stamp only SETS cells, so the output is the union over
+// items and item order does not matter. All arithmetic is IEEE
+// double with the build's float discipline (-ffp-contract=off, no
+// fast-math); std::hypot / std::cos / std::sin are the same libm
+// entry points CPython's math module calls.
+
+namespace {
+
+struct StampCtx {
+    int nx, ny, nl;
+    double x0, y0, pitch, inf, via_r, clr_plan;
+    const double* gx;
+    const double* gy;
+    unsigned char* blocked;  // nl*ny*nx
+    unsigned char* via;      // ny*nx
+};
+
+inline double seg_pt(double px, double py, double x1, double y1, double x2, double y2) {
+    double dx = x2 - x1, dy = y2 - y1;
+    double L2 = dx * dx + dy * dy;
+    if (L2 == 0) return std::hypot(px - x1, py - y1);
+    double u = ((px - x1) * dx + (py - y1) * dy) / L2;
+    u = std::max(0.0, std::min(1.0, u));
+    return std::hypot(px - (x1 + u * dx), py - (y1 + u * dy));
+}
+
+// Window bounds exactly as the Python loops compute them:
+// max(0, int((lo - X0) / PITCH)) .. min(N-1, int((hi - X0) / PITCH) + 1).
+inline void stamp_window(const StampCtx& c, double lo_x, double hi_x, double lo_y, double hi_y,
+                         int& i0, int& i1, int& j0, int& j1) {
+    i0 = std::max(0, (int)((lo_x - c.x0) / c.pitch));
+    i1 = std::min(c.nx - 1, (int)((hi_x - c.x0) / c.pitch) + 1);
+    j0 = std::max(0, (int)((lo_y - c.y0) / c.pitch));
+    j1 = std::min(c.ny - 1, (int)((hi_y - c.y0) / c.pitch) + 1);
+}
+
+inline void stamp_seg(const StampCtx& c, int li, double x1, double y1, double x2, double y2, double hr) {
+    double rad = hr + c.inf;
+    int i0, i1, j0, j1;
+    stamp_window(c, std::min(x1, x2) - rad, std::max(x1, x2) + rad,
+                    std::min(y1, y2) - rad, std::max(y1, y2) + rad, i0, i1, j0, j1);
+    double radv = c.via_r + hr + c.clr_plan;
+    std::size_t layer_off = (std::size_t)li * (std::size_t)c.ny * (std::size_t)c.nx;
+    for (int j = j0; j <= j1; ++j) {
+        for (int i = i0; i <= i1; ++i) {
+            double d = seg_pt(c.gx[i], c.gy[j], x1, y1, x2, y2);
+            if (d < rad) c.blocked[layer_off + (std::size_t)j * (std::size_t)c.nx + (std::size_t)i] = 1;
+            if (d < radv) c.via[(std::size_t)j * (std::size_t)c.nx + (std::size_t)i] = 1;
+        }
+    }
+}
+
+inline void stamp_disc(const StampCtx& c, std::uint64_t mask, double cx, double cy, double r) {
+    double rad = r + c.inf;
+    double radv = r + c.via_r + c.clr_plan;
+    double R = std::max(rad, radv);
+    int i0, i1, j0, j1;
+    stamp_window(c, cx - R, cx + R, cy - R, cy + R, i0, i1, j0, j1);
+    for (int j = j0; j <= j1; ++j) {
+        for (int i = i0; i <= i1; ++i) {
+            double dd = std::hypot(c.gx[i] - cx, c.gy[j] - cy);
+            if (dd < rad) {
+                for (int li = 0; li < c.nl; ++li)
+                    if ((mask >> li) & std::uint64_t(1))
+                        c.blocked[((std::size_t)li * (std::size_t)c.ny + (std::size_t)j) * (std::size_t)c.nx + (std::size_t)i] = 1;
+            }
+            if (dd < radv) c.via[(std::size_t)j * (std::size_t)c.nx + (std::size_t)i] = 1;
+        }
+    }
+}
+
+inline bool in_poly(double px, double py, const double* pts, int n) {
+    bool inside = false;
+    for (int k = 0; k < n; ++k) {
+        double x1 = pts[2 * k], y1 = pts[2 * k + 1];
+        double x2 = pts[2 * ((k + 1) % n)], y2 = pts[2 * ((k + 1) % n) + 1];
+        if ((y1 > py) != (y2 > py)) {
+            if (px < x1 + (py - y1) * (x2 - x1) / (y2 - y1)) inside = !inside;
+        }
+    }
+    return inside;
+}
+
+inline void stamp_poly(const StampCtx& c, const double* pts, int n, std::uint64_t mask,
+                       bool no_tracks, bool no_vias) {
+    if (n <= 0) return;
+    double mnx = pts[0], mxx = pts[0], mny = pts[1], mxy = pts[1];
+    for (int k = 1; k < n; ++k) {
+        mnx = std::min(mnx, pts[2 * k]); mxx = std::max(mxx, pts[2 * k]);
+        mny = std::min(mny, pts[2 * k + 1]); mxy = std::max(mxy, pts[2 * k + 1]);
+    }
+    int i0, i1, j0, j1;
+    stamp_window(c, mnx, mxx, mny, mxy, i0, i1, j0, j1);
+    for (int j = j0; j <= j1; ++j) {
+        for (int i = i0; i <= i1; ++i) {
+            if (!in_poly(c.gx[i], c.gy[j], pts, n)) continue;
+            if (no_tracks) {
+                for (int li = 0; li < c.nl; ++li)
+                    if ((mask >> li) & std::uint64_t(1))
+                        c.blocked[((std::size_t)li * (std::size_t)c.ny + (std::size_t)j) * (std::size_t)c.nx + (std::size_t)i] = 1;
+            }
+            if (no_vias) c.via[(std::size_t)j * (std::size_t)c.nx + (std::size_t)i] = 1;
+        }
+    }
+}
+
+inline void stamp_pad(const StampCtx& c, std::uint64_t mask, double cx, double cy, int kind,
+                      double a, double bb, double rot, double cr) {
+    double ext = std::hypot(a, bb);
+    double rad = ext + c.inf;
+    double radv = ext + c.via_r + c.clr_plan;
+    double R = std::max(rad, radv);
+    int i0, i1, j0, j1;
+    stamp_window(c, cx - R, cx + R, cy - R, cy + R, i0, i1, j0, j1);
+    double co = std::cos(rot), si = std::sin(rot);
+    double vrad = c.via_r + c.clr_plan;
+    for (int j = j0; j <= j1; ++j) {
+        for (int i = i0; i <= i1; ++i) {
+            double dx = c.gx[i] - cx, dy = c.gy[j] - cy;
+            double lx = co * dx + si * dy;
+            double ly = -si * dx + co * dy;
+            double d;
+            if (kind == 0) {
+                d = std::hypot(lx, ly) - a;
+            } else if (kind == 1) {
+                if (a >= bb) d = std::hypot(std::max(std::fabs(lx) - (a - bb), 0.0), ly) - bb;
+                else d = std::hypot(lx, std::max(std::fabs(ly) - (bb - a), 0.0)) - a;
+            } else {
+                double qx = std::fabs(lx) - (a - cr), qy = std::fabs(ly) - (bb - cr);
+                d = std::hypot(std::max(qx, 0.0), std::max(qy, 0.0)) + std::min(std::max(qx, qy), 0.0) - cr;
+            }
+            if (d < c.inf) {
+                for (int li = 0; li < c.nl; ++li)
+                    if ((mask >> li) & std::uint64_t(1))
+                        c.blocked[((std::size_t)li * (std::size_t)c.ny + (std::size_t)j) * (std::size_t)c.nx + (std::size_t)i] = 1;
+            }
+            if (d < vrad) c.via[(std::size_t)j * (std::size_t)c.nx + (std::size_t)i] = 1;
+        }
+    }
+}
+
+}  // namespace
+
+extern "C" {
+
+// #259 phase 2: rasterise one Grid.build item set into caller-
+// owned, zero-initialised out_blocked (nl*ny*nx bytes) and
+// out_via (ny*nx bytes). The caller (ai_router/astar_kernel.py)
+// applies Grid.build's net filtering while flattening, so every
+// item passed here is stamped unconditionally:
+//   segs:  n_segs x (x1, y1, x2, y2, hr) doubles + per-seg layer
+//   discs: n_discs x (cx, cy, r) doubles + per-disc layer mask
+//   pads:  n_pads x (cx, cy, a, b, rot, cr) doubles + per-pad
+//          kind (0 disc, 1 oval, 2 rect) + layer mask
+//   polys: flat (x, y) point array + per-poly first/count/layer
+//          mask/flags (bit0 = no_tracks, bit1 = no_vias)
+// gx/gy are the grid's own coordinate arrays (the window bounds
+// still use x0/y0/pitch, exactly as the Python loops do).
+// Returns 1 on success, -1 on bad args.
+int air_stamp_grid(int nx, int ny, int nl, double x0, double y0, double pitch,
+                   double inf, double via_r, double clr_plan,
+                   const double* gx, const double* gy,
+                   const double* segs, const int* seg_layer, int n_segs,
+                   const double* discs, const std::uint64_t* disc_mask, int n_discs,
+                   const double* pads, const int* pad_kind, const std::uint64_t* pad_mask, int n_pads,
+                   const double* poly_pts, const int* poly_first, const int* poly_count,
+                   const std::uint64_t* poly_mask, const unsigned char* poly_flags, int n_polys,
+                   unsigned char* out_blocked, unsigned char* out_via) {
+    if (nx <= 0 || ny <= 0 || nl <= 0 || nl > 64 || !gx || !gy ||
+        !out_blocked || !out_via)
+        return -1;
+    if ((n_segs > 0 && (!segs || !seg_layer)) ||
+        (n_discs > 0 && (!discs || !disc_mask)) ||
+        (n_pads > 0 && (!pads || !pad_kind || !pad_mask)) ||
+        (n_polys > 0 && (!poly_pts || !poly_first || !poly_count || !poly_mask || !poly_flags)))
+        return -1;
+    StampCtx c{nx, ny, nl, x0, y0, pitch, inf, via_r, clr_plan, gx, gy, out_blocked, out_via};
+    for (int k = 0; k < n_polys; ++k)
+        stamp_poly(c, poly_pts + 2 * (std::size_t)poly_first[k], poly_count[k], poly_mask[k],
+                   (poly_flags[k] & 1) != 0, (poly_flags[k] & 2) != 0);
+    for (int k = 0; k < n_pads; ++k) {
+        const double* p = pads + 6 * (std::size_t)k;
+        stamp_pad(c, pad_mask[k], p[0], p[1], pad_kind[k], p[2], p[3], p[4], p[5]);
+    }
+    for (int k = 0; k < n_discs; ++k) {
+        const double* d = discs + 3 * (std::size_t)k;
+        stamp_disc(c, disc_mask[k], d[0], d[1], d[2]);
+    }
+    for (int k = 0; k < n_segs; ++k) {
+        const double* s = segs + 5 * (std::size_t)k;
+        stamp_seg(c, seg_layer[k], s[0], s[1], s[2], s[3], s[4]);
+    }
+    return 1;
+}
+
+}  // extern "C"
