@@ -104,9 +104,10 @@ def available():
 
 
 def reset_for_tests():
-    global _LIB, _TRIED
+    global _LIB, _TRIED, _STAMP_FN
     _LIB = None
     _TRIED = False
+    _STAMP_FN = None
 
 
 def _u8(arr):
@@ -178,5 +179,143 @@ def try_search(blocked, via_block, starts, goals, goal_j, goal_i,
         path = [(int(buf[3 * k]), int(buf[3 * k + 1]), int(buf[3 * k + 2]))
                 for k in range(n)]
         return (path, float(dist.value))
+    except Exception:
+        return None
+
+_STAMP_FN = None
+
+
+def _stamp_disabled():
+    return os.environ.get('AIR_STAMP_KERNEL', '').strip().lower() in (
+        '0', 'off', 'no', 'false')
+
+
+def _load_stamp():
+    """The air_stamp_grid entry point of the loaded library, or
+    None when the library predates it or fails to bind."""
+    global _STAMP_FN
+    if _STAMP_FN is not None:
+        return _STAMP_FN
+    lib = _load()
+    if lib is None:
+        return None
+    try:
+        fn = lib.air_stamp_grid
+    except Exception:
+        return None
+    fn.restype = ctypes.c_int
+    fn.argtypes = [
+        ctypes.c_int, ctypes.c_int, ctypes.c_int,
+        ctypes.c_double, ctypes.c_double, ctypes.c_double,
+        ctypes.c_double, ctypes.c_double, ctypes.c_double,
+        ctypes.c_void_p, ctypes.c_void_p,
+        ctypes.c_void_p, ctypes.c_void_p, ctypes.c_int,
+        ctypes.c_void_p, ctypes.c_void_p, ctypes.c_int,
+        ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_int,
+        ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p,
+        ctypes.c_void_p, ctypes.c_void_p, ctypes.c_int,
+        ctypes.c_void_p, ctypes.c_void_p]
+    _STAMP_FN = fn
+    return fn
+
+
+def stamp_available():
+    return not _disabled() and not _stamp_disabled() and _load_stamp() is not None
+
+
+def _rows(rows, width):
+    if not rows:
+        return np.zeros((0, width), dtype=np.float64)
+    return np.ascontiguousarray(np.array(rows, dtype=np.float64).reshape(len(rows), width))
+
+
+def try_stamp(grid, ignore_nets, target, skeleton_on, pitch):
+    """#259 phase 2: native equivalent of worker.Grid.build —
+    rasterise the grid's pads / vias / segs / keepouts / skeleton
+    corridors into (blocked, via_block) bool arrays, byte-
+    identical to the Python loops (proven in
+    tests/test_stamp_grid.py). Grid.build's net filtering is
+    applied here while flattening, in build's own order of rules.
+    Fails SOFT like try_search: any problem returns None and the
+    caller runs the Python loops. Kill switches:
+    AIR_ASTAR_KERNEL=0 disables the whole kernel;
+    AIR_STAMP_KERNEL=0 disables only the stamper."""
+    if _disabled() or _stamp_disabled():
+        return None
+    fn = _load_stamp()
+    if fn is None:
+        return None
+    try:
+        nl, ny, nx = grid.nl, grid.NY, grid.NX
+        if nl > 64:
+            return None
+        ignore = set(ignore_nets)
+        seg_rows = []; seg_layers = []
+        for (net, li, x1, y1, x2, y2, hr) in grid.segs:
+            if net not in ignore:
+                seg_rows.append((x1, y1, x2, y2, hr)); seg_layers.append(li)
+        if skeleton_on:
+            for sk in grid.skeletons:
+                if target is not None:
+                    if sk['net'] == target: continue
+                elif sk['net'] in ignore: continue
+                for (x1, y1, x2, y2) in sk['segs']:
+                    seg_rows.append((x1, y1, x2, y2, sk['width'] / 2))
+                    seg_layers.append(sk['layer_idx'])
+        disc_rows = []; disc_masks = []
+        all_mask = (1 << nl) - 1
+        for (net, cx, cy, r) in grid.vias:
+            if net not in ignore:
+                disc_rows.append((cx, cy, r)); disc_masks.append(all_mask)
+        pad_rows = []; pad_kinds = []; pad_masks = []
+        kinds = {'disc': 0, 'oval': 1, 'rect': 2}
+        for (net, layers, cx, cy, kind, a, bb, rot, cr) in grid.pads:
+            if target is not None:
+                if net == target: continue
+            elif net in ignore: continue
+            if kind not in kinds:
+                return None
+            m = 0
+            for li in layers:
+                if not 0 <= li < nl:
+                    return None
+                m |= 1 << li
+            pad_rows.append((cx, cy, a, bb, rot, cr))
+            pad_kinds.append(kinds[kind]); pad_masks.append(m)
+        pts = []; pfirst = []; pcount = []; pmask = []; pflags = []
+        for (kpts, klayers, no_tracks, no_vias) in grid.keepouts:
+            m = 0
+            for li in klayers:
+                if not 0 <= li < nl:
+                    return None
+                m |= 1 << li
+            pfirst.append(len(pts)); pcount.append(len(kpts)); pmask.append(m)
+            pflags.append((1 if no_tracks else 0) | (2 if no_vias else 0))
+            pts.extend(kpts)
+        gx = np.ascontiguousarray(grid.gx, dtype=np.float64)
+        gy = np.ascontiguousarray(grid.gy, dtype=np.float64)
+        blocked = np.zeros((nl, ny, nx), dtype=bool)
+        via_block = np.zeros((ny, nx), dtype=bool)
+        vp = ctypes.c_void_p
+        rc = fn(nx, ny, nl,
+                float(grid.X0), float(grid.Y0), float(pitch),
+                float(grid.inf), float(grid.via_r), float(grid.clr_plan),
+                gx.ctypes.data_as(vp), gy.ctypes.data_as(vp),
+                _rows(seg_rows, 5).ctypes.data_as(vp),
+                np.array(seg_layers, dtype=np.int32).ctypes.data_as(vp), len(seg_rows),
+                _rows(disc_rows, 3).ctypes.data_as(vp),
+                np.array(disc_masks, dtype=np.uint64).ctypes.data_as(vp), len(disc_rows),
+                _rows(pad_rows, 6).ctypes.data_as(vp),
+                np.array(pad_kinds, dtype=np.int32).ctypes.data_as(vp),
+                np.array(pad_masks, dtype=np.uint64).ctypes.data_as(vp), len(pad_rows),
+                _rows(pts, 2).ctypes.data_as(vp),
+                np.array(pfirst, dtype=np.int32).ctypes.data_as(vp),
+                np.array(pcount, dtype=np.int32).ctypes.data_as(vp),
+                np.array(pmask, dtype=np.uint64).ctypes.data_as(vp),
+                np.array(pflags, dtype=np.uint8).ctypes.data_as(vp), len(pfirst),
+                blocked.ctypes.data_as(vp), via_block.ctypes.data_as(vp))
+        if rc != 1:
+            return None
+        return blocked, via_block
     except Exception:
         return None
