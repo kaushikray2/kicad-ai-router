@@ -76,7 +76,7 @@ def _mk_board(path, with_via=False):
     track('SIG3', 30, 90, 44, 90, pcbnew.B_Cu)
     if with_via:
         v = pcbnew.PCB_VIA(b)
-        v.SetPosition(pcbnew.VECTOR2I(NM(30), NM(90))); v.SetDrill(NM(0.3)); v.SetWidth(NM(0.6))
+        v.SetPosition(pcbnew.VECTOR2I(NM(30), NM(90))); v.SetDrill(NM(0.3)); v.SetWidth(pcbnew.F_Cu, NM(0.6))  # #253: per-layer form -- the no-arg via SetWidth hits the same assert family
         v.SetNetCode(codes['SIG3']); v.SetLayerPair(pcbnew.F_Cu, pcbnew.B_Cu); b.Add(v)
     pcbnew.SaveBoard(path, b)
 
