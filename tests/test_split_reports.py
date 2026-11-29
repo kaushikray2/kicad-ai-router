@@ -119,6 +119,40 @@ def test_cross_layer_same_xy_overlap_flagged():
     assert ovs[0]['layers'] == ['B.Cu', 'F.Cu'], ovs
 
 
+def test_cross_layer_fragments_sharing_start_are_not_merged():
+    # #251: two pad-less fragments starting at the same XY on
+    # different layers used to collide on the (type, x, y) item
+    # key, merge into one fragment, and erase the overlap at
+    # their shared start point.
+    td = tempfile.mkdtemp(); path = os.path.join(td, 's.kicad_pcb')
+    b = pcbnew.BOARD()
+    ni = pcbnew.NETINFO_ITEM(b, 'FRAG'); b.Add(ni); code = ni.GetNetCode()
+
+    def pad(ref, x, y):
+        fp = pcbnew.FOOTPRINT(b); fp.SetReference(ref); b.Add(fp)
+        p = pcbnew.PAD(fp); p.SetShape(pcbnew.PAD_SHAPE_RECT); p.SetAttribute(pcbnew.PAD_ATTRIB_SMD)
+        p.SetSize(pcbnew.VECTOR2I(NM(2), NM(2)))
+        p.SetPosition(pcbnew.VECTOR2I(NM(x), NM(y)))
+        ls = pcbnew.LSET(); ls.AddLayer(pcbnew.F_Cu); p.SetLayerSet(ls)
+        p.SetNetCode(code); p.SetName('1'); fp.Add(p)
+
+    def track(x1, y1, x2, y2, layer):
+        t = pcbnew.PCB_TRACK(b)
+        t.SetStart(pcbnew.VECTOR2I(NM(x1), NM(y1))); t.SetEnd(pcbnew.VECTOR2I(NM(x2), NM(y2)))
+        t.SetWidth(NM(0.25)); t.SetLayer(layer); t.SetNetCode(code); b.Add(t)
+    pad('U1', 50, 50); pad('U2', 70, 50)
+    track(10, 10, 10, 15, pcbnew.F_Cu)
+    track(10, 10, 15, 10, pcbnew.B_Cu)
+    pcbnew.SaveBoard(path, b)
+    res = w.cmd_summary(path, fast=True)
+    frag = _net(res, 'FRAG')
+    assert frag['components'] == 2, frag
+    ovs = frag['split_overlaps']
+    assert len(ovs) == 1, ovs
+    assert ovs[0]['x'] == 10.0 and ovs[0]['y'] == 10.0, ovs
+    assert ovs[0]['layers'] == ['B.Cu', 'F.Cu'], ovs
+
+
 def test_via_at_overlap_removes_flag():
     td = tempfile.mkdtemp(); path = os.path.join(td, 's.kicad_pcb')
     _mk_board(path, with_via=True)
@@ -131,5 +165,6 @@ if __name__ == '__main__':
     test_pad_endpoints_are_pin_named()
     test_copper_fragment_endpoint_is_anchored()
     test_cross_layer_same_xy_overlap_flagged()
+    test_cross_layer_fragments_sharing_start_are_not_merged()
     test_via_at_overlap_removes_flag()
     print('split reports OK')
