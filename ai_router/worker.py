@@ -235,6 +235,12 @@ def _copper_endpoint(items, pads, layer_names):
     free = [v[0] for v in pts.values() if len(v) == 1]
     pool = free or [v[0] for v in pts.values()]
     x, y, lay = min(pool, key=lambda q: (round(q[0], 2), round(q[1], 2)))
+    return _copper_point(pads, x, y, lay)
+
+
+def _copper_point(pads, x, y, lay):
+    # One copper endpoint record, anchored to the nearest pad of
+    # the net (shared by fragment ends and dangling ends).
     near = None
     if pads:
         np_ = min(pads, key=lambda p: ((mm(p.GetPosition().x) - x) ** 2 + (mm(p.GetPosition().y) - y) ** 2, p.GetParentFootprint().GetReference(), p.GetName()))
@@ -242,6 +248,50 @@ def _copper_endpoint(items, pads, layer_names):
     text = 'copper of %s.%s at (%.2f, %.2f)' % (near[0], near[1], x, y) if near else 'copper at (%.2f, %.2f)' % (x, y)
     return {'kind': 'copper', 'text': text, 'ref': near[0] if near else None, 'pad': near[1] if near else None, 'pin': '',
             'x': round(x, 2), 'y': round(y, 2), 'layer': lay}
+
+
+def _dangling_ends(items, pads, layer_names):
+    # #250: the free track ends of a PAD-CONNECTED copper group.
+    # _split_details used to skip pad-connected groups entirely,
+    # so a dangling end where a trace stops mid-board never
+    # became an endpoint -- and two such ends meeting at the
+    # same XY on different layers (the classic plan-view
+    # near-miss) were never flagged. An end is free when exactly
+    # one track end touches its (layer, x, y), it does not land
+    # on a pad of the group, it is not at a via of the group
+    # (the via joins the layers there), and it does not butt
+    # into the middle of another segment of the group.
+    tracks = [it for it in items if it.Type() in (pcbnew.PCB_TRACE_T, pcbnew.PCB_ARC_T)]
+    if not tracks: return []
+    via_xy = {(round(mm(it.GetPosition().x), 2), round(mm(it.GetPosition().y), 2))
+              for it in items if it.Type() == pcbnew.PCB_VIA_T}
+    pad_pts = set()
+    for it in items:
+        if it.Type() == pcbnew.PCB_PAD_T:
+            for l in it.GetLayerSet().CuStack():
+                pad_pts.add((l, round(mm(it.GetPosition().x), 2), round(mm(it.GetPosition().y), 2)))
+    deg = {}
+    ends = []
+    for t in tracks:
+        lay = t.GetLayer()
+        for pt in (t.GetStart(), t.GetEnd()):
+            k = (lay, round(mm(pt.x), 2), round(mm(pt.y), 2))
+            deg[k] = deg.get(k, 0) + 1
+            ends.append((t, k))
+    out = []
+    for t, k in ends:
+        if deg[k] != 1: continue
+        lay, x, y = k
+        if (x, y) in via_xy: continue
+        if k in pad_pts: continue
+        on_seg = False
+        for o in tracks:
+            if o is t or o.GetLayer() != lay: continue
+            if seg_pt(x, y, mm(o.GetStart().x), mm(o.GetStart().y), mm(o.GetEnd().x), mm(o.GetEnd().y)) <= 0.01:
+                on_seg = True; break
+        if on_seg: continue
+        out.append(_copper_point(pads, x, y, layer_names.get(lay)))
+    return out
 
 
 def _split_details(b, conn, nets, clusters_by_net, tracks, layer_names):
@@ -262,23 +312,27 @@ def _split_details(b, conn, nets, clusters_by_net, tracks, layer_names):
         pads = nets.get(n) or []
         endpoints = [_pad_endpoint(min(members, key=lambda p: (p.GetParentFootprint().GetReference(), p.GetName(), mm(p.GetPosition().x), mm(p.GetPosition().y))), layer_names) for members in clusters]
         frags = []
+        dangling = []
+        seen_groups = set()
         for t in tracks:
             if t.GetNetname() != n: continue
             items = conn.GetConnectedItems(t)
-            if any(it.Type() == pcbnew.PCB_PAD_T for it in items): continue
             # #251: group by item IDENTITY -- the old (type, x, y)
             # key merged disconnected fragments that merely start
             # at the same XY on different layers into one fragment
             # and erased their cross-layer overlap.
-            ids = {it.m_Uuid.AsString() for it in items}
-            key = t.m_Uuid.AsString()
-            hit = None
-            for fi, s in enumerate(frags):
-                if key in s[0]: hit = fi; break
-            if hit is None: frags.append((ids, [t]))
-            else: frags[hit][1].append(t)
-        for _ids, items in frags:
+            gkey = frozenset(it.m_Uuid.AsString() for it in items)
+            if gkey in seen_groups: continue
+            seen_groups.add(gkey)
+            if any(it.Type() == pcbnew.PCB_PAD_T for it in items):
+                # #250: a pad-connected group's free ends are
+                # open ratsnest endpoints too.
+                dangling.extend(_dangling_ends(items, pads, layer_names))
+            else:
+                frags.append(items)
+        for items in frags:
             endpoints.append(_copper_endpoint(items, pads, layer_names))
+        endpoints.extend(dangling)
         endpoints.sort(key=lambda e: (e['x'], e['y'], e['text']))
         total_eps = len(endpoints)
         endpoints = endpoints[:10]
