@@ -250,6 +250,81 @@ deadline-free runs keep the usual determinism contract.
 
 ---
 
+## Backend web UI & accounts
+
+The backend serves its operator UI at `/` (the pre-accounts
+single-page UI remains available at `/legacy` for this release).
+The UI is served entirely by the backend itself -- vendored
+Bootstrap / Alpine.js / Chart.js, no CDN, no external requests --
+and the backend stays Python-standard-library only.
+
+**Accounts and roles.** Sign-in is by username + password
+(scrypt password hashes, server-side sessions, login throttling
+with lockout after repeated failures, an audit log at
+`<data>/logs/audit.jsonl`). Roles:
+
+| Role | Can |
+|---|---|
+| viewer | read everything: jobs, gate results, logs, downloads |
+| operator | viewer + submit/cancel jobs, run the self-test, edit routing and LLM settings |
+| admin | operator + TraceMaker select/update, record baselines, users, sessions, API-token rotation, allowed hosts, security settings |
+
+The plugin is unaffected: `Authorization: Bearer <auth_token>`
+keeps working on every API route with admin-equivalent rights,
+exactly as before accounts existed.
+
+**First admin -- pick one:**
+
+- *Docker secret (recommended for compose):* set `AIR_ADMIN_USER`
+  and `AIR_ADMIN_PASSWORD_FILE` (a file containing the password,
+  e.g. a Docker secret mounted into the container). On a backend
+  with no users yet, that admin is created at startup.
+- *First-run setup page:* with no users configured, the UI shows
+  a setup screen that asks for the backend `auth_token` (from
+  `<data>/config/config.json`) as proof of host access, then
+  creates the first administrator.
+- *Recovery CLI* (works any time, from the host):
+  `docker exec ai-router-backend python3 /opt/ai-router/server.py user add|passwd|list|disable <name>`
+  -- the password is read from the terminal, never from argv.
+
+Admins manage users, sessions and the API token from the
+**Security** page; an admin-created or admin-reset account must
+change its password at first sign-in.
+
+**Legacy token sign-in.** The old shared-token sign-in
+(`POST /login`, the `air_token` cookie) stays available while
+`auth.legacy_token_login` allows it: by default it is on until
+the first user account exists and off afterwards; an admin can
+force it on or off in the Security settings. Turning it off does
+not affect the plugin's Bearer token.
+
+**HTTPS (optional).** `docker/docker-compose.https.yaml` adds a
+Caddy 2 container (Apache-2.0, a separate program) that
+terminates TLS in front of the backend:
+
+```bash
+cd docker
+AIR_TLS_SITE=router.lan docker compose -f docker-compose.yaml -f docker-compose.https.yaml up -d
+```
+
+Caddy issues an internal-CA certificate for `AIR_TLS_SITE`
+(default `localhost`); clients must trust Caddy's root CA from
+the `caddy_data` volume (`caddy/pki/authorities/local/root.crt`).
+For a public DNS name, remove `tls internal` from
+`docker/Caddyfile` and Caddy will fetch a public ACME
+certificate instead. Behind the proxy, set
+`auth.trust_proxy: true` and `auth.cookie_secure: true` in the
+backend config (Security page or `config.json`) so the backend
+honours `X-Forwarded-Proto` and marks session cookies `Secure`.
+The backend's own port stays published on loopback only
+(127.0.0.1:8731), so a plugin on the host can keep using it
+directly.
+
+**End-to-end UI tests** (development only, Playwright; not part
+of the shipped image): `python3 tests/e2e/run_e2e.py` -- see
+`tests/e2e/README.md`. Screenshots of every view in light and
+dark mode live in `docs/ui-screenshots/`.
+
 ## Repository layout
 
 ```text

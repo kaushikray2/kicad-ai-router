@@ -10,6 +10,84 @@ open-schematics) are named as published by their authors.
 
 Entries below are in a single descending order, newest first (the pre-version dated records from 2026-11-21 close the file).  The README-style sections that used to sit here (Install / Use / Modes / Honest limits) moved to the README appendix on 2026-11-25 (#149 D10).
 
+## Unreleased -- backend web UI & accounts (branch backend-ui, 2026-11-29)
+
+The Docker backend grew a real operator UI with user accounts,
+built to one hard constraint: the plugin's HTTP API is
+byte-compatible throughout (the Phase 0 contract freeze is a
+test suite, tests/test_backend_api_contract.py plus the
+real-client compat tests, and backend_client.py is untouched).
+The backend stays Python-standard-library only; the UI's JS/CSS
+is vendored (Bootstrap 5.3.8, Bootstrap Icons 1.13.1 SVG-only,
+Alpine.js 3.17.5 CSP build, Chart.js 4.4.7 -- all MIT, hashes in
+docker/web/THIRD_PARTY_NOTICES.md), no CDN, no build step.
+
+- Phase 0: the contract freeze plus six server fixes (S1-S6):
+  cancel on a finished job -> 409 (was a silent 200); the job-log
+  endpoint seeks instead of reading the whole file; config
+  validation failures -> 400 {error, field} (was 500); the token
+  comparison is bytes-based so a non-ASCII login attempt is a
+  401, not a 500; the config read is mtime-cached; the compose
+  file pins the image tag.
+- Phase 1: accounts (docker/auth.py): scrypt password hashes,
+  users.json 0600 + atomic writes, server-side sessions (12 h
+  idle / 7 d absolute), CSRF on cookie-authenticated writes,
+  roles admin > operator > viewer enforced server-side per
+  route, login lockout (5 failures / 15 min per username and per
+  IP -> 429 + Retry-After), env-secret bootstrap
+  (AIR_ADMIN_USER + AIR_ADMIN_PASSWORD_FILE), a token-gated
+  first-run setup page, a `server.py user` recovery CLI, and an
+  audit log that never records secrets. The legacy shared-token
+  sign-in stays on until the first account exists, then defaults
+  off; admins can force it either way.
+- Phase 2: the new UI at / (the old page moved to /legacy for
+  one release), strict CSP on / and /static/*, /static hardened
+  with a realpath containment check, no-store on the app shell.
+  The three config-page tests were migrated from byte-shape to
+  intent-level assertions on the new UI.
+- Phase 3: job detail (gate summary, overrides, ledger,
+  downloads, chunked log streaming with follow, cached SVG board
+  preview), new-job submission, Security (users / sessions /
+  token / audit), Account, About. Deviations worth knowing:
+  admin-created users must change password at first sign-in;
+  clearing a saved "advanced" key in the UI does not delete it
+  server-side (edit config.json for that -- the UI says so);
+  GET /api/token is additive (masked, admin-class);
+  POST /api/runs with a non-object overrides value -> 400; the
+  audit viewer's paging cursor is a snapshot offset (entries
+  appended while paging can shift later pages).
+- Phase 4: a Playwright end-to-end suite (tests/e2e/, dev-only)
+  against a real server with seeded jobs -- setup, login/logout,
+  lockout, settings round-trip incl. both interlocks, role
+  restrictions, job list/detail, log streaming, download,
+  themes -- 13/13 scenarios, screenshots of every view in light
+  + dark under docs/ui-screenshots/. The browser caught two real
+  bugs the API tests could not:
+  * The vendored standard Alpine.js build compiles expressions
+    with new Function, which the UI's own CSP (script-src 'self',
+    no 'unsafe-eval') blocks -- the app was dead in any
+    CSP-enforcing browser. Fixed by shipping Alpine's official
+    CSP build (same version) and moving the six expressions its
+    parser cannot handle (?? chains, the overrides count) into
+    app.js methods.
+  * A request whose body the handler never read (an early
+    role/CSRF rejection, /auth/logout) left the bytes in the
+    stream; on a pooled HTTP/1.1 connection the next request was
+    parsed mid-body and failed with a bogus 400/501 (a viewer's
+    second POST returned 501; a post-logout reload could hang).
+    The server now closes the connection on any response to a
+    request whose declared body was never consumed
+    (tests/test_backend_keepalive.py). Every success path reads
+    its body and keeps pooling.
+  Also an optional Caddy HTTPS profile
+  (docker/docker-compose.https.yaml): TLS termination in front
+  of the backend with auth.trust_proxy / auth.cookie_secure --
+  verified live with Caddy's internal CA, including the Secure
+  session cookie over HTTPS.
+
+Suites: pytest 287 -> 367, standalone files 73 -> 82 (base
+3b3823f). No version bump; rides the next release.
+
 ## License change -- 2026-11-24
 
 The project is relicensed from MIT to **GPL-3.0-or-later** (SPDX: GPL-3.0-or-later), matching KiCad's own licensing. The change applies from this commit forward; releases through v1.10.2 were distributed under MIT, and copies already out there keep those terms. Sample boards in `docker/selftest/` remain under their original licenses.

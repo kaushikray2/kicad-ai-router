@@ -806,6 +806,36 @@ standalone per the fix pass report. No version bump
 (harness/tooling + one worker cache-key fix; rides the
 next release).
 
+### Off-plan -- backend web UI & accounts (branch `backend-ui`, 2026-11-29)
+
+Owner-adopted plan executed in four phases on one branch; not
+part of the numbered roadmap. The Docker backend's operator page
+became a real web UI with user accounts, under a byte-compatible
+API guarantee for the plugin (Phase 0 froze the HTTP contract as
+tests; backend_client.py untouched). P0: contract freeze + six
+server fixes S1-S6 (cancel-on-finished 409, log-tail seek, config
+validation 400 {error, field}, bytes token compare, config mtime
+cache, compose tag pin). P1: docker/auth.py -- scrypt users,
+server-side sessions, CSRF, server-side role matrix
+(admin/operator/viewer), login lockout, env-secret bootstrap,
+token-gated first-run setup, recovery CLI, audit log; legacy
+token sign-in defaults off once a user exists. P2: vendored
+Bootstrap/Alpine/Chart.js UI at /, old page at /legacy, strict
+CSP, the three config-page tests migrated to intent-level
+assertions. P3: job detail + log streaming + SVG preview,
+new-job, Security/Account/About views. P4: Playwright e2e
+(tests/e2e/, 13/13 scenarios, docs/ui-screenshots/ in light +
+dark), which caught two real bugs the API suites could not: the
+standard Alpine.js build needs eval and was dead under the UI's
+own CSP (switched to Alpine's CSP build + parser-safe
+templates), and unread request bodies poisoned pooled keep-alive
+connections (server now closes those connections;
+tests/test_backend_keepalive.py). Optional Caddy HTTPS profile
+(docker/docker-compose.https.yaml) verified live with Caddy's
+internal CA. Suites: pytest 287 -> 367, standalone files 73 ->
+82 (base 3b3823f). No version bump; PR opened for owner review,
+not merged.
+
 ## In progress
 
 - Phase 2E is under way. **#62 (bench harness) and #66
