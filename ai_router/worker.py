@@ -403,8 +403,15 @@ def cmd_summary(board_path, fast=False):
             ids = set()
             for it in items:
                 if it.Type() == pcbnew.PCB_PAD_T:
-                    ids.add((round(mm(it.GetPosition().x), 2), round(mm(it.GetPosition().y), 2)))
-            key = (round(mm(p.GetPosition().x), 2), round(mm(p.GetPosition().y), 2))
+                    ids.add(it.m_Uuid.AsString())
+            # #252: cluster by pad IDENTITY, not position -- two
+            # unconnected opposite-side pads at the same (x, y)
+            # used to merge into one component on the position
+            # key alone, hiding the split. The connectivity
+            # engine returns the whole component for each pad,
+            # so identity keying keeps every genuinely connected
+            # pad in a single cluster.
+            key = p.m_Uuid.AsString()
             hit = None
             for ci, s in enumerate(seen):
                 if key in s: hit = ci; break
