@@ -190,6 +190,39 @@ def test_cross_layer_fragments_sharing_start_are_not_merged():
     assert ovs[0]['layers'] == ['B.Cu', 'F.Cu'], ovs
 
 
+def test_overlap_beyond_endpoint_cap_still_flagged():
+    # #254(a): the endpoint cap trims the reported list only.
+    # An overlapping pair sorted past the cap (here positions
+    # 12-13 of 13) must still be flagged.
+    td = tempfile.mkdtemp(); path = os.path.join(td, 's.kicad_pcb')
+    b = pcbnew.BOARD()
+    ni = pcbnew.NETINFO_ITEM(b, 'SIG'); b.Add(ni); code = ni.GetNetCode()
+
+    def pad(ref, x, y):
+        fp = pcbnew.FOOTPRINT(b); fp.SetReference(ref); b.Add(fp)
+        p = pcbnew.PAD(fp); p.SetShape(pcbnew.PAD_SHAPE_RECT); p.SetAttribute(pcbnew.PAD_ATTRIB_SMD)
+        p.SetSize(pcbnew.VECTOR2I(NM(2), NM(2)))
+        p.SetPosition(pcbnew.VECTOR2I(NM(x), NM(y)))
+        ls = pcbnew.LSET(); ls.AddLayer(pcbnew.F_Cu); p.SetLayerSet(ls)
+        p.SetNetCode(code); p.SetName('1'); fp.Add(p)
+    for k in range(10):
+        pad('F%d' % k, 10 + 3 * k, 10)
+    pad('U1', 100, 10)
+    pad('U2', 150, 10)
+    t = pcbnew.PCB_TRACK(b)
+    t.SetStart(pcbnew.VECTOR2I(NM(100), NM(10))); t.SetEnd(pcbnew.VECTOR2I(NM(108), NM(10)))
+    t.SetWidth(NM(0.25)); t.SetLayer(pcbnew.B_Cu); t.SetNetCode(code); b.Add(t)
+    pcbnew.SaveBoard(path, b)
+    res = w.cmd_summary(path, fast=True)
+    sig = _net(res, 'SIG')
+    assert sig['split_endpoints_total'] == 13, sig.get('split_endpoints_total')
+    assert len(sig['split_endpoints']) == 10, len(sig['split_endpoints'])
+    ovs = sig['split_overlaps']
+    assert len(ovs) == 1, ovs
+    assert ovs[0]['x'] == 100.0 and ovs[0]['y'] == 10.0, ovs
+    assert ovs[0]['layers'] == ['B.Cu', 'F.Cu'], ovs
+
+
 def test_via_at_overlap_removes_flag():
     td = tempfile.mkdtemp(); path = os.path.join(td, 's.kicad_pcb')
     _mk_board(path, with_via=True)
@@ -204,5 +237,6 @@ if __name__ == '__main__':
     test_cross_layer_same_xy_overlap_flagged()
     test_pad_connected_dangling_ends_flag_overlap()
     test_cross_layer_fragments_sharing_start_are_not_merged()
+    test_overlap_beyond_endpoint_cap_still_flagged()
     test_via_at_overlap_removes_flag()
     print('split reports OK')

@@ -130,6 +130,92 @@ def test_solid_connected_pads_are_not_stranded():
     assert res['pour_stranded_total'] == 0, res.get('pour_stranded_total')
 
 
+def _dup_ref_board(path):
+    b = pcbnew.BOARD()
+    gnd = pcbnew.NETINFO_ITEM(b, 'GND'); b.Add(gnd); gc = gnd.GetNetCode()
+
+    def fp_with(ref, pads):
+        fp = pcbnew.FOOTPRINT(b); fp.SetReference(ref); b.Add(fp)
+        for (name, x, y) in pads:
+            p = pcbnew.PAD(fp); p.SetShape(pcbnew.PAD_SHAPE_RECT); p.SetAttribute(pcbnew.PAD_ATTRIB_SMD)
+            p.SetSize(pcbnew.VECTOR2I(NM(2), NM(2)))
+            p.SetPosition(pcbnew.VECTOR2I(NM(x), NM(y)))
+            ls = pcbnew.LSET(); ls.AddLayer(pcbnew.F_Cu); p.SetLayerSet(ls)
+            p.SetNetCode(gc); p.SetName(name); fp.Add(p)
+    fp_with('U1', [('1', 20, 20), ('2', 26, 20)])
+    fp_with('U1', [('1', 70, 20)])
+
+    def zone(x0, y0, x1, y1, clr=None, gap=None):
+        z = pcbnew.ZONE(b); z.SetLayer(pcbnew.F_Cu); z.SetNetCode(gc)
+        z.SetMinThickness(NM(0.25))
+        if clr is not None: z.SetLocalClearance(NM(clr))
+        if gap is not None: z.SetThermalReliefGap(NM(gap))
+        o = z.Outline(); o.NewOutline(); ch = o.Outline(0)
+        for (x, y) in [(x0, y0), (x1, y0), (x1, y1), (x0, y1)]:
+            ch.Append(pcbnew.VECTOR2I(NM(x), NM(y)))
+        ch.SetClosed(True); b.Add(z); return z
+    zone(10, 10, 35, 30)
+    zone(60, 10, 80, 30, clr=0.8, gap=0.7)
+    pcbnew.SaveBoard(path, b)
+
+
+def test_duplicate_ref_pads_do_not_merge_records():
+    # #254(c)(i): two distinct pads sharing (ref, pad, net) --
+    # duplicate references -- are separate records. The (70, 20)
+    # pad is stranded alone on its wide-clearance island; the
+    # (20, 20) namesake shares an island and must not absorb it.
+    td = tempfile.mkdtemp()
+    path = os.path.join(td, 'dup.kicad_pcb')
+    _dup_ref_board(path)
+    res = w.cmd_summary(path, fast=True)
+    assert res['pour_stranded_total'] == 1, res.get('pour_stranded_total')
+    e = res['pour_stranded'][0]
+    assert e['island_pads'] == 1, e
+    assert e['thermal_gap_mm'] == 0.7, e
+    assert e['zone_clearance_mm'] == 0.8, e
+
+
+def _two_zone_board(path):
+    b = pcbnew.BOARD()
+    gnd = pcbnew.NETINFO_ITEM(b, 'GND'); b.Add(gnd); gc = gnd.GetNetCode()
+    fp = pcbnew.FOOTPRINT(b); fp.SetReference('U1'); b.Add(fp)
+    p = pcbnew.PAD(fp); p.SetShape(pcbnew.PAD_SHAPE_RECT); p.SetAttribute(pcbnew.PAD_ATTRIB_SMD)
+    p.SetSize(pcbnew.VECTOR2I(NM(2), NM(2)))
+    p.SetPosition(pcbnew.VECTOR2I(NM(50), NM(20)))
+    ls = pcbnew.LSET(); ls.AddLayer(pcbnew.F_Cu); p.SetLayerSet(ls)
+    p.SetNetCode(gc); p.SetName('1'); fp.Add(p)
+
+    def zone(name, mt, clr, gap, box):
+        z = pcbnew.ZONE(b); z.SetLayer(pcbnew.F_Cu); z.SetNetCode(gc)
+        z.SetMinThickness(NM(mt)); z.SetZoneName(name)
+        z.SetLocalClearance(NM(clr)); z.SetThermalReliefGap(NM(gap))
+        o = z.Outline(); o.NewOutline(); ch = o.Outline(0)
+        for (x, y) in [(box[0], box[1]), (box[2], box[1]), (box[2], box[3]), (box[0], box[3])]:
+            ch.Append(pcbnew.VECTOR2I(NM(x), NM(y)))
+        ch.SetClosed(True); b.Add(z); return z
+    # ZA's fill is suppressed entirely by its 10 mm min
+    # thickness, so ZA can only contribute island_pads=0.
+    zone('ZA', 10.0, 0.8, 0.7, (44, 14, 56, 26))
+    zone('ZB', 0.25, 0.3, 0.2, (40, 10, 60, 30))
+    pcbnew.SaveBoard(path, b)
+
+
+def test_improvement_replaces_zone_values():
+    # #254(c)(ii): when ZB improves the pad's island count
+    # (0 -> 1), the record must describe ZB -- not keep ZA's
+    # zone name, thermal gap and clearance.
+    td = tempfile.mkdtemp()
+    path = os.path.join(td, 'two.kicad_pcb')
+    _two_zone_board(path)
+    res = w.cmd_summary(path, fast=True)
+    assert res['pour_stranded_total'] == 1, res.get('pour_stranded_total')
+    e = res['pour_stranded'][0]
+    assert e['island_pads'] == 1, e
+    assert e['zone'] == 'ZB', e
+    assert e['thermal_gap_mm'] == 0.2, e
+    assert e['zone_clearance_mm'] == 0.3, e
+
+
 def test_zoneless_board_reports_empty():
     fixture = os.path.join(os.path.dirname(__file__), '..', 'docker', 'selftest', 'hbridge-driver.kicad_pcb')
     res = w.cmd_summary(fixture, fast=True)
@@ -140,5 +226,7 @@ if __name__ == '__main__':
     test_pad_alone_on_island_is_reported_with_values()
     test_shared_island_reports_nothing()
     test_solid_connected_pads_are_not_stranded()
+    test_duplicate_ref_pads_do_not_merge_records()
+    test_improvement_replaces_zone_values()
     test_zoneless_board_reports_empty()
     print('pour reachability OK')
