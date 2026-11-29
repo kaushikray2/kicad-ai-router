@@ -2031,6 +2031,13 @@ def _plan_attempts(board_path, net):
             if cof.get(a[0]) == cof.get(c[0]): continue
             d = math.hypot(a[1] - c[1], a[2] - c[2])
             if best is None or d < best[0]: best = (d, a, c)
+    if best is None:
+        # #263: _comp_of keys components by pad NAME; duplicate pad
+        # numbers / duplicate refs collapse distinct pads into one
+        # component, so a net _pad_clusters counts as split can have
+        # no cross-component pair at all. No pair -> no plan (the
+        # callers' existing None outcome), never an unpack crash.
+        return None
     _, A, Bp = best
     start_xy, goal_xy = (A[1], A[2]), (Bp[1], Bp[2])
     window = (min(start_xy[0], goal_xy[0]) - 6, max(start_xy[0], goal_xy[0]) + 6,
@@ -2211,6 +2218,11 @@ def _plan_path(board_path, net, victims, bump=0.0):
             if cof.get(a[0]) == cof.get(c[0]): continue
             d = math.hypot(a[1] - c[1], a[2] - c[2])
             if best is None or d < best[0]: best = (d, a, c)
+    if best is None:
+        # #263: same name-collapse as _plan_attempts -- no
+        # cross-component pair exists to plan between; report the
+        # existing no_plan outcome instead of crashing the worker.
+        return ({'status': 'no_plan', 'net': net}, None, None, None, None, None)
     _, A, Bp = best
     start_xy, goal_xy = (A[1], A[2]), (Bp[1], Bp[2])
     window = (min(start_xy[0], goal_xy[0]) - 6, max(start_xy[0], goal_xy[0]) + 6,
