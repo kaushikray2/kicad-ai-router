@@ -87,8 +87,13 @@ LICENSE file is kept beside the code under `vendor/<lib>/`.
 - `vendor/alpinejs/LICENSE` (from the alpinejs/alpine v3.17.5 tag)
   sha256 08b7502da6e7aa1d0bbdc97d220fbf669b9366c61bd0f072238283c89bc4773a
 
-## Deferred
+## Chart.js — 4.4.7 — MIT
 
-- Chart.js 4 (MIT) — not vendored in Phase 2: no Phase 2 view draws a
-  chart. It lands with the Phase 3 job-history / gate-trend charts if
-  those are built, and will be recorded here the same way.
+- Upstream: https://registry.npmjs.org/chart.js/-/chart.js-4.4.7.tgz
+  (npm package `chart.js` 4.4.7,
+  sha256 af01b7afdbb70017c079b0dc78ef883f860d28fa2644ed78906a39090d07134f)
+- `vendor/chartjs/chart.umd.js` (= the tarball's `package/dist/chart.umd.js`;
+  the 4.x npm tarball ships no separate minified UMD build)
+  sha256 2812cb8825fdc57469eb2f7bb055e9429244e599920511ee477e828499b632cb
+- `vendor/chartjs/LICENSE` (the tarball's `package/LICENSE.md`)
+  sha256 41a84aa2caba645f966a18d9c2056b73e6d3a81d80bc0046bc0011a2634d4cce
