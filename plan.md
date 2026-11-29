@@ -1070,10 +1070,9 @@ decisions — protects benchmark integrity on #62 / #45 / #46 /
   flagging same-XY cross-layer overlaps without a via;
   surface in LLM tool payloads and ReportDialog.
 
-   **IMPLEMENTED 2026-11-29** on branch
-   `phase2e-diag-hardening` (off main 35fb3a4; NOT yet
-   merged -- #245/#246/#247 stay open and close at
-   merge): the `.kicad_dru` preflight scanner runs in
+   **MERGED 2026-11-29** to main (merge 73df13e);
+   #245/#246/#247 closed at merge: the `.kicad_dru`
+   preflight scanner runs in
    `Pipeline.__init__` at the workdir copy (warn +
    ledger only; the copy always proceeds);
    `cmd_summary` gains the `_pour_stranded` census
@@ -1092,7 +1091,14 @@ decisions — protects benchmark integrity on #62 / #45 / #46 /
    delivered byte-identical boards and identical gate
    records vs main 35fb3a4, and gate output on a routed
    Nomad board is identical apart from the new keys.
-   Suites on the branch: pytest 249 / standalone 68.
+   The optional full Nomad AUTO pair also finished:
+   both trees delivered the identical gate record
+   (0 unconnected, 60 violations, 13 copper, 169 vias,
+   1627.9 mm wirelength); board bytes differ only in
+   stitch-via placement/ordering (the known playbook
+   byte variance, #52 residual (i)). Suites on the
+   branch: pytest 249 / standalone 68; re-verified on
+   the merged main: pytest 249 / standalone 68.
 
 ### P2.7b — C/C++ A* kernel (6–10 h)
 A small ctypes 3D grid A* so the P2.2 / P2.3 searches are not
