@@ -1228,6 +1228,12 @@ class Grid:
                 if keep:
                     self.skeletons.append({'net': sk['net'], 'layer_idx': sk['layer_idx'], 'width': sk['width'], 'segs': keep})
     def build(self, ignore_nets, target=None):
+        # #259 phase 2: native rasteriser when available -- byte-
+        # identical output (tests/test_stamp_grid.py); any problem
+        # falls back to the Python loops below, unchanged.
+        if astar_kernel is not None:
+            stamped = astar_kernel.try_stamp(self, ignore_nets, target, SKELETON_ON, PITCH)
+            if stamped is not None: return stamped
         NX, NY, X0, Y0 = self.NX, self.NY, self.X0, self.Y0
         gx, gy = self.gx, self.gy
         blocked = np.zeros((self.nl, NY, NX), dtype=bool)
