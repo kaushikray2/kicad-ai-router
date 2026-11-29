@@ -33,3 +33,11 @@ body { font-family: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neu
 @media (max-width: 767.98px) {
   .air-sidebar { min-height: 0; }
 }
+/* Phase 3 additions: job log + raw blocks, the new-job drop zone,
+   the dashboard chart box. */
+.air-log { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: .78rem; white-space: pre-wrap; word-break: break-all; max-height: 26rem; overflow: auto; }
+.air-pre { font-size: .78rem; white-space: pre-wrap; word-break: break-word; max-height: 30rem; overflow: auto; }
+.air-mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+.air-drop { border: 2px dashed var(--bs-border-color); }
+.air-drop-on { border-color: var(--bs-primary); background: var(--bs-primary-bg-subtle); }
+.air-chart { position: relative; height: 220px; }

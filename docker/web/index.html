@@ -139,6 +139,23 @@ SPDX-License-Identifier: GPL-3.0-or-later
     </div></div>
   </div></div>
 </div>
+<!-- Forced password change (Phase 3): an account whose password was
+     set by an admin must choose its own before entering the app. -->
+<div x-cloak x-show="view === 'forcepw'" class="container py-5">
+  <div class="card mx-auto" style="max-width: 30rem;"><div class="card-body">
+    <h1 class="h5 mb-2">Change your password</h1>
+    <p class="text-body-secondary">An administrator set a temporary password for <strong x-text="me ? me.username : ''"></strong>. Choose a new one to continue.</p>
+    <form @submit.prevent="doPassword()">
+      <div class="mb-3"><label class="form-label" for="fpw_cur">Current (temporary) password</label>
+        <input class="form-control" type="password" id="fpw_cur" x-model="pwForm.current" autocomplete="current-password" required></div>
+      <div class="mb-3"><label class="form-label" for="fpw_new">New password (at least 10 characters)</label>
+        <input class="form-control" type="password" id="fpw_new" x-model="pwForm.next" autocomplete="new-password" required></div>
+      <div class="alert alert-danger py-2" x-cloak x-show="pwError" x-text="pwError" role="alert"></div>
+      <button class="btn btn-primary w-100" type="submit" :disabled="busy">Change password and continue</button>
+    </form>
+  </div></div>
+</div>
+
 <!-- App shell -->
 <div x-cloak x-show="view === 'app'">
   <nav class="navbar navbar-expand bg-body-tertiary border-bottom px-3">
@@ -171,6 +188,9 @@ SPDX-License-Identifier: GPL-3.0-or-later
         <button class="nav-link text-start" type="button" :class="section === 'settings' && 'active'" @click="go('settings')"><svg class="bi"><use href="#i-gear"/></svg> Settings</button>
         <button class="nav-link text-start" type="button" :class="section === 'tracemaker' && 'active'" @click="go('tracemaker')"><svg class="bi"><use href="#i-cpu"/></svg> TraceMaker</button>
         <button class="nav-link text-start" type="button" :class="section === 'selftest' && 'active'" @click="go('selftest')"><svg class="bi"><use href="#i-clipboard2-check"/></svg> Self-test</button>
+        <button class="nav-link text-start" type="button" x-cloak x-show="can('admin')" :class="section === 'security' && 'active'" @click="go('security')"><svg class="bi"><use href="#i-shield-lock"/></svg> Security</button>
+        <button class="nav-link text-start" type="button" :class="section === 'account' && 'active'" @click="go('account')"><svg class="bi"><use href="#i-person-circle"/></svg> Account</button>
+        <button class="nav-link text-start" type="button" :class="section === 'about' && 'active'" @click="go('about')"><svg class="bi"><use href="#i-info-circle"/></svg> About &amp; licenses</button>
         <hr>
         <p class="px-2 small text-body-secondary mb-0">Old single-page UI: <a href="/legacy">/legacy</a></p>
       </div>
@@ -231,12 +251,18 @@ SPDX-License-Identifier: GPL-3.0-or-later
                 <td x-text="gateText(r)"></td><td x-text="fmtTime(r.created)"></td></tr>
             </template></tbody></table></div>
         </div></div>
+        <div class="card mt-3"><div class="card-body">
+          <h3 class="h6 card-title">Gate trend — unconnected per finished job</h3>
+          <p class="mb-0 text-body-secondary" x-cloak x-show="gateTrend().length < 2">Not enough finished jobs with gate results yet to draw a trend.</p>
+          <div class="air-chart" x-cloak x-show="gateTrend().length >= 2"><canvas id="gateChart" aria-label="Unconnected nets per finished job over time"></canvas></div>
+        </div></div>
       </section>
       <!-- Jobs -->
       <section x-cloak x-show="section === 'jobs'" aria-label="Jobs">
         <div class="d-flex align-items-center gap-2 mb-3">
           <h2 class="h5 mb-0">Jobs</h2>
-          <button class="btn btn-outline-secondary btn-sm ms-auto" type="button" @click="jobsLoad()"><svg class="bi"><use href="#i-arrow-clockwise"/></svg> Refresh</button>
+          <button class="btn btn-primary btn-sm ms-auto" type="button" x-cloak x-show="can('operator')" @click="go('newjob')"><svg class="bi"><use href="#i-play-fill"/></svg> New job</button>
+          <button class="btn btn-outline-secondary btn-sm" type="button" @click="jobsLoad()"><svg class="bi"><use href="#i-arrow-clockwise"/></svg> Refresh</button>
           <span class="small text-body-secondary">auto-refreshes every 4 s while visible</span>
         </div>
         <div class="row g-2 mb-3">
@@ -265,6 +291,7 @@ SPDX-License-Identifier: GPL-3.0-or-later
               <td x-text="gateBanned(r)"></td>
               <td x-text="fmtTime(r.created)"></td>
               <td class="text-end text-nowrap">
+                <button class="btn btn-outline-secondary btn-sm" type="button" @click="openJob(r.id)"><svg class="bi"><use href="#i-search"/></svg> details</button>
                 <a class="btn btn-outline-primary btn-sm" x-show="r.status === 'done'" :href="'/api/runs/' + r.id + '/result'" :download="r.board_name"><svg class="bi"><use href="#i-download"/></svg> result</a>
                 <button class="btn btn-outline-danger btn-sm" type="button" x-show="(r.status === 'queued' || r.status === 'running') && can('operator')" @click="jobCancelAsk(r)"><svg class="bi"><use href="#i-x-lg"/></svg> cancel</button>
               </td>
@@ -387,6 +414,245 @@ SPDX-License-Identifier: GPL-3.0-or-later
           <span class="small" :class="stOk ? 'text-success' : 'text-danger'" x-text="stMsg" role="status"></span>
         </div>
       </section>
+
+      <!-- Job detail (Phase 3) -->
+      <section x-cloak x-show="section === 'jobdetail'" aria-label="Job detail">
+        <div class="d-flex align-items-center gap-2 mb-3 flex-wrap">
+          <button class="btn btn-outline-secondary btn-sm" type="button" @click="go('jobs')">← Back to jobs</button>
+          <h2 class="h5 mb-0" x-text="detail ? detail.board_name : 'Job'"></h2>
+          <span class="badge" x-cloak x-show="detail" :class="detail ? statusBadge(detail.status) : ''" x-text="detail ? detail.status : ''"></span>
+          <button class="btn btn-outline-danger btn-sm" type="button" x-cloak x-show="detail && (detail.status === 'queued' || detail.status === 'running') && can('operator')" @click="jobCancelAsk(detail)"><svg class="bi"><use href="#i-x-lg"/></svg> cancel</button>
+          <button class="btn btn-outline-secondary btn-sm ms-auto" type="button" @click="detailLoad(); logPoll()"><svg class="bi"><use href="#i-arrow-clockwise"/></svg> Refresh</button>
+        </div>
+        <p x-show="!detail" class="text-body-secondary">Loading…</p>
+        <template x-if="detail"><div>
+          <div class="alert alert-danger py-2" x-cloak x-show="detail.error" x-text="detail.error" role="alert"></div>
+          <div class="row g-3">
+            <div class="col-lg-6"><div class="card h-100"><div class="card-body">
+              <h3 class="h6 card-title">Job</h3>
+              <table class="table table-sm mb-0"><tbody>
+                <tr><th scope="row" class="w-25">Kind</th><td x-text="detail.kind"></td></tr>
+                <tr><th scope="row">Created</th><td x-text="fmtTime(detail.created)"></td></tr>
+                <tr><th scope="row">Started</th><td x-text="fmtTime(detail.started)"></td></tr>
+                <tr><th scope="row">Finished</th><td x-text="fmtTime(detail.finished)"></td></tr>
+                <tr><th scope="row">Digest</th><td><code class="small" x-text="detail.digest ? detail.digest.slice(0, 16) + '…' : '—'"></code></td></tr>
+                <tr><th scope="row">Downloads</th><td>
+                  <a class="btn btn-outline-primary btn-sm" x-show="detail.status === 'done'" :href="'/api/runs/' + detail.id + '/result'" :download="detail.board_name">.kicad_pcb</a>
+                  <a class="btn btn-outline-secondary btn-sm" x-show="detail.status === 'done'" :href="'/api/runs/' + detail.id + '/result.pro'" download>.kicad_pro</a>
+                  <a class="btn btn-outline-secondary btn-sm" x-show="detail.status === 'done'" :href="'/api/runs/' + detail.id + '/result.dru'" download>.kicad_dru</a>
+                  <span class="text-body-secondary" x-show="detail.status !== 'done'">available when the job is done</span>
+                </td></tr>
+              </tbody></table>
+            </div></div></div>
+            <div class="col-lg-6"><div class="card h-100"><div class="card-body">
+              <h3 class="h6 card-title">Gate summary</h3>
+              <p class="mb-0 text-body-secondary" x-show="!detail.gate">No gate record for this job.</p>
+              <table class="table table-sm mb-0" x-show="detail.gate"><tbody>
+                <tr><th scope="row" class="w-25">Unconnected</th><td x-text="gateNum(detail, 'unconnected_total')"></td></tr>
+                <tr><th scope="row">Split nets</th><td><span x-text="gateSplits(detail)"></span> <span class="small text-body-secondary" x-text="splitNames()"></span></td></tr>
+                <tr><th scope="row">Copper violations</th><td x-text="gateNum(detail, 'copper_violations')"></td></tr>
+                <tr><th scope="row">Violations (total)</th><td x-text="gateNum(detail, 'violations_total')"></td></tr>
+                <tr><th scope="row">Banned-layer Δ</th><td x-text="gateBanned(detail)"></td></tr>
+                <tr><th scope="row">Vias</th><td x-text="gateNum(detail, 'vias')"></td></tr>
+                <tr><th scope="row">Wirelength</th><td x-text="detail.gate && detail.gate.wirelength_mm != null ? detail.gate.wirelength_mm + ' mm' : '—'"></td></tr>
+              </tbody></table>
+            </div></div></div>
+          </div>
+          <div class="card mt-3"><div class="card-body">
+            <h3 class="h6 card-title">Overrides</h3>
+            <p class="mb-0 text-body-secondary" x-show="!detail.overrides || !Object.keys(detail.overrides).length">No overrides — the run used the saved routing defaults.</p>
+            <table class="table table-sm mb-0" x-show="detail.overrides && Object.keys(detail.overrides).length"><tbody>
+              <template x-for="(v, k) in detail.overrides" :key="k"><tr><th scope="row" class="w-25" x-text="k"></th><td x-text="fmtVal(v)"></td></tr></template>
+            </tbody></table>
+          </div></div>
+          <div class="card mt-3"><div class="card-body">
+            <h3 class="h6 card-title">Board preview</h3>
+            <p class="mb-2 small text-body-secondary">Rendered by kicad-cli from the result board (or the input board before a result exists) and cached on the server.</p>
+            <p class="mb-0 text-body-secondary" x-cloak x-show="previewErr">Preview unavailable (the render failed on the server).</p>
+            <img class="img-fluid border rounded" x-cloak x-show="!previewErr" :src="'/api/runs/' + detail.id + '/preview.svg'" :alt="'Board preview of ' + detail.board_name" @error="previewErr = true">
+          </div></div>
+          <div class="card mt-3"><div class="card-body">
+            <div class="d-flex align-items-center gap-2 mb-2">
+              <h3 class="h6 card-title mb-0">Run ledger</h3>
+              <div class="btn-group btn-group-sm ms-auto" role="group" aria-label="Ledger format">
+                <button class="btn" type="button" :class="!detailRaw ? 'btn-primary' : 'btn-outline-secondary'" @click="detailRaw = false">Table</button>
+                <button class="btn" type="button" :class="detailRaw ? 'btn-primary' : 'btn-outline-secondary'" @click="detailRaw = true">Raw JSON</button>
+              </div>
+            </div>
+            <p class="mb-0 text-body-secondary" x-show="!detail.ledger">No ledger recorded for this job.</p>
+            <div class="table-responsive" x-show="detail.ledger && !detailRaw && ledgerCols().length"><table class="table table-sm mb-0">
+              <thead><tr><template x-for="c in ledgerCols()" :key="c"><th x-text="c"></th></template></tr></thead>
+              <tbody><template x-for="(row, ri) in ledgerRows()" :key="ri"><tr><template x-for="c in ledgerCols()" :key="c"><td class="small" x-text="fmtVal(row[c])"></td></template></tr></template></tbody>
+            </table></div>
+            <pre class="air-pre mb-0" x-cloak x-show="detail.ledger && (detailRaw || !ledgerCols().length)" x-text="JSON.stringify(detail.ledger, null, 2)"></pre>
+          </div></div>
+          <div class="card mt-3"><div class="card-body">
+            <div class="d-flex align-items-center gap-3 mb-2 flex-wrap">
+              <h3 class="h6 card-title mb-0">Job log</h3>
+              <span class="small text-body-secondary" x-text="logEof ? 'end of log' : 'streaming…'"></span>
+              <div class="form-check form-switch ms-auto mb-0">
+                <input class="form-check-input" type="checkbox" id="log_follow" x-model="logFollow" @change="logPoll()">
+                <label class="form-check-label" for="log_follow">Follow tail</label>
+              </div>
+              <button class="btn btn-outline-secondary btn-sm" type="button" @click="logPoll()">Load new lines</button>
+              <button class="btn btn-outline-secondary btn-sm" type="button" @click="logClear()">Clear view</button>
+            </div>
+            <pre class="air-log mb-0" id="jobLog" x-text="logText || '(no log output yet)'"></pre>
+          </div></div>
+        </div></template>
+      </section>
+
+      <!-- New job (Phase 3) -->
+      <section x-cloak x-show="section === 'newjob'" aria-label="New job">
+        <h2 class="h5 mb-3">Submit a board</h2>
+        <div class="card"><div class="card-body">
+          <div class="air-drop rounded p-4 text-center" :class="njDrag && 'air-drop-on'" @dragover.prevent="njDrag = true" @dragleave="njDrag = false" @drop.prevent="njDrop($event)">
+            <p class="mb-2">Drag &amp; drop a <code>.kicad_pcb</code> here, with an optional <code>.kicad_pro</code> / <code>.kicad_dru</code> beside it</p>
+            <label class="btn btn-outline-primary btn-sm mb-0">Choose files
+              <input type="file" class="d-none" multiple accept=".kicad_pcb,.kicad_pro,.kicad_dru" @change="njPick($event)">
+            </label>
+          </div>
+          <ul class="list-unstyled mt-3 mb-0">
+            <li x-cloak x-show="njFiles.board">Board: <strong x-text="njFiles.board.name"></strong> <span class="text-body-secondary" x-text="'(' + fmtBytes(njFiles.board.size) + ')'"></span></li>
+            <li x-cloak x-show="njFiles.pro">Project: <strong x-text="njFiles.pro.name"></strong> <span class="text-body-secondary" x-text="'(' + fmtBytes(njFiles.pro.size) + ')'"></span></li>
+            <li x-cloak x-show="njFiles.dru">Rules: <strong x-text="njFiles.dru.name"></strong> <span class="text-body-secondary" x-text="'(' + fmtBytes(njFiles.dru.size) + ')'"></span></li>
+            <li class="text-body-secondary" x-show="!njFiles.board">No board chosen yet.</li>
+          </ul>
+          <div class="mt-3"><label class="form-label" for="nj_overrides">Overrides (JSON object, optional)</label>
+            <textarea class="form-control air-mono" id="nj_overrides" rows="4" x-model="njOverrides" placeholder='{"max_passes": 2}' :disabled="!can('operator')"></textarea>
+            <div class="form-text">Validated here and again on the server; leave empty to use the saved routing defaults.</div>
+          </div>
+          <div class="alert alert-danger py-2 mt-3" x-cloak x-show="njError" x-text="njError" role="alert"></div>
+          <div class="d-flex align-items-center gap-3 mt-3">
+            <button class="btn btn-primary" type="button" @click="njSubmit()" :disabled="!njFiles.board || busy || !can('operator')"><svg class="bi"><use href="#i-play-fill"/></svg> Submit job</button>
+            <span class="small text-body-secondary">Requests are capped at 200 MB by the server; the size is checked before anything is sent. Submitting a board that is already queued or running shows the existing job instead.</span>
+          </div>
+        </div></div>
+      </section>
+
+      <!-- Security (Phase 3, admin) -->
+      <section x-cloak x-show="section === 'security'" aria-label="Security">
+        <h2 class="h5 mb-3">Security</h2>
+        <div class="alert alert-info py-2" x-cloak x-show="!can('admin')" role="note">Security settings are admin-only.</div>
+        <template x-if="can('admin')"><div>
+          <div class="card mb-3"><div class="card-body">
+            <h3 class="h6 card-title">Users</h3>
+            <div class="table-responsive"><table class="table table-sm align-middle mb-0">
+              <thead><tr><th>Username</th><th>Role</th><th>State</th><th>Must change pw</th><th>Created</th><th>Last sign-in</th><th class="text-end">Actions</th></tr></thead>
+              <tbody><template x-for="u in secUsers" :key="u.username">
+                <tr>
+                  <td><strong x-text="u.username"></strong></td>
+                  <td><select class="form-select form-select-sm w-auto" :value="u.role" @change="userSetRole(u, $event.target.value)" :disabled="u.username === me.username" :aria-label="'Role of ' + u.username">
+                    <option value="viewer">viewer</option><option value="operator">operator</option><option value="admin">admin</option></select></td>
+                  <td><span class="badge" :class="u.disabled ? 'text-bg-danger' : 'text-bg-success'" x-text="u.disabled ? 'disabled' : 'enabled'"></span></td>
+                  <td x-text="u.must_change_pw ? 'yes' : 'no'"></td>
+                  <td class="small" x-text="u.created || '—'"></td>
+                  <td class="small" x-text="u.last_login || 'never'"></td>
+                  <td class="text-end text-nowrap">
+                    <button class="btn btn-outline-secondary btn-sm" type="button" @click="userToggleDisabled(u)" :disabled="u.username === me.username" x-text="u.disabled ? 'enable' : 'disable'"></button>
+                    <button class="btn btn-outline-secondary btn-sm" type="button" @click="userResetAsk(u)">reset password</button>
+                    <button class="btn btn-outline-danger btn-sm" type="button" @click="userDeleteAsk(u)" :disabled="u.username === me.username">delete</button>
+                  </td>
+                </tr>
+              </template></tbody></table></div>
+            <form class="row g-2 mt-3" @submit.prevent="userAdd()">
+              <div class="col-md-3"><label class="form-label" for="nu_name">New username</label><input class="form-control" id="nu_name" x-model="newUser.username" autocomplete="off" required></div>
+              <div class="col-md-3"><label class="form-label" for="nu_pw">Password (≥ 10 chars)</label><input class="form-control" type="password" id="nu_pw" x-model="newUser.password" autocomplete="new-password" required></div>
+              <div class="col-md-2"><label class="form-label" for="nu_role">Role</label><select class="form-select" id="nu_role" x-model="newUser.role"><option value="viewer">viewer</option><option value="operator">operator</option><option value="admin">admin</option></select></div>
+              <div class="col-md-2 d-flex align-items-end"><button class="btn btn-primary" type="submit" :disabled="busy">Add user</button></div>
+            </form>
+            <p class="small mt-2 mb-0" :class="secOk ? 'text-success' : 'text-danger'" x-text="secMsg" role="status"></p>
+          </div></div>
+          <div class="card mb-3"><div class="card-body">
+            <div class="d-flex align-items-center gap-2">
+              <h3 class="h6 card-title mb-0">Active sessions</h3>
+              <button class="btn btn-outline-danger btn-sm ms-auto" type="button" @click="sessRevokeAllAsk()">Revoke all</button>
+            </div>
+            <p class="mb-0 mt-2 text-body-secondary" x-show="!secSessions.length">No active sessions.</p>
+            <div class="table-responsive" x-show="secSessions.length"><table class="table table-sm align-middle mb-0 mt-2">
+              <thead><tr><th>Session</th><th>User</th><th>Role</th><th>Created</th><th>Idle</th><th class="text-end">Actions</th></tr></thead>
+              <tbody><template x-for="s in secSessions" :key="s.id">
+                <tr>
+                  <td><code class="small" x-text="s.id.slice(0, 8) + '…'"></code></td>
+                  <td x-text="s.username"></td><td x-text="s.role"></td>
+                  <td class="small" x-text="fmtEpoch(s.created)"></td>
+                  <td class="small" x-text="fmtIdle(s.idle_s)"></td>
+                  <td class="text-end text-nowrap">
+                    <button class="btn btn-outline-danger btn-sm" type="button" @click="sessRevoke(s.id)">revoke</button>
+                    <button class="btn btn-outline-secondary btn-sm" type="button" @click="sessRevokeUserAsk(s.username)">revoke user's</button>
+                  </td>
+                </tr>
+              </template></tbody></table></div>
+          </div></div>
+          <div class="card mb-3"><div class="card-body">
+            <h3 class="h6 card-title">API token (plugin identity)</h3>
+            <p class="mb-2">Current token: <code x-text="tokenMasked || '—'"></code> <span class="text-body-secondary">(masked — the full token is only ever shown once, when it is rotated)</span></p>
+            <div class="alert alert-warning py-2" x-cloak x-show="rotatedToken" role="alert">
+              New token — copy it now and update every plugin config; it will not be shown again:
+              <input class="form-control mt-2 air-mono" readonly :value="rotatedToken" @focus="$event.target.select()" aria-label="New API token">
+            </div>
+            <button class="btn btn-danger" type="button" @click="tokenRotateAsk()">Rotate token…</button>
+          </div></div>
+          <div class="card mb-3"><div class="card-body">
+            <h3 class="h6 card-title">Access</h3>
+            <div class="mb-3"><label class="form-label" for="sec_hosts">Allowed hosts (one per line, in addition to this machine's own addresses)</label>
+              <textarea class="form-control air-mono" id="sec_hosts" rows="3" x-model="hostsText"></textarea></div>
+            <div class="mb-3"><label class="form-label" for="sec_legacy">Legacy token sign-in (the shared auth_token on the sign-in page)</label>
+              <select class="form-select w-auto" id="sec_legacy" x-model="legacyChoice">
+                <option value="auto">Auto — on until the first user exists, then off</option>
+                <option value="on">Always on</option>
+                <option value="off">Off</option>
+              </select></div>
+            <button class="btn btn-primary" type="button" @click="secAccessSave()" :disabled="busy"><svg class="bi"><use href="#i-floppy"/></svg> Save access settings</button>
+          </div></div>
+          <div class="card"><div class="card-body">
+            <h3 class="h6 card-title">Audit log</h3>
+            <p class="mb-0 text-body-secondary" x-show="!auditEntries.length">No audit entries yet.</p>
+            <div class="table-responsive" x-show="auditEntries.length"><table class="table table-sm align-middle mb-0">
+              <thead><tr><th>Time</th><th>Actor</th><th>IP</th><th>Action</th><th>Target</th><th>OK</th></tr></thead>
+              <tbody><template x-for="(e, ei) in auditEntries" :key="ei">
+                <tr><td class="small text-nowrap" x-text="e.ts"></td><td x-text="e.actor"></td><td class="small" x-text="e.ip"></td><td x-text="e.action"></td><td class="small" x-text="e.target"></td>
+                  <td><span class="badge" :class="e.ok ? 'text-bg-success' : 'text-bg-danger'" x-text="e.ok ? 'ok' : 'fail'"></span></td></tr>
+              </template></tbody></table></div>
+            <button class="btn btn-outline-secondary btn-sm mt-2" type="button" x-cloak x-show="auditMore" @click="auditLoad()">Load older entries</button>
+          </div></div>
+        </div></template>
+      </section>
+
+      <!-- Account (Phase 3) -->
+      <section x-cloak x-show="section === 'account'" aria-label="Account">
+        <h2 class="h5 mb-3">Account</h2>
+        <div class="card mb-3"><div class="card-body">
+          <p class="mb-2">Signed in as <strong x-text="me ? me.username : ''"></strong> <span class="badge text-bg-primary" x-text="me ? me.role : ''"></span> <span class="text-body-secondary" x-text="me ? ('via ' + me.kind) : ''"></span></p>
+          <button class="btn btn-outline-secondary btn-sm" type="button" @click="doLogout()"><svg class="bi"><use href="#i-box-arrow-right"/></svg> Sign out</button>
+        </div></div>
+        <div class="card" x-cloak x-show="me && me.kind === 'session'"><div class="card-body">
+          <h3 class="h6 card-title">Change password</h3>
+          <form @submit.prevent="doPasswordInline()">
+            <div class="mb-3"><label class="form-label" for="acct_cur">Current password</label>
+              <input class="form-control" type="password" id="acct_cur" x-model="pwForm.current" autocomplete="current-password" required></div>
+            <div class="mb-3"><label class="form-label" for="acct_new">New password (at least 10 characters)</label>
+              <input class="form-control" type="password" id="acct_new" x-model="pwForm.next" autocomplete="new-password" required></div>
+            <div class="alert py-2" x-cloak x-show="acctMsg" :class="acctOk ? 'alert-success' : 'alert-danger'" x-text="acctMsg" role="status"></div>
+            <button class="btn btn-primary" type="submit" :disabled="busy">Change password</button>
+          </form>
+        </div></div>
+        <div class="alert alert-info py-2" x-cloak x-show="me && me.kind !== 'session'" role="note">You are signed in with the API token (the plugin identity) — there is no user password to change.</div>
+      </section>
+
+      <!-- About & licenses (Phase 3) -->
+      <section x-cloak x-show="section === 'about'" aria-label="About and licenses">
+        <h2 class="h5 mb-3">About &amp; licenses</h2>
+        <div class="card mb-3"><div class="card-body">
+          <p class="mb-1">AI Router backend <strong x-text="'v' + (health.backend_version || '—')"></strong> · KiCad CLI <span x-text="health.kicad_cli || '—'"></span></p>
+          <p class="mb-1">KiCad AI Router is free software under the <strong>GNU General Public License, version 3 or later</strong> (GPL-3.0-or-later). Source code: <a href="https://github.com/kaushikray2/kicad-ai-router" target="_blank" rel="noopener">github.com/kaushikray2/kicad-ai-router</a></p>
+          <p class="mb-0 small text-body-secondary">This page and everything it loads are served by the backend itself — the UI makes no external requests. The third-party components it ships, with their licenses:</p>
+        </div></div>
+        <div class="card"><div class="card-body">
+          <h3 class="h6 card-title">Third-party notices</h3>
+          <pre class="air-pre mb-0" x-text="notices || 'Loading…'"></pre>
+        </div></div>
+      </section>
     </main>
   </div></div>
 </div>
@@ -422,6 +688,43 @@ SPDX-License-Identifier: GPL-3.0-or-later
         <button type="submit" class="btn btn-primary" :disabled="busy">Change password</button>
       </div>
     </form>
+  </div></div>
+</div>
+
+<!-- Reset-user-password modal (Phase 3) -->
+<div class="modal fade" id="userPwModal" tabindex="-1" aria-labelledby="userPwTitle" aria-hidden="true">
+  <div class="modal-dialog"><div class="modal-content">
+    <form @submit.prevent="userResetDo()">
+      <div class="modal-header"><h2 class="modal-title fs-5" id="userPwTitle">Reset password for <span x-text="userPwForm.username"></span></h2>
+        <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button></div>
+      <div class="modal-body">
+        <div class="mb-3"><label class="form-label" for="upw_new">New password (at least 10 characters)</label>
+          <input class="form-control" type="password" id="upw_new" x-model="userPwForm.password" autocomplete="new-password" required></div>
+        <p class="small text-body-secondary mb-0">The user must change it at their next sign-in, and all of their current sessions are revoked immediately.</p>
+        <div class="alert alert-danger py-2 mt-3 mb-0" x-cloak x-show="userPwError" x-text="userPwError" role="alert"></div>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Cancel</button>
+        <button type="submit" class="btn btn-danger" :disabled="busy">Reset password</button>
+      </div>
+    </form>
+  </div></div>
+</div>
+
+<!-- Rotate-token modal (Phase 3): typed confirmation -->
+<div class="modal fade" id="rotateModal" tabindex="-1" aria-labelledby="rotateTitle" aria-hidden="true">
+  <div class="modal-dialog"><div class="modal-content">
+    <div class="modal-header"><h2 class="modal-title fs-5" id="rotateTitle">Rotate the API token</h2>
+      <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button></div>
+    <div class="modal-body">
+      <p>The current token stops working immediately. Every plugin config that stores it must be updated with the new one, or the plugin can no longer reach this backend.</p>
+      <label class="form-label" for="rotate_text">Type ROTATE to confirm</label>
+      <input class="form-control" id="rotate_text" x-model="rotateText" autocomplete="off">
+    </div>
+    <div class="modal-footer">
+      <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Cancel</button>
+      <button type="button" class="btn btn-danger" :disabled="rotateText !== 'ROTATE'" @click="tokenRotateDo()">Rotate token</button>
+    </div>
   </div></div>
 </div>
 </body>
