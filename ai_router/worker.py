@@ -34,6 +34,15 @@ except Exception:
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
     import dsn_law
 
+try:
+    from . import astar_kernel  # P2.7b (#248): native A* kernel (fail-soft)
+except Exception:
+    try:
+        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+        import astar_kernel
+    except Exception:
+        astar_kernel = None
+
 # v1.3.2 layer-law plumbing: the pipeline passes the run's banned
 # layers (--no-tracks-on, canonical names); Grid excludes them from
 # routable. Default when the flag is absent: In1.Cu only.
@@ -1237,6 +1246,21 @@ class Grid:
         # every reachable cell first.
         goalset = {(l, gi[1], gi[0]) for l in goal_layers if l in allowed and not blocked[l, gi[1], gi[0]]}
         if not starts or not goalset: return None, None
+        # P2.7b (#248): native kernel first when available -- it
+        # replicates this search exactly (path identity proven in
+        # tests/test_astar_kernel.py). try_search returns None only
+        # when the kernel is unavailable or errored, and the Python
+        # search below then runs unchanged; (None, None) from the
+        # kernel is a definitive no-path, as here.
+        if astar_kernel is not None:
+            kres = astar_kernel.try_search(
+                blocked, via_block, starts, sorted(goalset), gi[1], gi[0],
+                [1.0 if l in extra else self._lfac[l] for l in range(self.nl)],
+                allowed, max_pops)
+            if kres is not None:
+                kpath, kdist = kres
+                if kpath is None: return None, None
+                return self._astar_simplify(kpath), kdist
         dist = {s: 0.0 for s in starts}; prev = {}
         def _h(j, i):
             dx, dy = abs(i - gi[0]), abs(j - gi[1])
@@ -1273,6 +1297,12 @@ class Grid:
         path = [found]
         while path[-1] in prev: path.append(prev[path[-1]])
         path = path[::-1]
+        return self._astar_simplify(path), dist[found]
+
+    def _astar_simplify(self, path):
+        # Shared tail of astar and of the P2.7b kernel path: grid
+        # nodes -> rounded mm points, collinear same-layer middle
+        # points dropped (a layer change always keeps its point).
         pts = [(p[0], round(float(self.gx[p[2]]), 2), round(float(self.gy[p[1]]), 2)) for p in path]
         simp = [pts[0]]
         for a, bp, c in zip(pts, pts[1:], pts[2:]):
@@ -1280,7 +1310,7 @@ class Grid:
             v1 = (bp[1] - a[1], bp[2] - a[2]); v2 = (c[1] - bp[1], c[2] - bp[2])
             if abs(v1[0] * v2[1] - v1[1] * v2[0]) > 1e-9: simp.append(bp)
         simp.append(pts[-1])
-        return simp, dist[found]
+        return simp
 
     def build_owners(self, ignore_nets, target):
         # v1.3.1 phase (b): like build(), but foreign TRACK/VIA copper

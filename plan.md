@@ -1106,6 +1106,29 @@ interpreter-capped (expected 50–100× on the inner loop). Identical
 paths out for identical grids in, proven against the Python
 implementation on the fixture battery before use.
 
+**Status: IMPLEMENTED on branch `p27b-kernel` (2026-11-29, #248;
+closes at merge).** `native/astar_kernel.cpp` (one search routine,
+C++17, built -ffp-contract=off / no fast-math so costs stay
+bit-identical to CPython doubles) + ctypes binding
+`ai_router/astar_kernel.py`; `Grid.astar` tries the kernel first
+and falls back to the Python search unchanged on any problem
+(kill switch `AIR_ASTAR_KERNEL=0`; `AIR_ASTAR_KERNEL_SO` pins a
+specific .so). The backend image builds the .so into the package
+(Dockerfile); the PCM zip ships only the pure-Python binding, so
+plugin-side runs use the Python search until a native-distribution
+decision is made. Identity proof: 89/89 harvested real finisher
+grids (hbridge / mapone / Nomad heal attempts, incl. no-path and
+max_pops cases) + the synthetic battery in
+`tests/test_astar_kernel.py` — exact (path, cost) equality
+everywhere; hbridge + mapone AUTO runs on the ML350 byte-identical
+kernel-on vs kernel-off. Measured speedup (zorinbox, shared box):
+20–31× on substantial real searches, ~22× aggregate — below the
+50–100× estimate above; the residual kernel cost is per-call
+full-grid state (dist/prev arrays), not the inner loop itself.
+Scope note: `cutset_astar` (the Pareto-label MCR search) is NOT
+kernelled here — it is the P2.2 substrate and a separate, larger
+kernel job if P2.2 wants one.
+
 ### P2.2 — MCR victim selection, top-K (15–25 h)
 `_plan_attempts` emits a single cut-set when singles are empty (attempt
 selection engaged on only 2 of 10 battery nets in v1.7.0 for this
