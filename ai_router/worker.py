@@ -195,6 +195,83 @@ def _is_rule_area(z):
     try: return bool(z.GetIsRuleArea())
     except Exception: return False
 
+def _pour_stranded(b, nets, layer_names):
+    # Section B (#246): pour-reachability diagnostic -- extends
+    # #116's starved_thermal COUNT with the per-pad WHY. For every
+    # pad inside a pour zone's outline, find the filled island it
+    # lands in on each of the zone's layers and count the pads of
+    # the net sharing that island; a pad that reaches no island
+    # holding >= 2 pads of its net is stranded (from there the
+    # pour cannot carry its net anywhere). Membership is
+    # distance-based: the filled polygon stops a thermal gap
+    # short of the pad, so a pad belongs to an island when the
+    # island's edge comes within (pad half-diagonal + thermal gap
+    # + slack) of the pad centre. Report-only: nothing here feeds
+    # a verdict, an accept key or a routing decision. Returns
+    # (entries, total), or None when the board is too large for
+    # the census (the caller then omits the keys entirely).
+    zones = [z for z in b.Zones() if z.GetNetname() and not _is_rule_area(z)]
+    if not zones: return [], 0
+    if sum(len(nets.get(z.GetNetname()) or []) for z in zones) > 5000: return None
+    best = {}
+    order = []
+    for z in sorted(zones, key=lambda zz: (zz.GetNetname(), zz.GetZoneName() or '')):
+        net = z.GetNetname()
+        pads = sorted(nets.get(net) or [], key=lambda p: (p.GetParentFootprint().GetReference(), p.GetName(), mm(p.GetPosition().x), mm(p.GetPosition().y)))
+        if not pads: continue
+        try: gap = mm(z.GetThermalReliefGap())
+        except Exception: gap = 0.0
+        clr = mm(z.GetLocalClearance())
+        if clr <= 0: clr = board_clearance(b)
+        outline = z.Outline()
+        try: zlayers = list(z.GetLayerSet().CuStack())
+        except Exception: zlayers = [z.GetLayer()]
+        for L in zlayers:
+            polys = z.GetFilledPolysList(L)
+            islands = []
+            if polys is not None:
+                for ii in range(polys.OutlineCount()):
+                    sh = polys.Outline(ii)
+                    pts = [(mm(sh.CPoint(k).x), mm(sh.CPoint(k).y)) for k in range(sh.PointCount())]
+                    if len(pts) < 3: continue
+                    step = max(1, len(pts) // 256)  # thin the outline for the distance pass; reach slack absorbs the chord error
+                    xs = [q[0] for q in pts]; ys = [q[1] for q in pts]
+                    islands.append({'pts': pts[::step], 'bbox': (min(xs), min(ys), max(xs), max(ys))})
+            counts = {}
+            assign = {}
+            for p in pads:
+                if L not in set(p.GetLayerSet().CuStack()): continue
+                pt = p.GetPosition()
+                if not outline.Contains(pt): continue
+                cx, cy = mm(pt.x), mm(pt.y)
+                reach = 0.5 * math.hypot(mm(p.GetSize().x), mm(p.GetSize().y)) + gap + 0.3
+                hit = None
+                for ii, isl in enumerate(islands):
+                    x0, y0, x1, y1 = isl['bbox']
+                    if not (x0 - reach <= cx <= x1 + reach and y0 - reach <= cy <= y1 + reach): continue
+                    pts = isl['pts']
+                    d = min(seg_pt(cx, cy, pts[k][0], pts[k][1], pts[(k + 1) % len(pts)][0], pts[(k + 1) % len(pts)][1]) for k in range(len(pts)))
+                    if d <= reach: hit = ii; break
+                assign[id(p)] = hit
+                if hit is not None: counts[hit] = counts.get(hit, 0) + 1
+            for p in pads:
+                if id(p) not in assign: continue
+                hit = assign[id(p)]
+                shared = counts.get(hit, 0) if hit is not None else 0
+                key = (p.GetParentFootprint().GetReference(), p.GetName(), net)
+                if key not in best:
+                    order.append(key)
+                    best[key] = {'ref': key[0], 'pad': key[1], 'net': net,
+                                 'zone': z.GetZoneName() or '', 'layer': layer_names.get(L),
+                                 'island_pads': shared,
+                                 'thermal_gap_mm': round(gap, 3),
+                                 'zone_clearance_mm': round(clr, 3)}
+                elif shared > best[key]['island_pads']:
+                    best[key]['island_pads'] = shared
+    stranded = [best[k] for k in order if best[k]['island_pads'] < 2]
+    return stranded[:50], len(stranded)
+
+
 def cmd_summary(board_path, fast=False):
     b = pcbnew.LoadBoard(board_path)
     refill(b)
@@ -275,6 +352,7 @@ def cmd_summary(board_path, fast=False):
                 pour_layers.setdefault(_zn, set()).add(copper_layers[_lidx[_zl]])
     pour_layers = {k: sorted(v) for k, v in pour_layers.items()}
     via_on_pad = _via_on_pad_census(b, tracks)
+    _ps = _pour_stranded(b, nets, {lid: copper_layers[k] for lid, k in _lidx.items()})  # Section B (#246): report-only stranded-pad census
     # v1.12 (#63): the gate's skeleton census -- foreign copper in
     # reserved corridors, counted by the pipeline as router-added
     # faults. Only when the run turned the reservation on; the keys
@@ -294,6 +372,7 @@ def cmd_summary(board_path, fast=False):
                 'tracks_by_layer': tracks_by_layer, 'track_length_by_layer': {k: round(v, 1) for k, v in track_length_by_layer.items()}, 'tracks_by_layer_net': tracks_by_layer_net, 'pour_layers': pour_layers,
                 'footprints': len(list(b.GetFootprints())), 'locked_items': locked_items, 'free_vias': free_vias, 'via_on_pad': via_on_pad}
         if _sk_items is not None: _res['skeleton_intrusions'] = _sk_items; _res['skeleton_intrusion_mm'] = _sk_mm
+        if _ps is not None: _res['pour_stranded'] = _ps[0]; _res['pour_stranded_total'] = _ps[1]
         return _res
     # v1.2.2 congestion features (for the strategy dataset): ratsnest
     # MST crossings between different nets + RUDY peak/p95 of net
@@ -347,6 +426,7 @@ def cmd_summary(board_path, fast=False):
             'tracks_by_layer': tracks_by_layer, 'track_length_by_layer': {k: round(v, 1) for k, v in track_length_by_layer.items()}, 'tracks_by_layer_net': tracks_by_layer_net, 'pour_layers': pour_layers,
             'footprints': len(list(b.GetFootprints())), 'locked_items': locked_items, 'free_vias': free_vias, 'via_on_pad': via_on_pad}
     if _sk_items is not None: _res['skeleton_intrusions'] = _sk_items; _res['skeleton_intrusion_mm'] = _sk_mm
+    if _ps is not None: _res['pour_stranded'] = _ps[0]; _res['pour_stranded_total'] = _ps[1]
     return _res
 
 # ---------------------------------------------------------------- fix_violations (#155)
