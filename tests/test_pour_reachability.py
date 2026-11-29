@@ -222,6 +222,85 @@ def test_zoneless_board_reports_empty():
     assert res['pour_stranded'] == [], res.get('pour_stranded')
 
 
+
+def _cross_zone_board(path):
+    # #256 repro 1A: U1.1 / U2.1 are PTH pads of GND. ZA (F.Cu)
+    # covers U1 only, so there U1's island holds just itself;
+    # ZB (B.Cu) covers both pads and its island holds both.
+    b = pcbnew.BOARD(); b.SetCopperLayerCount(2)
+    gnd = pcbnew.NETINFO_ITEM(b, 'GND'); b.Add(gnd); gc = gnd.GetNetCode()
+
+    def pad(ref, x, y):
+        fp = pcbnew.FOOTPRINT(b); fp.SetReference(ref); b.Add(fp)
+        p = pcbnew.PAD(fp)  # default attribute: THT, layers *.Cu
+        p.SetSize(pcbnew.VECTOR2I(NM(2), NM(2))); p.SetDrillSize(pcbnew.VECTOR2I(NM(0.8), NM(0.8)))
+        p.SetPosition(pcbnew.VECTOR2I(NM(x), NM(y)))
+        p.SetNetCode(gc); p.SetName('1'); fp.Add(p)
+    pad('U1', 20, 20); pad('U2', 30, 20)
+
+    def zone(name, layer, x0, y0, x1, y1):
+        z = pcbnew.ZONE(b); z.SetLayer(layer); z.SetNetCode(gc); z.SetZoneName(name)
+        z.SetMinThickness(NM(0.25))
+        o = z.Outline(); o.NewOutline(); ch = o.Outline(0)
+        for (x, y) in [(x0, y0), (x1, y0), (x1, y1), (x0, y1)]:
+            ch.Append(pcbnew.VECTOR2I(NM(x), NM(y)))
+        ch.SetClosed(True); b.Add(z); return z
+    zone('ZA', pcbnew.F_Cu, 10, 10, 25, 30)
+    zone('ZB', pcbnew.B_Cu, 10, 10, 40, 30)
+    pcbnew.SaveBoard(path, b)
+
+
+def test_cross_zone_best_record_wins():
+    # #256: #254(c) keyed the stranded record by (ref, pad, net,
+    # position) using cx, cy left over from the assignment loop
+    # -- the LAST assigned pad's coordinates -- so U1 earned a
+    # different key in each zone and ZB's 2-pad island never
+    # cleared ZA's 1-pad record: a healthy pad reported stranded.
+    td = tempfile.mkdtemp()
+    path = os.path.join(td, 'xz.kicad_pcb')
+    _cross_zone_board(path)
+    res = w.cmd_summary(path, fast=True)
+    assert res['pour_stranded'] == [], res['pour_stranded']
+    assert res['pour_stranded_total'] == 0, res.get('pour_stranded_total')
+
+
+def test_same_zone_duplicate_refs_keep_separate_records():
+    # #256 repro 1B: two REF** pads in ONE zone, each alone on
+    # its own filled island. The stale-coordinate key keyed both
+    # at the last pad's position and they collapsed into one
+    # record. (Direct _pour_stranded call with hand-set filled
+    # polys: a real refill of one outline is a single island,
+    # so the two-island layout cannot be produced by refilling.)
+    b = pcbnew.BOARD(); b.SetCopperLayerCount(2)
+    gnd = pcbnew.NETINFO_ITEM(b, 'GND'); b.Add(gnd); gc = gnd.GetNetCode()
+
+    def pad(x):
+        fp = pcbnew.FOOTPRINT(b); fp.SetReference('REF**'); b.Add(fp)
+        p = pcbnew.PAD(fp); p.SetShape(pcbnew.PAD_SHAPE_RECT); p.SetAttribute(pcbnew.PAD_ATTRIB_SMD)
+        p.SetSize(pcbnew.VECTOR2I(NM(2), NM(2)))
+        p.SetPosition(pcbnew.VECTOR2I(NM(x), NM(20)))
+        ls = pcbnew.LSET(); ls.AddLayer(pcbnew.F_Cu); p.SetLayerSet(ls)
+        p.SetNetCode(gc); p.SetName('1'); fp.Add(p); return p
+    pa = pad(20); pb = pad(60)
+    z = pcbnew.ZONE(b); z.SetLayer(pcbnew.F_Cu); z.SetNetCode(gc); z.SetZoneName('Z')
+    z.SetMinThickness(NM(0.25)); z.SetLocalClearance(NM(0.5))
+    o = z.Outline(); o.NewOutline(); ch = o.Outline(0)
+    for (x, y) in [(10, 10), (70, 10), (70, 30), (10, 30)]:
+        ch.Append(pcbnew.VECTOR2I(NM(x), NM(y)))
+    ch.SetClosed(True); b.Add(z)
+    polys = pcbnew.SHAPE_POLY_SET()
+    for (x0, y0, x1, y1) in [(17, 17, 23, 23), (57, 17, 63, 23)]:
+        i = polys.NewOutline(); ch2 = polys.Outline(i)
+        for (x, y) in [(x0, y0), (x1, y0), (x1, y1), (x0, y1)]:
+            ch2.Append(pcbnew.VECTOR2I(NM(x), NM(y)))
+        ch2.SetClosed(True)
+    z.SetFilledPolysList(pcbnew.F_Cu, polys)
+    entries, total = w._pour_stranded(b, {'GND': [pa, pb]}, {pcbnew.F_Cu: 'F.Cu', pcbnew.B_Cu: 'B.Cu'})
+    assert total == 2, (entries, total)
+    assert len(entries) == 2, entries
+    assert all(e['island_pads'] == 1 for e in entries), entries
+
+
 if __name__ == '__main__':
     test_pad_alone_on_island_is_reported_with_values()
     test_shared_island_reports_nothing()
@@ -229,4 +308,6 @@ if __name__ == '__main__':
     test_duplicate_ref_pads_do_not_merge_records()
     test_improvement_replaces_zone_values()
     test_zoneless_board_reports_empty()
+    test_cross_zone_best_record_wins()
+    test_same_zone_duplicate_refs_keep_separate_records()
     print('pour reachability OK')

@@ -269,11 +269,11 @@ def _dangling_ends(items, pads, layer_names):
     if not tracks: return []
     via_xy = {(round(mm(it.GetPosition().x), 2), round(mm(it.GetPosition().y), 2))
               for it in items if it.Type() == pcbnew.PCB_VIA_T}
+    group_pads = [it for it in items if it.Type() == pcbnew.PCB_PAD_T]
     pad_pts = set()
-    for it in items:
-        if it.Type() == pcbnew.PCB_PAD_T:
-            for l in it.GetLayerSet().CuStack():
-                pad_pts.add((l, round(mm(it.GetPosition().x), 2), round(mm(it.GetPosition().y), 2)))
+    for it in group_pads:
+        for l in it.GetLayerSet().CuStack():
+            pad_pts.add((l, round(mm(it.GetPosition().x), 2), round(mm(it.GetPosition().y), 2)))
     deg = {}
     ends = []
     for t in tracks:
@@ -288,6 +288,12 @@ def _dangling_ends(items, pads, layer_names):
         lay, x, y = k
         if (x, y) in via_xy: continue
         if k in pad_pts: continue
+        # #258: a landing anywhere ON a pad of the group is a
+        # pad landing, not a dangling end -- pad_pts holds only
+        # pad CENTRES, so a trace stopping off-centre inside a
+        # large pad was reported as dangling copper. HitTest
+        # tests the pad's real shape (rotated pads included).
+        if any(lay in set(pd.GetLayerSet().CuStack()) and pd.HitTest(pcbnew.VECTOR2I(nm(x), nm(y))) for pd in group_pads): continue
         on_seg = False
         for o in tracks:
             if o is t or o.GetLayer() != lay: continue
@@ -430,16 +436,24 @@ def _pour_stranded(b, nets, layer_names):
                 if id(p) not in assign: continue
                 hit = assign[id(p)]
                 shared = counts.get(hit, 0) if hit is not None else 0
-                # #254(c): the key carries the pad's position --
-                # (ref, pad, net) alone merged DISTINCT pads that
-                # share a reference (duplicate / unannotated refs)
-                # into one record. The same pad keeps one key
-                # across zones and layers, so its best record
-                # still wins; on improvement the WHOLE record is
-                # replaced, so zone/layer/gap/clearance describe
-                # the island the count came from.
-                key = (p.GetParentFootprint().GetReference(), p.GetName(), net, round(cx, 2), round(cy, 2))
-                rec = {'ref': key[0], 'pad': key[1], 'net': net,
+                # #256: the record is keyed by pad IDENTITY.
+                # #254(c) keyed it by (ref, pad, net, position)
+                # to keep duplicate-ref pads apart, but the
+                # position came from cx, cy -- assigned only in
+                # the island-assignment loop above, so by here
+                # they held the LAST assigned pad's coordinates
+                # and every pad in the zone keyed at that one
+                # point: the same pad earned different keys in
+                # different zones (a good island elsewhere never
+                # cleared a bad record), and same-zone duplicate
+                # refs collapsed into one record anyway. The
+                # pad's UUID keys the same pad across zones and
+                # layers (the keying #252 uses in cmd_summary);
+                # on improvement the WHOLE record is replaced,
+                # so zone/layer/gap/clearance describe the
+                # island the count came from.
+                key = p.m_Uuid.AsString()
+                rec = {'ref': p.GetParentFootprint().GetReference(), 'pad': p.GetName(), 'net': net,
                        'zone': z.GetZoneName() or '', 'layer': layer_names.get(L),
                        'island_pads': shared,
                        'thermal_gap_mm': round(gap, 3),

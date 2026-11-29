@@ -231,6 +231,55 @@ def test_via_at_overlap_removes_flag():
     assert sig3.get('split_overlaps') in (None, []), sig3
 
 
+
+def _offcentre_board(path, stub_end_x):
+    # #258: U1.1 is a 4x2 mm pad centred at (10, 10) -- it spans
+    # x 8..12, y 9..11. A stub runs from its centre out to
+    # stub_end_x; U2.1 sits unconnected so the net stays split.
+    b = pcbnew.BOARD()
+    ni = pcbnew.NETINFO_ITEM(b, 'SIG'); b.Add(ni); code = ni.GetNetCode()
+
+    def pad(ref, x, y, sx, sy):
+        fp = pcbnew.FOOTPRINT(b); fp.SetReference(ref); b.Add(fp)
+        p = pcbnew.PAD(fp); p.SetShape(pcbnew.PAD_SHAPE_RECT); p.SetAttribute(pcbnew.PAD_ATTRIB_SMD)
+        p.SetSize(pcbnew.VECTOR2I(NM(sx), NM(sy)))
+        p.SetPosition(pcbnew.VECTOR2I(NM(x), NM(y)))
+        ls = pcbnew.LSET(); ls.AddLayer(pcbnew.F_Cu); p.SetLayerSet(ls)
+        p.SetNetCode(code); p.SetName('1'); fp.Add(p)
+    pad('U1', 10, 10, 4, 2)
+    pad('U2', 60, 10, 2, 2)
+    t = pcbnew.PCB_TRACK(b)
+    t.SetStart(pcbnew.VECTOR2I(NM(10), NM(10))); t.SetEnd(pcbnew.VECTOR2I(NM(stub_end_x), NM(10)))
+    t.SetWidth(NM(0.25)); t.SetLayer(pcbnew.F_Cu); t.SetNetCode(code); b.Add(t)
+    pcbnew.SaveBoard(path, b)
+
+
+def test_track_ending_inside_pad_is_not_dangling():
+    # #258: the stub ends at (11.5, 10) -- off-centre but INSIDE
+    # U1's pad. _dangling_ends excused only exact pad-centre
+    # landings, so the pad entry was reported as dangling copper.
+    td = tempfile.mkdtemp(); path = os.path.join(td, 's.kicad_pcb')
+    _offcentre_board(path, 11.5)
+    res = w.cmd_summary(path, fast=True)
+    sig = _net(res, 'SIG')
+    assert sig['components'] == 2, sig
+    copper = [e for e in sig['split_endpoints'] if e['kind'] == 'copper']
+    assert copper == [], sig['split_endpoints']
+
+
+def test_track_ending_outside_pad_is_still_dangling():
+    # #258 control: the same stub ending at (16, 10), clear of
+    # the pad, is a genuine dangling end and must still be
+    # reported -- the geometry exclusion must not over-reach.
+    td = tempfile.mkdtemp(); path = os.path.join(td, 's.kicad_pcb')
+    _offcentre_board(path, 16.0)
+    res = w.cmd_summary(path, fast=True)
+    sig = _net(res, 'SIG')
+    copper = [e for e in sig['split_endpoints'] if e['kind'] == 'copper']
+    assert len(copper) == 1, sig['split_endpoints']
+    assert copper[0]['text'] == 'copper of U1.1 at (16.00, 10.00)', copper[0]
+
+
 if __name__ == '__main__':
     test_pad_endpoints_are_pin_named()
     test_copper_fragment_endpoint_is_anchored()
@@ -239,4 +288,6 @@ if __name__ == '__main__':
     test_cross_layer_fragments_sharing_start_are_not_merged()
     test_overlap_beyond_endpoint_cap_still_flagged()
     test_via_at_overlap_removes_flag()
+    test_track_ending_inside_pad_is_not_dangling()
+    test_track_ending_outside_pad_is_still_dangling()
     print('split reports OK')
