@@ -807,8 +807,8 @@ def cmd_skeleton(board_path):
             ids = set()
             for it in conn.GetConnectedItems(p):
                 if it.Type() == pcbnew.PCB_PAD_T:
-                    ids.add((round(mm(it.GetPosition().x), 2), round(mm(it.GetPosition().y), 2)))
-            key = (round(mm(p.GetPosition().x), 2), round(mm(p.GetPosition().y), 2))
+                    ids.add(it.m_Uuid.AsString())  # #267: identity, not rounded position
+            key = p.m_Uuid.AsString()
             if not any(key in s for s in seen):
                 comp += 1; seen.append(ids)
         comp_cache[net] = comp
@@ -1706,10 +1706,16 @@ def _pad_clusters(b, conn, netname):
             if p.IsOnLayer(pcbnew.B_Cu): layers.add(nl - 1)
             if p.GetDrillSize().x > 0: layers = set(range(nl))
             pads.append((fp.GetReference() + '.' + p.GetNumber(), mm(p.GetPosition().x), mm(p.GetPosition().y), layers, p))
+    # #267: cluster identity is pad IDENTITY (m_Uuid), as #252 made
+    # it in cmd_summary -- the old sets held (round(x,2), round(y,2))
+    # position keys, so two unconnected opposite-side pads at
+    # identical XY (back-to-back SMD) collapsed into one cluster and
+    # the finisher called the net connected while the gate counted
+    # it split.
     clusters = []
     for (name, x, y, layers, p) in pads:
-        ids = set((round(mm(it.GetPosition().x), 2), round(mm(it.GetPosition().y), 2)) for it in conn.GetConnectedItems(p) if it.Type() == pcbnew.PCB_PAD_T)
-        key = (round(x, 2), round(y, 2))
+        ids = set(it.m_Uuid.AsString() for it in conn.GetConnectedItems(p) if it.Type() == pcbnew.PCB_PAD_T)
+        key = p.m_Uuid.AsString()
         if not any(key in cs for cs in clusters): clusters.append(ids)
     return pads, clusters
 
@@ -1717,10 +1723,14 @@ def _ncomp(b, conn, netname):
     return len(_pad_clusters(b, conn, netname)[1])
 
 def _comp_of(pads, clusters):
+    # #267: keyed by pad UUID, matching _pad_clusters -- the old map
+    # was keyed by pad NAME and matched by rounded position, which
+    # collapsed both coincident pads (this issue) and pads sharing
+    # a REF.NUMBER (#263). Every pad now maps by its own identity.
     m = {}
     for (name, x, y, layers, p) in pads:
         for ci, cs in enumerate(clusters):
-            if (round(x, 2), round(y, 2)) in cs: m[name] = ci; break
+            if p.m_Uuid.AsString() in cs: m[p.m_Uuid.AsString()] = ci; break
     return m
 
 def _stamp_inner_via_blocks(b, via_block, grid, ignore):
@@ -2028,7 +2038,7 @@ def _plan_attempts(board_path, net):
     best = None
     for a in pads0:
         for c in pads0:
-            if cof.get(a[0]) == cof.get(c[0]): continue
+            if cof.get(a[4].m_Uuid.AsString()) == cof.get(c[4].m_Uuid.AsString()): continue
             d = math.hypot(a[1] - c[1], a[2] - c[2])
             if best is None or d < best[0]: best = (d, a, c)
     _, A, Bp = best
@@ -2208,7 +2218,7 @@ def _plan_path(board_path, net, victims, bump=0.0):
     best = None
     for a in pads0:
         for c in pads0:
-            if cof.get(a[0]) == cof.get(c[0]): continue
+            if cof.get(a[4].m_Uuid.AsString()) == cof.get(c[4].m_Uuid.AsString()): continue
             d = math.hypot(a[1] - c[1], a[2] - c[2])
             if best is None or d < best[0]: best = (d, a, c)
     _, A, Bp = best
@@ -2426,7 +2436,7 @@ def cmd_long_attempt(board_path, out_path, net):
     pairs = []
     for a in pads0:
         for c in pads0:
-            if cof.get(a[0]) == cof.get(c[0]): continue
+            if cof.get(a[4].m_Uuid.AsString()) == cof.get(c[4].m_Uuid.AsString()): continue
             pairs.append((math.hypot(a[1] - c[1], a[2] - c[2]), a, c))
     pairs.sort(key=lambda t: t[0])
     chosen = []; seen = set()
@@ -2439,8 +2449,8 @@ def cmd_long_attempt(board_path, out_path, net):
     for nm, ci in cof.items(): sizes[ci] = sizes.get(ci, 0) + 1
     big = sorted(sizes, key=lambda k: -sizes[k])[:2]
     if len(big) == 2:
-        pa = next(p for p in pads0 if cof.get(p[0]) == big[0])
-        pc = next(p for p in pads0 if cof.get(p[0]) == big[1])
+        pa = next(p for p in pads0 if cof.get(p[4].m_Uuid.AsString()) == big[0])
+        pc = next(p for p in pads0 if cof.get(p[4].m_Uuid.AsString()) == big[1])
         if tuple(sorted((pa[0], pc[0]))) not in seen:
             chosen.append((math.hypot(pa[1] - pc[1], pa[2] - pc[2]), pa, pc))
     tw = net_class_width(b0, net, W_TRACK); vr = net_class_via(b0, net)[0] / 2
@@ -2528,14 +2538,14 @@ def _comp_points(b, conn, netname):
     def add(ci, x, y, layers):
         pts.setdefault(ci, []).append((x, y, tuple(sorted(layers))))
     for (name, x, y, layers, p) in pads:
-        ci = comp.get(name)
+        ci = comp.get(p.m_Uuid.AsString())
         if ci is not None: add(ci, x, y, layers)
     # Dedupe by geometric key, never id(): pcbnew SWIG wrappers are
     # per-call temporaries whose id() values get reused after GC, which
     # silently dropped a fragment's only via from the point list.
     seen = set()
     for (name, x, y, layers, p) in pads:
-        ci = comp.get(name)
+        ci = comp.get(p.m_Uuid.AsString())
         if ci is None: continue
         for it in conn.GetConnectedItems(p):
             if it.Type() == pcbnew.PCB_VIA_T:
