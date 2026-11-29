@@ -1132,6 +1132,32 @@ Suites on the branch: pytest 251 / standalone 69;
 re-verified on the merged main: pytest 251 /
 standalone 69.
 
+Follow-on (#259): generation-stamped kernel workspace +
+goal layer mask -- **MERGED 2026-11-29** to main (merge
+1b2dad2); #259 closed at merge. The per-call full-grid
+state named above is gone: a thread_local grow-only
+workspace with generation-stamped dist/prev
+(block-granularity stamps -- the per-cell form measured
+11-21% slower on real searches) and a uint64 goal layer
+mask for single-XY goal sets (stamped-array fallback
+otherwise); ABI, kill switch and the fail-soft contract
+unchanged. Identity re-proven exact: 89/89 harvested
+grids + 34/34 synthetic cases + hbridge/mapone AUTO
+byte-identical. Measured honestly (zorinbox A/B, old vs
+new kernel): full searches at parity (0.88-1.07x) -- the
+80-150x expectation for this step did not materialise;
+the win is in capped searches (max_pops=200: 0.21x,
+about 4.7x faster; max_pops=2000: 0.69x), the via-hunt
+shape that runs thousands of times per finish. Phase 2
+of the same lane: Grid.build measured at 26.4% of
+finish/heal wall, so the rasteriser was kernelled too
+(`air_stamp_grid`, Grid.build only -- build_owners had
+no calls in the measured workloads); 99/99 harvested
+builds byte-identical, Nomad heal wall 124.2 s to
+94.0 s (-24%). Suites on the branch: pytest 271 /
+standalone 71; re-verified on the merged main:
+pytest 279 / standalone 71.
+
 ### P2.2 — MCR victim selection, top-K (15–25 h)
 `_plan_attempts` emits a single cut-set when singles are empty (attempt
 selection engaged on only 2 of 10 battery nets in v1.7.0 for this
