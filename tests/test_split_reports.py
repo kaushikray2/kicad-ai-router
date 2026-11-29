@@ -119,6 +119,43 @@ def test_cross_layer_same_xy_overlap_flagged():
     assert ovs[0]['layers'] == ['B.Cu', 'F.Cu'], ovs
 
 
+def test_pad_connected_dangling_ends_flag_overlap():
+    # #250: two pad-connected traces terminating at the same XY
+    # on different layers with no via. The pad-connected groups
+    # used to be skipped entirely, so neither dangling end ever
+    # became an endpoint and the near-miss was never flagged.
+    td = tempfile.mkdtemp(); path = os.path.join(td, 's.kicad_pcb')
+    b = pcbnew.BOARD()
+    ni = pcbnew.NETINFO_ITEM(b, 'SIG'); b.Add(ni); code = ni.GetNetCode()
+
+    def pad(ref, x, y, layer):
+        fp = pcbnew.FOOTPRINT(b); fp.SetReference(ref); b.Add(fp)
+        p = pcbnew.PAD(fp); p.SetShape(pcbnew.PAD_SHAPE_RECT); p.SetAttribute(pcbnew.PAD_ATTRIB_SMD)
+        p.SetSize(pcbnew.VECTOR2I(NM(2), NM(2)))
+        p.SetPosition(pcbnew.VECTOR2I(NM(x), NM(y)))
+        ls = pcbnew.LSET(); ls.AddLayer(layer); p.SetLayerSet(ls)
+        p.SetNetCode(code); p.SetName('1'); fp.Add(p)
+
+    def track(x1, y1, x2, y2, layer):
+        t = pcbnew.PCB_TRACK(b)
+        t.SetStart(pcbnew.VECTOR2I(NM(x1), NM(y1))); t.SetEnd(pcbnew.VECTOR2I(NM(x2), NM(y2)))
+        t.SetWidth(NM(0.25)); t.SetLayer(layer); t.SetNetCode(code); b.Add(t)
+    pad('U1', 10, 10, pcbnew.F_Cu)
+    pad('U2', 30, 10, pcbnew.B_Cu)
+    track(10, 10, 20, 10, pcbnew.F_Cu)
+    track(30, 10, 20, 10, pcbnew.B_Cu)
+    pcbnew.SaveBoard(path, b)
+    res = w.cmd_summary(path, fast=True)
+    sig = _net(res, 'SIG')
+    assert sig['components'] == 2, sig
+    copper = [e for e in sig['split_endpoints'] if e['kind'] == 'copper']
+    assert {(e['x'], e['y'], e['layer']) for e in copper} == {(20.0, 10.0, 'F.Cu'), (20.0, 10.0, 'B.Cu')}, copper
+    ovs = sig['split_overlaps']
+    assert len(ovs) == 1, ovs
+    assert ovs[0]['x'] == 20.0 and ovs[0]['y'] == 10.0, ovs
+    assert ovs[0]['layers'] == ['B.Cu', 'F.Cu'], ovs
+
+
 def test_cross_layer_fragments_sharing_start_are_not_merged():
     # #251: two pad-less fragments starting at the same XY on
     # different layers used to collide on the (type, x, y) item
@@ -165,6 +202,7 @@ if __name__ == '__main__':
     test_pad_endpoints_are_pin_named()
     test_copper_fragment_endpoint_is_anchored()
     test_cross_layer_same_xy_overlap_flagged()
+    test_pad_connected_dangling_ends_flag_overlap()
     test_cross_layer_fragments_sharing_start_are_not_merged()
     test_via_at_overlap_removes_flag()
     print('split reports OK')
