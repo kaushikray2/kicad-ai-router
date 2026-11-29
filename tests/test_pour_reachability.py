@@ -94,6 +94,42 @@ def test_shared_island_reports_nothing():
     assert res['pour_stranded_total'] == 0, res.get('pour_stranded_total')
 
 
+def _full_board(path):
+    b = pcbnew.BOARD()
+    gnd = pcbnew.NETINFO_ITEM(b, 'GND'); b.Add(gnd); gc = gnd.GetNetCode()
+
+    def pad(ref, x, y):
+        fp = pcbnew.FOOTPRINT(b); fp.SetReference(ref); b.Add(fp)
+        p = pcbnew.PAD(fp); p.SetShape(pcbnew.PAD_SHAPE_RECT); p.SetAttribute(pcbnew.PAD_ATTRIB_SMD)
+        p.SetSize(pcbnew.VECTOR2I(NM(2), NM(2)))
+        p.SetPosition(pcbnew.VECTOR2I(NM(x), NM(y)))
+        ls = pcbnew.LSET(); ls.AddLayer(pcbnew.F_Cu); p.SetLayerSet(ls)
+        p.SetNetCode(gc); p.SetName('1'); fp.Add(p)
+    pad('U1', 15, 20); pad('U2', 25, 20)
+    z = pcbnew.ZONE(b); z.SetLayer(pcbnew.F_Cu); z.SetNetCode(gc)
+    z.SetPadConnection(pcbnew.ZONE_CONNECTION_FULL)
+    z.SetMinThickness(NM(0.25))
+    o = z.Outline(); o.NewOutline(); ch = o.Outline(0)
+    for (x, y) in [(0, 0), (40, 0), (40, 40), (0, 40)]:
+        ch.Append(pcbnew.VECTOR2I(NM(x), NM(y)))
+    ch.SetClosed(True); b.Add(z)
+    pcbnew.SaveBoard(path, b)
+
+
+def test_solid_connected_pads_are_not_stranded():
+    # #249: a ZONE_CONNECTION_FULL pad sits in the island's
+    # interior -- no relief slit brings the island outline within
+    # reach of the pad centre, so distance-only membership
+    # reported it stranded with island_pads=0 although the fill
+    # contains it outright (Contains(pt) is True for both pads).
+    td = tempfile.mkdtemp()
+    path = os.path.join(td, 'full.kicad_pcb')
+    _full_board(path)
+    res = w.cmd_summary(path, fast=True)
+    assert res['pour_stranded'] == [], res['pour_stranded']
+    assert res['pour_stranded_total'] == 0, res.get('pour_stranded_total')
+
+
 def test_zoneless_board_reports_empty():
     fixture = os.path.join(os.path.dirname(__file__), '..', 'docker', 'selftest', 'hbridge-driver.kicad_pcb')
     res = w.cmd_summary(fixture, fast=True)
@@ -103,5 +139,6 @@ def test_zoneless_board_reports_empty():
 if __name__ == '__main__':
     test_pad_alone_on_island_is_reported_with_values()
     test_shared_island_reports_nothing()
+    test_solid_connected_pads_are_not_stranded()
     test_zoneless_board_reports_empty()
     print('pour reachability OK')
