@@ -1106,8 +1106,8 @@ interpreter-capped (expected 50–100× on the inner loop). Identical
 paths out for identical grids in, proven against the Python
 implementation on the fixture battery before use.
 
-**Status: IMPLEMENTED on branch `p27b-kernel` (2026-11-29, #248;
-closes at merge).** `native/astar_kernel.cpp` (one search routine,
+**Status: MERGED 2026-11-29** to main (merge 0c3a982); #248
+closed at merge. `native/astar_kernel.cpp` (one search routine,
 C++17, built -ffp-contract=off / no fast-math so costs stay
 bit-identical to CPython doubles) + ctypes binding
 `ai_router/astar_kernel.py`; `Grid.astar` tries the kernel first
@@ -1128,6 +1128,9 @@ full-grid state (dist/prev arrays), not the inner loop itself.
 Scope note: `cutset_astar` (the Pareto-label MCR search) is NOT
 kernelled here — it is the P2.2 substrate and a separate, larger
 kernel job if P2.2 wants one.
+Suites on the branch: pytest 251 / standalone 69;
+re-verified on the merged main: pytest 251 /
+standalone 69.
 
 ### P2.2 — MCR victim selection, top-K (15–25 h)
 `_plan_attempts` emits a single cut-set when singles are empty (attempt
