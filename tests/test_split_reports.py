@@ -254,6 +254,29 @@ def _offcentre_board(path, stub_end_x):
     pcbnew.SaveBoard(path, b)
 
 
+def _edge_board(path, pad_cx, stub_end_x):
+    # #261: U1.1 is a 4x2 mm pad centred at (pad_cx, 10) -- its
+    # right edge sits at pad_cx + 2, deliberately NOT on a 2dp
+    # rounding boundary. A stub runs from the pad centre out to
+    # stub_end_x; U2.1 sits unconnected so the net stays split.
+    b = pcbnew.BOARD()
+    ni = pcbnew.NETINFO_ITEM(b, 'SIG'); b.Add(ni); code = ni.GetNetCode()
+
+    def pad(ref, x, y, sx, sy):
+        fp = pcbnew.FOOTPRINT(b); fp.SetReference(ref); b.Add(fp)
+        p = pcbnew.PAD(fp); p.SetShape(pcbnew.PAD_SHAPE_RECT); p.SetAttribute(pcbnew.PAD_ATTRIB_SMD)
+        p.SetSize(pcbnew.VECTOR2I(NM(sx), NM(sy)))
+        p.SetPosition(pcbnew.VECTOR2I(NM(x), NM(y)))
+        ls = pcbnew.LSET(); ls.AddLayer(pcbnew.F_Cu); p.SetLayerSet(ls)
+        p.SetNetCode(code); p.SetName('1'); fp.Add(p)
+    pad('U1', pad_cx, 10, 4, 2)
+    pad('U2', 60, 10, 2, 2)
+    t = pcbnew.PCB_TRACK(b)
+    t.SetStart(pcbnew.VECTOR2I(NM(pad_cx), NM(10))); t.SetEnd(pcbnew.VECTOR2I(NM(stub_end_x), NM(10)))
+    t.SetWidth(NM(0.25)); t.SetLayer(pcbnew.F_Cu); t.SetNetCode(code); b.Add(t)
+    pcbnew.SaveBoard(path, b)
+
+
 def test_track_ending_inside_pad_is_not_dangling():
     # #258: the stub ends at (11.5, 10) -- off-centre but INSIDE
     # U1's pad. _dangling_ends excused only exact pad-centre
@@ -280,6 +303,36 @@ def test_track_ending_outside_pad_is_still_dangling():
     assert copper[0]['text'] == 'copper of U1.1 at (16.00, 10.00)', copper[0]
 
 
+def test_track_ending_just_outside_pad_edge_is_dangling():
+    # #261: pad edge at x=12.002; the stub truly ends at
+    # (12.004, 10) -- 0.002 mm OUTSIDE the pad. The rounded end
+    # key (12.00, 10.00) falls INSIDE the pad, so HitTesting the
+    # key excused a genuine dangling stub tip.
+    td = tempfile.mkdtemp(); path = os.path.join(td, 's.kicad_pcb')
+    _edge_board(path, 10.002, 12.004)
+    res = w.cmd_summary(path, fast=True)
+    sig = _net(res, 'SIG')
+    assert sig['components'] == 2, sig
+    copper = [e for e in sig['split_endpoints'] if e['kind'] == 'copper']
+    assert len(copper) == 1, sig['split_endpoints']
+    assert (copper[0]['x'], copper[0]['y']) == (12.0, 10.0), copper[0]
+
+
+def test_track_ending_just_inside_pad_edge_is_not_dangling():
+    # #261 mirror: pad edge at x=11.998; the stub truly ends at
+    # (11.996, 10) -- 0.002 mm INSIDE the pad. The rounded end
+    # key (12.00, 10.00) falls OUTSIDE the pad, so the landing
+    # was falsely reported as dangling copper (the #258 class,
+    # surviving in the rounding band).
+    td = tempfile.mkdtemp(); path = os.path.join(td, 's.kicad_pcb')
+    _edge_board(path, 9.998, 11.996)
+    res = w.cmd_summary(path, fast=True)
+    sig = _net(res, 'SIG')
+    assert sig['components'] == 2, sig
+    copper = [e for e in sig['split_endpoints'] if e['kind'] == 'copper']
+    assert copper == [], sig['split_endpoints']
+
+
 if __name__ == '__main__':
     test_pad_endpoints_are_pin_named()
     test_copper_fragment_endpoint_is_anchored()
@@ -290,4 +343,6 @@ if __name__ == '__main__':
     test_via_at_overlap_removes_flag()
     test_track_ending_inside_pad_is_not_dangling()
     test_track_ending_outside_pad_is_still_dangling()
+    test_track_ending_just_outside_pad_edge_is_dangling()
+    test_track_ending_just_inside_pad_edge_is_not_dangling()
     print('split reports OK')
