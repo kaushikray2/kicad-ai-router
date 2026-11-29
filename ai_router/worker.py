@@ -2472,9 +2472,12 @@ def cmd_long_attempt(board_path, out_path, net):
             if cof.get(a[4].m_Uuid.AsString()) == cof.get(c[4].m_Uuid.AsString()): continue
             pairs.append((math.hypot(a[1] - c[1], a[2] - c[2]), a, c))
     pairs.sort(key=lambda t: t[0])
+    # #267: the pair dedup keys by pad UUID like everything else
+    # here -- keyed by pad NAME it collapsed every pair of a
+    # duplicate-named net to the single closest candidate.
     chosen = []; seen = set()
     for d, a, c in pairs:
-        key = tuple(sorted((a[0], c[0])))
+        key = tuple(sorted((a[4].m_Uuid.AsString(), c[4].m_Uuid.AsString())))
         if key in seen: continue
         seen.add(key); chosen.append((d, a, c))
         if len(chosen) >= 6: break
@@ -2484,7 +2487,7 @@ def cmd_long_attempt(board_path, out_path, net):
     if len(big) == 2:
         pa = next(p for p in pads0 if cof.get(p[4].m_Uuid.AsString()) == big[0])
         pc = next(p for p in pads0 if cof.get(p[4].m_Uuid.AsString()) == big[1])
-        if tuple(sorted((pa[0], pc[0]))) not in seen:
+        if tuple(sorted((pa[4].m_Uuid.AsString(), pc[4].m_Uuid.AsString()))) not in seen:
             chosen.append((math.hypot(pa[1] - pc[1], pa[2] - pc[2]), pa, pc))
     tw = net_class_width(b0, net, W_TRACK); vr = net_class_via(b0, net)[0] / 2
     for d, A, Bp in chosen:

@@ -26,7 +26,10 @@ opposite-side SMD pads at identical XY (back-to-back, no via)
 collapsed into one cluster, so _ncomp said 1 and finish_leg
 reported already_connected on a net the gate counts as split.
 Clustering is by pad identity (m_Uuid) now; genuinely connected
-pads still count once.
+pads still count once. Also covers the cmd_long_attempt
+candidate-pair dedup, the last name-keyed site of #267: pairs
+are deduped by pad UUID, so duplicate pad names cannot collapse
+the candidate set to the single closest pair.
 
 Run: python3 tests/test_pad_clusters_identity.py"""
 import importlib.machinery, importlib.util, os, sys, tempfile
@@ -96,7 +99,47 @@ def test_genuinely_joined_pads_stay_one_component(tmp_path=None):
         assert _ncomp(path) == 1, mode
 
 
+def _board_long_dedup(path):
+    # SIG: three pads ALL named U1.1 (three footprints referenced
+    # U1), each its own component. The closest pair (20,20)-(26,20)
+    # is walled off by a foreign through-hole barrier at x=23; the
+    # (26,20)-(80,20) pair stays east of the wall and can route.
+    b = pcbnew.BOARD()
+    ni = pcbnew.NETINFO_ITEM(b, 'SIG'); b.Add(ni); code = ni.GetNetCode()
+    blk = pcbnew.NETINFO_ITEM(b, 'BLK'); b.Add(blk); bcode = blk.GetNetCode()
+    for (x, y) in ((20, 20), (26, 20), (80, 20)):
+        fp = pcbnew.FOOTPRINT(b); fp.SetReference('U1'); b.Add(fp)
+        p = pcbnew.PAD(fp); p.SetShape(pcbnew.PAD_SHAPE_RECT); p.SetAttribute(pcbnew.PAD_ATTRIB_SMD)
+        p.SetSize(pcbnew.VECTOR2I(NM(2), NM(2)))
+        p.SetPosition(pcbnew.VECTOR2I(NM(x), NM(y)))
+        ls = pcbnew.LSET(); ls.AddLayer(pcbnew.F_Cu); p.SetLayerSet(ls)
+        p.SetNetCode(code); p.SetName('1'); fp.Add(p)
+    fp = pcbnew.FOOTPRINT(b); fp.SetReference('W1'); b.Add(fp)
+    for y in range(4, 38, 3):
+        p = pcbnew.PAD(fp); p.SetShape(pcbnew.PAD_SHAPE_CIRCLE); p.SetAttribute(pcbnew.PAD_ATTRIB_PTH)
+        p.SetSize(pcbnew.VECTOR2I(NM(3), NM(3))); p.SetDrillSize(pcbnew.VECTOR2I(NM(1), NM(1)))
+        p.SetPosition(pcbnew.VECTOR2I(NM(23), NM(y)))
+        ls = pcbnew.LSET(); ls.AddLayer(pcbnew.F_Cu); ls.AddLayer(pcbnew.B_Cu); p.SetLayerSet(ls)
+        p.SetNetCode(bcode); p.SetName('1'); fp.Add(p)
+    pcbnew.SaveBoard(path, b)
+
+
+def test_long_attempt_dedup_keys_pairs_by_pad_uuid(tmp_path=None):
+    # #267 residual: cmd_long_attempt's dedup keyed `seen` by pad
+    # NAME, so on this board every cross pair keys ('U1.1', 'U1.1')
+    # and only the walled-off closest pair is ever tried ->
+    # no_path. Keyed by pad UUID all three pairs are candidates
+    # and the routable (26,20)-(80,20) pair lands the leg.
+    d = str(tmp_path) if tmp_path else tempfile.mkdtemp()
+    path = os.path.join(d, 'dedup.kicad_pcb')
+    _board_long_dedup(path)
+    res = w.cmd_long_attempt(path, os.path.join(d, 'out.kicad_pcb'), 'SIG')
+    assert res.get('status') == 'routed', res
+    assert res.get('stage') == 'long_finish', res
+
+
 if __name__ == '__main__':
     test_back_to_back_pads_are_two_components()
     test_genuinely_joined_pads_stay_one_component()
+    test_long_attempt_dedup_keys_pairs_by_pad_uuid()
     print('PASS test_pad_clusters_identity')
