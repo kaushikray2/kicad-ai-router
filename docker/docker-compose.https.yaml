@@ -1,0 +1,48 @@
+# Copyright (C) 2026 SiliconBrane Inc.
+#
+# This file is part of KiCad AI Router.
+#
+# KiCad AI Router is free software: you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# (at your option) any later version.
+#
+# KiCad AI Router is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+# GNU General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License
+# along with KiCad AI Router. If not, see <https://www.gnu.org/licenses/>.
+#
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# Optional HTTPS profile: Caddy 2 (Apache-2.0, a separate program
+# in its own container) terminates TLS in front of the backend.
+# Usage:
+#   docker compose -f docker-compose.yaml -f docker-compose.https.yaml up -d
+# The backend keeps its loopback-only 127.0.0.1:8731 mapping from
+# the base file (the plugin on the host can keep using it); LAN
+# clients use https://<AIR_TLS_SITE>/ instead. Set
+# auth.trust_proxy=true and auth.cookie_secure=true in the
+# backend config so session cookies are Secure behind the proxy.
+services:
+  caddy:
+    image: caddy:2
+    container_name: ai-router-caddy
+    restart: unless-stopped
+    depends_on:
+      - ai-router
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      AIR_TLS_SITE: "${AIR_TLS_SITE:-localhost}"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+
+volumes:
+  caddy_data:
+  caddy_config:
