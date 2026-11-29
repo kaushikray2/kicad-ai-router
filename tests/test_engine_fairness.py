@@ -89,12 +89,26 @@ def _fake_freerouting(d):
     cap = os.path.join(d, 'capture')
     os.makedirs(cap)
     script = os.path.join(d, 'freerouting')
-    body = ('#!/bin/sh\n'
-            'echo "$@" > %s/argv.txt\n'
-            'prev=\n'
-            'for a in "$@"; do if [ "$prev" = "-de" ]; then cp "$a" %s/board.dsn; fi; prev="$a"; done\n'
-            'exit 0\n') % (cap, cap)
-    open(script, 'w').write(body); os.chmod(script, stat.S_IRWXU)
+    body = ('#!/usr/bin/env python3\n'
+            'import shutil, sys\n'
+            'a = sys.argv[1:]\n'
+            'open(%r, "w").write(" ".join(a) + "\\n")\n'
+            'shutil.copy(a[a.index("-de") + 1], %r)\n'
+            'sys.exit(0)\n') % (os.path.join(cap, 'argv.txt'),
+                                os.path.join(cap, 'board.dsn'))
+    if os.name == 'nt':
+        # #244: Windows cannot exec a script directly
+        # (WinError 193), and Freerouting's argv has no
+        # subcommand slot for the interpreter to open the
+        # way #233's 'route' stub could -- its first
+        # argument is '-de', which the interpreter rejects
+        # as an unknown option. The body stays
+        # byte-identical to the POSIX stub; the test runs
+        # it under sys.executable via a _run_group shim
+        # instead (see test_freeroute_mt1_and_dsn_law).
+        open(script, 'w').write(body)
+    else:
+        open(script, 'w').write(body); os.chmod(script, stat.S_IRWXU)
     return script, cap
 
 
@@ -102,6 +116,20 @@ def test_freeroute_mt1_and_dsn_law():
     d = tempfile.mkdtemp()
     script, cap = _fake_freerouting(d)
     os.environ['FREEROUTING_BIN'] = script
+    real_run_group = None
+    if os.name == 'nt':
+        # #244: run the script fake under the interpreter --
+        # Windows cannot exec it directly (see
+        # _fake_freerouting). Only the exec mechanics
+        # change; the argv cmd_freeroute builds, which is
+        # the thing under test, is untouched, and the fake
+        # captures exactly the argv it would have received
+        # as a native binary.
+        real_run_group = w._run_group
+        def _run_group_py(cmd, timeout, cwd=None):
+            return real_run_group([sys.executable] + list(cmd),
+                                  timeout, cwd=cwd)
+        w._run_group = _run_group_py
     try:
         src = os.path.join(d, 'mapone.kicad_pcb')
         shutil.copy(os.path.join(SELFTEST, 'mapone.kicad_pcb'), src)
@@ -118,6 +146,8 @@ def test_freeroute_mt1_and_dsn_law():
         assert res.get('dsn_law', {}).get('F.Cu', {}).get('after') == 'power', res
     finally:
         del os.environ['FREEROUTING_BIN']
+        if real_run_group is not None:
+            w._run_group = real_run_group
 
 
 # --------------------------------------------------------------- KRT leg
