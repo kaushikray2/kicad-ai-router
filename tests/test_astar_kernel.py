@@ -248,10 +248,155 @@ def test_max_pops_beyond_32_bits():
     assert rk == rp and rk[0], (rk, rp)
 
 
+def _ref_search(np, blocked, via_block, starts, goals, goal_j, goal_i, costfac, allowed, max_pops):
+    """Independent miniature of the documented kernel semantics
+    (#248 agent notes), used where Grid.astar cannot produce the
+    call shape — multi-XY goal sets reach the kernel only through
+    try_search directly. Returns (path, dist) in raw (l, j, i)
+    node form, (None, None) for no path / budget abort."""
+    import heapq
+    nl, ny, nx = blocked.shape
+    goalset = set(goals)
+    def h(j, i):
+        dx, dy = abs(i - goal_i), abs(j - goal_j)
+        return max(dx, dy) + 0.41421356 * min(dx, dy)
+    dist = {s: 0.0 for s in starts}; prev = {}
+    pq = [(h(s[1], s[2]), 0.0, s) for s in starts]; heapq.heapify(pq)
+    pops = 0; found = None
+    while pq:
+        _f, dcur, node = heapq.heappop(pq)
+        pops += 1
+        if max_pops is not None and pops > max_pops: return None, None
+        if dcur > dist.get(node, 1e18): continue
+        if node in goalset: found = node; break
+        l, j, i = node
+        for dj, di in ((1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (1, -1), (-1, 1), (-1, -1)):
+            nj, ni = j + dj, i + di
+            if 0 <= nj < ny and 0 <= ni < nx and not blocked[l, nj, ni]:
+                if dj and di and (blocked[l, j + dj, i] or blocked[l, j, i + di]): continue
+                nd = dcur + (1.41421356 if dj and di else 1.0) * costfac[l]
+                nb = (l, nj, ni)
+                if nd < dist.get(nb, 1e18): dist[nb] = nd; prev[nb] = node; heapq.heappush(pq, (nd + h(nj, ni), nd, nb))
+        if not via_block[j, i]:
+            for ol in sorted(allowed):
+                if ol == l or blocked[ol, j, i]: continue
+                nb = (ol, j, i); nd = dcur + 25.0
+                if nd < dist.get(nb, 1e18): dist[nb] = nd; prev[nb] = node; heapq.heappush(pq, (nd + h(j, i), nd, nb))
+    if found is None: return None, None
+    path = [found]
+    while path[-1] in prev: path.append(prev[path[-1]])
+    return path[::-1], dist[found]
+
+
+def test_kernel_workspace_back_to_back():
+    # #259: the kernel workspace is generation-stamped and shared
+    # by every call in the process. A sequence of unlike searches
+    # — big grid, then a smaller one, a moved goal, a no-path
+    # search, then the first search again — must match the Python
+    # search at every step; any state leaking between calls (a
+    # stale dist acting as a shortcut, a stale goal ending a
+    # search early, a stale prev bending a path) shows as a
+    # mismatch.
+    try:
+        import pcbnew  # noqa: F401
+        import numpy as np
+        import worker as w
+        import astar_kernel as ak
+    except Exception:
+        print('SKIP workspace back-to-back: no pcbnew'); return
+    if not _ensure_kernel(ak):
+        print('SKIP workspace back-to-back: kernel unavailable'); return
+    seq = []
+    g = _grid(np, w, 60, 55, 3)
+    r = np.random.default_rng(11)
+    b = r.random((3, 55, 60)) < 0.22; vb = r.random((55, 60)) < 0.08
+    b[:, 3, 3] = False; b[:, 50, 55] = False; b[:, 50, 5] = False
+    seq.append((g, b, vb, (0.3, 0.3), (5.5, 5.0), (0,), (2,), (), None))
+    g2 = _grid(np, w, 14, 12, 2)
+    b2 = np.zeros((2, 12, 14), dtype=bool); b2[:, :, 7] = True; b2[:, 4, 7] = False
+    seq.append((g2, b2, np.zeros((12, 14), dtype=bool), (0.2, 0.5), (1.2, 0.5), (0,), (0,), (), None))
+    seq.append((g, b, vb, (0.3, 0.3), (0.5, 5.0), (0,), (1,), (), None))
+    b3 = b2.copy(); b3[:, 4, 7] = True
+    seq.append((g2, b3, np.zeros((12, 14), dtype=bool), (0.2, 0.5), (1.2, 0.5), (0,), (0,), (), None))
+    seq.append(seq[0])
+    first = None
+    for idx, (gg, bb, vv, sxy, gxy, sl, gl, extra, mp) in enumerate(seq):
+        rk, rp = _both(np, w, ak, gg, bb, vv, sxy, gxy, sl, gl, extra=extra, max_pops=mp)
+        assert rk == rp, f'step {idx}: kernel {rk!r} != python {rp!r}'
+        if idx == 0: first = rk
+        if idx == len(seq) - 1:
+            assert rk == first, 'repeat of the first search changed its result'
+    print('astar kernel workspace back-to-back OK')
+
+
+def test_kernel_multi_xy_goals():
+    # #259: Grid.astar only ever passes a single goal XY, but
+    # try_search accepts a goal LIST; multi-XY sets take the
+    # kernel's generation-stamped goal array instead of the layer
+    # mask. Compare against the independent miniature reference,
+    # including back-to-back calls whose goal sets move — a stale
+    # goal stamp would end the second search at the first search's
+    # goal.
+    try:
+        import numpy as np
+        import astar_kernel as ak
+    except Exception:
+        print('SKIP multi-xy goals: no numpy/astar_kernel'); return
+    saved = os.environ.pop('AIR_ASTAR_KERNEL', None)
+    try:
+        if not _ensure_kernel(ak):
+            print('SKIP multi-xy goals: kernel unavailable'); return
+        nl, ny, nx = 3, 24, 24
+        r = np.random.default_rng(7)
+        b = r.random((nl, ny, nx)) < 0.2; vb = r.random((ny, nx)) < 0.05
+        b[:, 2, 2] = False; b[:, 21, 21] = False; b[:, 4, 20] = False; b[:, 21, 3] = False
+        cf = [1.0, 2.0, 1.0]; allowed = {0, 1, 2}
+        calls = [
+            ([(0, 2, 2)], [(0, 21, 21), (2, 4, 20)], 21, 21, None),
+            ([(0, 2, 2)], [(1, 21, 3)], 21, 3, None),
+            ([(0, 2, 2)], [(0, 21, 21), (0, 21, 20)], 21, 21, None),
+            ([(0, 2, 2)], [(0, 21, 21), (2, 4, 20)], 21, 21, 40),
+        ]
+        for starts, goals, gj, gi, mp in calls:
+            got = ak.try_search(b, vb, starts, goals, gj, gi, cf, allowed, mp)
+            exp = _ref_search(np, b, vb, starts, goals, gj, gi, cf, allowed, mp)
+            assert got is not None, 'kernel unavailable mid-test'
+            assert got == exp, (goals, mp, got, exp)
+    finally:
+        if saved is not None: os.environ['AIR_ASTAR_KERNEL'] = saved
+        ak.reset_for_tests()
+    print('astar kernel multi-xy goals OK')
+
+
+def test_kernel_goal_mask_layer_boundary():
+    # #259: a single-XY goal set collapses to a uint64 layer mask
+    # only when nl <= 64. Layer 63 is the mask's top bit; nl = 65
+    # must take the stamped fallback and stay exact. Both compare
+    # against the Python search through Grid.astar.
+    try:
+        import pcbnew  # noqa: F401
+        import numpy as np
+        import worker as w
+        import astar_kernel as ak
+    except Exception:
+        print('SKIP goal mask boundary: no pcbnew'); return
+    if not _ensure_kernel(ak):
+        print('SKIP goal mask boundary: kernel unavailable'); return
+    for nl, gl in ((64, (63,)), (64, (0, 63)), (65, (64,)), (65, (0, 64))):
+        g = _grid(np, w, 10, 10, nl)
+        b = np.zeros((nl, 10, 10), dtype=bool); vb = np.zeros((10, 10), dtype=bool)
+        rk, rp = _both(np, w, ak, g, b, vb, (0.1, 0.1), (0.8, 0.8), (0,), gl)
+        assert rk == rp and rk[0], (nl, gl, rk, rp)
+    print('astar kernel goal-mask boundary OK')
+
+
 if __name__ == '__main__':
     test_kernel_identity_synthetic()
     test_kernel_fallback_paths()
     test_kill_switch_takes_effect_without_reset()
     test_candidates_carry_platform_library_names()
     test_max_pops_beyond_32_bits()
+    test_kernel_workspace_back_to_back()
+    test_kernel_multi_xy_goals()
+    test_kernel_goal_mask_layer_boundary()
     print('astar kernel OK')
