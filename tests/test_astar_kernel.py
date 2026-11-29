@@ -204,7 +204,13 @@ def test_kill_switch_takes_effect_without_reset():
 
 def test_candidates_carry_platform_library_names():
     # #255(c): the candidate list follows the platform -- .dll on
-    # Windows, .dylib on macOS, .so elsewhere.
+    # Windows, .dylib on macOS, .so elsewhere. #257: pin BOTH
+    # os.name and sys.platform for every case -- the first case
+    # used to run unpinned and inherited the host platform (on
+    # Windows it produced the .dll list and the .so assertion
+    # failed), and the macOS case restored os.name first, so on
+    # a Windows host the 'nt' branch still won and the .dylib
+    # assertion failed too.
     try:
         import astar_kernel as ak
     except Exception:
@@ -212,15 +218,12 @@ def test_candidates_carry_platform_library_names():
     saved = os.environ.pop('AIR_ASTAR_KERNEL_SO', None)
     saved_name, saved_platform = os.name, sys.platform
     try:
-        base = [os.path.basename(p) for p in ak._candidates()]
-        assert '_astar_kernel.so' in base, base
-        os.name = 'nt'
-        names = [os.path.basename(p) for p in ak._candidates()]
-        assert '_astar_kernel.dll' in names, names
-        os.name = saved_name
-        sys.platform = 'darwin'
-        names = [os.path.basename(p) for p in ak._candidates()]
-        assert '_astar_kernel.dylib' in names, names
+        for name_, platform_, lib in (('posix', 'linux', '_astar_kernel.so'),
+                                      ('nt', 'win32', '_astar_kernel.dll'),
+                                      ('posix', 'darwin', '_astar_kernel.dylib')):
+            os.name, sys.platform = name_, platform_
+            names = [os.path.basename(p) for p in ak._candidates()]
+            assert lib in names, (name_, platform_, names)
     finally:
         os.name, sys.platform = saved_name, saved_platform
         if saved is not None: os.environ['AIR_ASTAR_KERNEL_SO'] = saved
