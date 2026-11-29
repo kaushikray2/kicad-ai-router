@@ -38,8 +38,10 @@
 // All arithmetic is IEEE double in Python's operation order; build
 // with -ffp-contract=off and no fast-math (see native/build.sh).
 
+#include <climits>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <queue>
 #include <vector>
 
@@ -92,13 +94,18 @@ int air_astar(const unsigned char* blocked, const unsigned char* via_block,
               const int* goals, int n_goals,
               int goal_j, int goal_i,
               const double* costfac, const unsigned char* allowed,
-              long max_pops,
+              std::int64_t max_pops,
               double* out_dist) {
     if (!blocked || !via_block || !starts || !goals || !costfac || !allowed ||
         nl <= 0 || ny <= 0 || nx <= 0 || n_starts <= 0 || n_goals <= 0)
         return -1;
     const std::size_t layer_cells = (std::size_t)ny * (std::size_t)nx;
     const std::size_t cells = (std::size_t)nl * layer_cells;
+    // #255(b): prev[] entries are int cell indices; a grid whose
+    // cell count exceeds INT_MAX cannot be represented -- fail
+    // soft (the caller falls back to the Python search).
+    if (cells > (std::size_t)INT_MAX)
+        return -1;
     auto idx = [&](int l, int j, int i) -> std::size_t {
         return (std::size_t)l * layer_cells + (std::size_t)j * (std::size_t)nx + (std::size_t)i;
     };
@@ -119,7 +126,7 @@ int air_astar(const unsigned char* blocked, const unsigned char* via_block,
     }
     static const int DIRS[8][2] = {{1, 0}, {-1, 0}, {0, 1}, {0, -1},
                                    {1, 1}, {1, -1}, {-1, 1}, {-1, -1}};
-    long pops = 0;
+    std::int64_t pops = 0;
     int found = -1;
     while (!pq.empty()) {
         Entry cur = pq.top();

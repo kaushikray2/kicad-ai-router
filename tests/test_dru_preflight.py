@@ -58,6 +58,17 @@ def test_clean_dru_no_findings():
     assert pl.dru_preflight_findings(CLEAN) == [], pl.dru_preflight_findings(CLEAN)
 
 
+def test_bom_is_not_a_finding():
+    # #254(b): a UTF-8 BOM at the head of an otherwise clean
+    # file is not a stray token.
+    assert pl.dru_preflight_findings('\ufeff' + CLEAN) == [], pl.dru_preflight_findings('\ufeff' + CLEAN)
+    td = tempfile.mkdtemp()
+    p = os.path.join(td, 'x.kicad_dru')
+    with open(p, 'wb') as f:
+        f.write(b'\xef\xbb\xbf' + CLEAN.encode('utf-8'))
+    assert pl.dru_preflight(p) == [], pl.dru_preflight(p)
+
+
 def _pipeline_with_dru(dru_text):
     td = tempfile.mkdtemp(prefix='dru-preflight-')
     board = os.path.join(td, 'test.kicad_pcb')
@@ -98,6 +109,7 @@ if __name__ == '__main__':
     test_unbalanced_flagged()
     test_stray_token_flagged()
     test_clean_dru_no_findings()
+    test_bom_is_not_a_finding()
     test_pipeline_warns_and_ledgers_on_bad_dru()
     test_pipeline_clean_dru_no_entry()
     print('dru preflight OK')

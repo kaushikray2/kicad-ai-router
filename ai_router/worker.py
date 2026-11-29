@@ -177,7 +177,11 @@ def _via_on_pad_census(b, tracks):
         if t.Type() != pcbnew.PCB_VIA_T:
             continue
         vx, vy = mm(t.GetPosition().x), mm(t.GetPosition().y)
-        vr = mm(t.GetWidth()) / 2.0
+        # #253: the layer argument is mandatory -- the no-arg
+        # PCB_VIA::GetWidth() asserts (a modal dialog, i.e. a
+        # hang of cmd_summary, on wxMSW) because a via's width
+        # is per-layer.
+        vr = mm(t.GetWidth(t.TopLayer())) / 2.0
         try:
             lo = stack.index(t.TopLayer()); hi = stack.index(t.BottomLayer())
         except ValueError:
@@ -229,10 +233,18 @@ def _copper_endpoint(items, pads, layer_names):
             cand = [(mm(t.GetStart().x), mm(t.GetStart().y), layer_names.get(t.GetLayer())),
                     (mm(t.GetEnd().x), mm(t.GetEnd().y), layer_names.get(t.GetLayer()))]
         for (x, y, lay) in cand:
-            pts.setdefault((round(x, 2), round(y, 2)), []).append((x, y, lay))
+            # #251: keyed by layer too -- same-XY ends on different
+            # layers are distinct ends, not one degree-2 point.
+            pts.setdefault((lay, round(x, 2), round(y, 2)), []).append((x, y, lay))
     free = [v[0] for v in pts.values() if len(v) == 1]
     pool = free or [v[0] for v in pts.values()]
     x, y, lay = min(pool, key=lambda q: (round(q[0], 2), round(q[1], 2)))
+    return _copper_point(pads, x, y, lay)
+
+
+def _copper_point(pads, x, y, lay):
+    # One copper endpoint record, anchored to the nearest pad of
+    # the net (shared by fragment ends and dangling ends).
     near = None
     if pads:
         np_ = min(pads, key=lambda p: ((mm(p.GetPosition().x) - x) ** 2 + (mm(p.GetPosition().y) - y) ** 2, p.GetParentFootprint().GetReference(), p.GetName()))
@@ -240,6 +252,50 @@ def _copper_endpoint(items, pads, layer_names):
     text = 'copper of %s.%s at (%.2f, %.2f)' % (near[0], near[1], x, y) if near else 'copper at (%.2f, %.2f)' % (x, y)
     return {'kind': 'copper', 'text': text, 'ref': near[0] if near else None, 'pad': near[1] if near else None, 'pin': '',
             'x': round(x, 2), 'y': round(y, 2), 'layer': lay}
+
+
+def _dangling_ends(items, pads, layer_names):
+    # #250: the free track ends of a PAD-CONNECTED copper group.
+    # _split_details used to skip pad-connected groups entirely,
+    # so a dangling end where a trace stops mid-board never
+    # became an endpoint -- and two such ends meeting at the
+    # same XY on different layers (the classic plan-view
+    # near-miss) were never flagged. An end is free when exactly
+    # one track end touches its (layer, x, y), it does not land
+    # on a pad of the group, it is not at a via of the group
+    # (the via joins the layers there), and it does not butt
+    # into the middle of another segment of the group.
+    tracks = [it for it in items if it.Type() in (pcbnew.PCB_TRACE_T, pcbnew.PCB_ARC_T)]
+    if not tracks: return []
+    via_xy = {(round(mm(it.GetPosition().x), 2), round(mm(it.GetPosition().y), 2))
+              for it in items if it.Type() == pcbnew.PCB_VIA_T}
+    pad_pts = set()
+    for it in items:
+        if it.Type() == pcbnew.PCB_PAD_T:
+            for l in it.GetLayerSet().CuStack():
+                pad_pts.add((l, round(mm(it.GetPosition().x), 2), round(mm(it.GetPosition().y), 2)))
+    deg = {}
+    ends = []
+    for t in tracks:
+        lay = t.GetLayer()
+        for pt in (t.GetStart(), t.GetEnd()):
+            k = (lay, round(mm(pt.x), 2), round(mm(pt.y), 2))
+            deg[k] = deg.get(k, 0) + 1
+            ends.append((t, k))
+    out = []
+    for t, k in ends:
+        if deg[k] != 1: continue
+        lay, x, y = k
+        if (x, y) in via_xy: continue
+        if k in pad_pts: continue
+        on_seg = False
+        for o in tracks:
+            if o is t or o.GetLayer() != lay: continue
+            if seg_pt(x, y, mm(o.GetStart().x), mm(o.GetStart().y), mm(o.GetEnd().x), mm(o.GetEnd().y)) <= 0.01:
+                on_seg = True; break
+        if on_seg: continue
+        out.append(_copper_point(pads, x, y, layer_names.get(lay)))
+    return out
 
 
 def _split_details(b, conn, nets, clusters_by_net, tracks, layer_names):
@@ -260,22 +316,29 @@ def _split_details(b, conn, nets, clusters_by_net, tracks, layer_names):
         pads = nets.get(n) or []
         endpoints = [_pad_endpoint(min(members, key=lambda p: (p.GetParentFootprint().GetReference(), p.GetName(), mm(p.GetPosition().x), mm(p.GetPosition().y))), layer_names) for members in clusters]
         frags = []
+        dangling = []
+        seen_groups = set()
         for t in tracks:
             if t.GetNetname() != n: continue
             items = conn.GetConnectedItems(t)
-            if any(it.Type() == pcbnew.PCB_PAD_T for it in items): continue
-            ids = {(it.Type(), round(mm(it.GetPosition().x), 2), round(mm(it.GetPosition().y), 2)) for it in items}
-            key = (t.Type(), round(mm(t.GetPosition().x), 2), round(mm(t.GetPosition().y), 2))
-            hit = None
-            for fi, s in enumerate(frags):
-                if key in s[0]: hit = fi; break
-            if hit is None: frags.append((ids, [t]))
-            else: frags[hit][1].append(t)
-        for _ids, items in frags:
+            # #251: group by item IDENTITY -- the old (type, x, y)
+            # key merged disconnected fragments that merely start
+            # at the same XY on different layers into one fragment
+            # and erased their cross-layer overlap.
+            gkey = frozenset(it.m_Uuid.AsString() for it in items)
+            if gkey in seen_groups: continue
+            seen_groups.add(gkey)
+            if any(it.Type() == pcbnew.PCB_PAD_T for it in items):
+                # #250: a pad-connected group's free ends are
+                # open ratsnest endpoints too.
+                dangling.extend(_dangling_ends(items, pads, layer_names))
+            else:
+                frags.append(items)
+        for items in frags:
             endpoints.append(_copper_endpoint(items, pads, layer_names))
+        endpoints.extend(dangling)
         endpoints.sort(key=lambda e: (e['x'], e['y'], e['text']))
         total_eps = len(endpoints)
-        endpoints = endpoints[:10]
         by_xy = {}
         for e in endpoints:
             by_xy.setdefault((e['x'], e['y']), []).append(e)
@@ -284,7 +347,10 @@ def _split_details(b, conn, nets, clusters_by_net, tracks, layer_names):
             layers = sorted({e['layer'] for e in es if e.get('layer')})
             if len(layers) >= 2 and (x, y) not in vias_by_net.get(n, set()):
                 overlaps.append({'x': x, 'y': y, 'layers': layers})
-        out[n] = {'endpoints': endpoints, 'endpoints_total': total_eps, 'overlaps': overlaps[:5]}
+        # #254(a): the cap trims the REPORTED list only -- it is
+        # applied after the overlap scan, so a pair sorted past
+        # the cap is still flagged above.
+        out[n] = {'endpoints': endpoints[:10], 'endpoints_total': total_eps, 'overlaps': overlaps[:5]}
     return out
 
 
@@ -296,10 +362,15 @@ def _pour_stranded(b, nets, layer_names):
     # the net sharing that island; a pad that reaches no island
     # holding >= 2 pads of its net is stranded (from there the
     # pour cannot carry its net anywhere). Membership is
-    # distance-based: the filled polygon stops a thermal gap
-    # short of the pad, so a pad belongs to an island when the
-    # island's edge comes within (pad half-diagonal + thermal gap
-    # + slack) of the pad centre. Report-only: nothing here feeds
+    # containment first (#249): a solid-connected pad sits in
+    # the island's interior, far from any outline, and a
+    # distance-only test called it stranded. A thermal-relief
+    # pad is NOT contained (its centre sits in the relief hole
+    # the fill cuts around it), so it falls back to distance:
+    # the filled polygon stops a thermal gap short of the pad,
+    # and the pad belongs to the island when the island's edge
+    # comes within (pad half-diagonal + thermal gap + slack) of
+    # the pad centre. Report-only: nothing here feeds
     # a verdict, an accept key or a routing decision. Returns
     # (entries, total), or None when the board is too large for
     # the census (the caller then omits the keys entirely).
@@ -327,9 +398,8 @@ def _pour_stranded(b, nets, layer_names):
                     sh = polys.Outline(ii)
                     pts = [(mm(sh.CPoint(k).x), mm(sh.CPoint(k).y)) for k in range(sh.PointCount())]
                     if len(pts) < 3: continue
-                    step = max(1, len(pts) // 256)  # thin the outline for the distance pass; reach slack absorbs the chord error
                     xs = [q[0] for q in pts]; ys = [q[1] for q in pts]
-                    islands.append({'pts': pts[::step], 'bbox': (min(xs), min(ys), max(xs), max(ys))})
+                    islands.append({'oi': ii, 'pts': pts, 'bbox': (min(xs), min(ys), max(xs), max(ys))})
             counts = {}
             assign = {}
             for p in pads:
@@ -340,27 +410,45 @@ def _pour_stranded(b, nets, layer_names):
                 reach = 0.5 * math.hypot(mm(p.GetSize().x), mm(p.GetSize().y)) + gap + 0.3
                 hit = None
                 for ii, isl in enumerate(islands):
-                    x0, y0, x1, y1 = isl['bbox']
-                    if not (x0 - reach <= cx <= x1 + reach and y0 - reach <= cy <= y1 + reach): continue
-                    pts = isl['pts']
-                    d = min(seg_pt(cx, cy, pts[k][0], pts[k][1], pts[(k + 1) % len(pts)][0], pts[(k + 1) % len(pts)][1]) for k in range(len(pts)))
-                    if d <= reach: hit = ii; break
+                    if polys.Contains(pt, isl['oi']): hit = ii; break
+                if hit is None:
+                    for ii, isl in enumerate(islands):
+                        x0, y0, x1, y1 = isl['bbox']
+                        if not (x0 - reach <= cx <= x1 + reach and y0 - reach <= cy <= y1 + reach): continue
+                        pts = isl['pts']
+                        d = None
+                        for k in range(len(pts)):
+                            ax, ay = pts[k]; bx, by = pts[(k + 1) % len(pts)]
+                            if max(ax, bx) < cx - reach or min(ax, bx) > cx + reach: continue
+                            if max(ay, by) < cy - reach or min(ay, by) > cy + reach: continue
+                            dd = seg_pt(cx, cy, ax, ay, bx, by)
+                            if d is None or dd < d: d = dd
+                        if d is not None and d <= reach: hit = ii; break
                 assign[id(p)] = hit
                 if hit is not None: counts[hit] = counts.get(hit, 0) + 1
             for p in pads:
                 if id(p) not in assign: continue
                 hit = assign[id(p)]
                 shared = counts.get(hit, 0) if hit is not None else 0
-                key = (p.GetParentFootprint().GetReference(), p.GetName(), net)
+                # #254(c): the key carries the pad's position --
+                # (ref, pad, net) alone merged DISTINCT pads that
+                # share a reference (duplicate / unannotated refs)
+                # into one record. The same pad keeps one key
+                # across zones and layers, so its best record
+                # still wins; on improvement the WHOLE record is
+                # replaced, so zone/layer/gap/clearance describe
+                # the island the count came from.
+                key = (p.GetParentFootprint().GetReference(), p.GetName(), net, round(cx, 2), round(cy, 2))
+                rec = {'ref': key[0], 'pad': key[1], 'net': net,
+                       'zone': z.GetZoneName() or '', 'layer': layer_names.get(L),
+                       'island_pads': shared,
+                       'thermal_gap_mm': round(gap, 3),
+                       'zone_clearance_mm': round(clr, 3)}
                 if key not in best:
                     order.append(key)
-                    best[key] = {'ref': key[0], 'pad': key[1], 'net': net,
-                                 'zone': z.GetZoneName() or '', 'layer': layer_names.get(L),
-                                 'island_pads': shared,
-                                 'thermal_gap_mm': round(gap, 3),
-                                 'zone_clearance_mm': round(clr, 3)}
+                    best[key] = rec
                 elif shared > best[key]['island_pads']:
-                    best[key]['island_pads'] = shared
+                    best[key] = rec
     stranded = [best[k] for k in order if best[k]['island_pads'] < 2]
     return stranded[:50], len(stranded)
 
@@ -390,8 +478,15 @@ def cmd_summary(board_path, fast=False):
             ids = set()
             for it in items:
                 if it.Type() == pcbnew.PCB_PAD_T:
-                    ids.add((round(mm(it.GetPosition().x), 2), round(mm(it.GetPosition().y), 2)))
-            key = (round(mm(p.GetPosition().x), 2), round(mm(p.GetPosition().y), 2))
+                    ids.add(it.m_Uuid.AsString())
+            # #252: cluster by pad IDENTITY, not position -- two
+            # unconnected opposite-side pads at the same (x, y)
+            # used to merge into one component on the position
+            # key alone, hiding the split. The connectivity
+            # engine returns the whole component for each pad,
+            # so identity keying keeps every genuinely connected
+            # pad in a single cluster.
+            key = p.m_Uuid.AsString()
             hit = None
             for ci, s in enumerate(seen):
                 if key in s: hit = ci; break

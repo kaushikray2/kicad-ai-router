@@ -64,3 +64,55 @@ def test_via_on_pad_census():
     got = worker._via_on_pad_census(b, list(b.GetTracks()))
     assert got == {'centre_same_net': 1, 'centre_foreign_net': 1,
                    'annulus_overlap': 1}, got
+
+
+# --- #253: the census must read via width WITH a layer ---------
+# The no-argument PCB_VIA::GetWidth() overload asserts "called
+# without a layer argument" -- a printed warning on wxGTK, a
+# MODAL dialog (a hang of cmd_summary) on wxMSW. The census runs
+# in a subprocess here so the assert text on stderr is caught.
+import json, subprocess  # noqa: E402
+
+_WORKER = os.path.join(os.path.dirname(__file__), '..', 'ai_router', 'worker.py')
+
+_CHILD = r'''
+import importlib.machinery, importlib.util, json, sys
+import pcbnew
+ld = importlib.machinery.SourceFileLoader('w', sys.argv[1])
+sp = importlib.util.spec_from_loader('w', ld); w = importlib.util.module_from_spec(sp); sp.loader.exec_module(w)
+def NM(v): return int(round(v * 1e6))
+b = pcbnew.BOARD()
+ni = pcbnew.NETINFO_ITEM(b, 'SIG'); b.Add(ni); code = ni.GetNetCode()
+fp = pcbnew.FOOTPRINT(b); fp.SetReference('U1'); b.Add(fp)
+p = pcbnew.PAD(fp); p.SetShape(pcbnew.PAD_SHAPE_RECT); p.SetAttribute(pcbnew.PAD_ATTRIB_SMD)
+p.SetSize(pcbnew.VECTOR2I(NM(2), NM(2))); p.SetPosition(pcbnew.VECTOR2I(NM(10), NM(10)))
+ls = pcbnew.LSET(); ls.AddLayer(pcbnew.F_Cu); p.SetLayerSet(ls)
+p.SetNetCode(code); p.SetName('1'); fp.Add(p)
+v = pcbnew.PCB_VIA(b)
+v.SetPosition(pcbnew.VECTOR2I(NM(10), NM(10))); v.SetDrill(NM(0.3))
+v.SetWidth(pcbnew.F_Cu, NM(0.6)); v.SetWidth(pcbnew.B_Cu, NM(0.6))
+v.SetNetCode(code); v.SetLayerPair(pcbnew.F_Cu, pcbnew.B_Cu); b.Add(v)
+out = w._via_on_pad_census(b, list(b.GetTracks()))
+print('CENSUS ' + json.dumps(out))
+'''
+
+
+def test_census_reads_via_width_with_a_layer():
+    _require_pcbnew()
+    env = dict(os.environ)
+    env['PYTHONPATH'] = os.pathsep.join([p for p in sys.path if p])
+    cp = subprocess.run([sys.executable, '-c', _CHILD, os.path.abspath(_WORKER)],
+                        capture_output=True, text=True, env=env, timeout=300)
+    assert cp.returncode == 0, cp.stderr[-2000:]
+    assert 'called without a layer argument' not in cp.stderr, cp.stderr[-2000:]
+    line = [l for l in cp.stdout.splitlines() if l.startswith('CENSUS ')]
+    assert line, cp.stdout + cp.stderr[-2000:]
+    out = json.loads(line[0][len('CENSUS '):])
+    assert out['centre_same_net'] == 1, out
+    assert out['centre_foreign_net'] == 0, out
+
+
+if __name__ == '__main__':
+    test_via_on_pad_census()
+    test_census_reads_via_width_with_a_layer()
+    print('via on pad census OK')

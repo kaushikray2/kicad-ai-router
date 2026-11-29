@@ -32,6 +32,7 @@ forces the Python path; AIR_ASTAR_KERNEL_SO points at a specific
 """
 import ctypes
 import os
+import sys
 
 import numpy as np
 
@@ -53,17 +54,28 @@ def _candidates():
         yield env
         return
     here = os.path.dirname(os.path.abspath(__file__))
-    yield os.path.join(here, '_astar_kernel.so')
-    yield os.path.join(os.path.dirname(here), 'native', '_astar_kernel.so')
+    # #255(c): the library name follows the platform.
+    if os.name == 'nt':
+        name = '_astar_kernel.dll'
+    elif sys.platform == 'darwin':
+        name = '_astar_kernel.dylib'
+    else:
+        name = '_astar_kernel.so'
+    yield os.path.join(here, name)
+    yield os.path.join(os.path.dirname(here), 'native', name)
 
 
 def _load():
     global _LIB, _TRIED
+    # #255(a): the kill switch is consulted BEFORE the load
+    # cache, so AIR_ASTAR_KERNEL=0 takes effect mid-process too
+    # (the cached library is kept, just not handed out while
+    # the switch is set).
+    if _disabled():
+        return None
     if _TRIED:
         return _LIB
     _TRIED = True
-    if _disabled():
-        return None
     for path in _candidates():
         try:
             if not os.path.isfile(path):
@@ -77,7 +89,7 @@ def _load():
                 ctypes.c_void_p, ctypes.c_int,
                 ctypes.c_int, ctypes.c_int,
                 ctypes.c_void_p, ctypes.c_void_p,
-                ctypes.c_long, ctypes.POINTER(ctypes.c_double)]
+                ctypes.c_int64, ctypes.POINTER(ctypes.c_double)]
             lib.air_astar_path.restype = ctypes.c_int
             lib.air_astar_path.argtypes = [ctypes.c_void_p, ctypes.c_int]
             _LIB = lib
