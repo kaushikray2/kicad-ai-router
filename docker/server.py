@@ -25,13 +25,18 @@ Stdlib only. Data dir (env AIR_DATA_DIR, default /data):
 import base64, hashlib, io, ipaddress, json, os, re, secrets, shutil, socket, subprocess
 import sys, tarfile, threading, time, urllib.request, uuid, zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import urlparse, parse_qs
+from urllib.parse import urlparse, parse_qs, unquote
 
 BACKEND_VERSION = '1.12.5'
 SCHEMA_VERSION = 1
 DATA = os.environ.get('AIR_DATA_DIR', '/data')
 PORT = int(os.environ.get('AIR_PORT', '8731'))
 HERE = os.path.dirname(os.path.abspath(__file__))
+WEB_DIR = os.path.join(HERE, 'web')  # Phase 2 (backend-ui): the new UI's static tree
+_STATIC_MIME = {'.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8',
+                '.js': 'text/javascript; charset=utf-8', '.svg': 'image/svg+xml',
+                '.md': 'text/plain; charset=utf-8', '.txt': 'text/plain; charset=utf-8',
+                '.json': 'application/json', '.png': 'image/png', '.ico': 'image/x-icon'}
 MAX_BODY = 200 * 1024 * 1024  # stated cap: whole-board uploads, LAN v1
 _lock = threading.Lock()
 _STARTED_AT = time.time()
@@ -99,7 +104,11 @@ def default_config():
             # (on while no users exist, off once the first user is
             # created); cookie_secure/trust_proxy drive the session
             # cookie's Secure flag.
-            'auth': {'legacy_token_login': None, 'cookie_secure': False, 'trust_proxy': False}}
+            'auth': {'legacy_token_login': None, 'cookie_secure': False, 'trust_proxy': False},
+            # Phase 2 (backend-ui): the legacy single-file page stays
+            # reachable at /legacy while this is true (the default
+            # for this release); the new UI is served at /.
+            'ui': {'legacy_page': True}}
 
 def load_config():
     # S5 (backend-ui P0): _host_ok/_authed call this on EVERY request
@@ -687,19 +696,24 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(code)
         self.send_header('Content-Type', ctype)
         self.send_header('Content-Length', str(len(body)))
-        # Phase 1 (backend-ui): security headers on every response.
-        # The CSP + no-store apply to the JSON surfaces (/api/*,
-        # /auth/*); the legacy page at / keeps inline scripts until
-        # Phase 2 externalises them, so it gets the framing/sniffing
-        # headers only -- the CSP lands on / with the new page.
+        # Phase 1/2 (backend-ui): security headers on every response.
+        # The strict CSP + no-store apply to the JSON surfaces
+        # (/api/*, /auth/*) and, since Phase 2 externalised the new
+        # UI's scripts and styles, to / and /static/* as well. The
+        # legacy page at /legacy keeps its inline scripts, so it is
+        # served with the pre-Phase-2 header set (framing/sniffing
+        # only) -- its path is deliberately NOT in the CSP set.
         self.send_header('X-Content-Type-Options', 'nosniff')
         self.send_header('X-Frame-Options', 'DENY')
         self.send_header('Referrer-Policy', 'same-origin')
         _p = urlparse(self.path).path
-        if _p.startswith('/api/') or _p.startswith('/auth/'):
+        if _p.startswith('/api/') or _p.startswith('/auth/') or _p == '/' or _p.startswith('/static/'):
             self.send_header('Content-Security-Policy', "default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; frame-ancestors 'none'")
             self.send_header('Cache-Control', 'no-store')
-        for k, v in (headers or {}).items(): self.send_header(k, v)
+        for k, v in (headers or {}).items():
+            if isinstance(v, list):
+                for _vv in v: self.send_header(k, _vv)
+            else: self.send_header(k, v)
         self.end_headers()
         self.wfile.write(body)
 
@@ -733,6 +747,23 @@ class Handler(BaseHTTPRequestHandler):
                     self._send(403, {'error': 'missing or bad CSRF token'}); return False
         return True
 
+    def _legacy_page_enabled(self):
+        ui = self._cfg().get('ui') or {}
+        return bool(ui.get('legacy_page', True)) if isinstance(ui, dict) else True
+
+    def _serve_static(self, rel):
+        # Phase 2 (backend-ui): /static/* serves docker/web with a
+        # realpath containment check -- a crafted .. (raw or
+        # URL-encoded) must never escape the web tree.
+        root = os.path.realpath(WEB_DIR)
+        target = os.path.realpath(os.path.join(root, unquote(rel)))
+        if target != root and not target.startswith(root + os.sep):
+            self._send(403, {'error': 'forbidden'}); return
+        if not os.path.isfile(target):
+            self._send(404, {'error': 'not found'}); return
+        mime = _STATIC_MIME.get(os.path.splitext(target)[1].lower(), 'application/octet-stream')
+        self._send(200, open(target, 'rb').read(), mime)
+
     def do_GET(self):
         path = urlparse(self.path).path
         try:
@@ -751,8 +782,21 @@ class Handler(BaseHTTPRequestHandler):
                 return
             if path == '/':
                 if not self._host_ok(): self._send(403, {'error': 'host not allowed'}); return
+                idx = os.path.join(WEB_DIR, 'index.html')
+                if not os.path.isfile(idx): self._send(404, {'error': 'web UI not installed'}); return
+                self._send(200, open(idx, 'rb').read(), 'text/html; charset=utf-8'); return
+            if path == '/legacy':
+                if not self._host_ok(): self._send(403, {'error': 'host not allowed'}); return
+                if not self._legacy_page_enabled():
+                    self._send(404, {'error': 'legacy page disabled (ui.legacy_page is false)'}); return
+                # The legacy page's scripts/styles are inline, so it
+                # keeps the pre-Phase-2 header set (no CSP -- see
+                # _send). The new UI at / carries the strict CSP.
                 page = open(os.path.join(HERE, 'config_page.html'), 'rb').read()
                 self._send(200, page, 'text/html; charset=utf-8'); return
+            if path.startswith('/static/'):
+                if not self._host_ok(): self._send(403, {'error': 'host not allowed'}); return
+                self._serve_static(path[len('/static/'):]); return
             if path == '/auth/setup-status':
                 if not self._host_ok(): self._send(403, {'error': 'host not allowed'}); return
                 self._send(200, {'needs_setup': not auth_store().users_exist()}); return
@@ -884,7 +928,8 @@ class Handler(BaseHTTPRequestHandler):
                     s = auth_store().get_session(sid)
                     auth_store().revoke_session(sid)
                     if s: auth_store().audit.write(s['username'], self._client_ip(), 'logout', '', True)
-                self._send(200, {'ok': True}, headers={'Set-Cookie': 'air_session=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0'}); return
+                self._send(200, {'ok': True}, headers={'Set-Cookie': ['air_session=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0',
+                                                                      'air_token=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0']}); return
             if path == '/auth/setup':
                 if not self._host_ok(): self._send(403, {'error': 'host not allowed'}); return
                 store = auth_store()
