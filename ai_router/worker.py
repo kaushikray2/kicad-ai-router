@@ -269,11 +269,11 @@ def _dangling_ends(items, pads, layer_names):
     if not tracks: return []
     via_xy = {(round(mm(it.GetPosition().x), 2), round(mm(it.GetPosition().y), 2))
               for it in items if it.Type() == pcbnew.PCB_VIA_T}
+    group_pads = [it for it in items if it.Type() == pcbnew.PCB_PAD_T]
     pad_pts = set()
-    for it in items:
-        if it.Type() == pcbnew.PCB_PAD_T:
-            for l in it.GetLayerSet().CuStack():
-                pad_pts.add((l, round(mm(it.GetPosition().x), 2), round(mm(it.GetPosition().y), 2)))
+    for it in group_pads:
+        for l in it.GetLayerSet().CuStack():
+            pad_pts.add((l, round(mm(it.GetPosition().x), 2), round(mm(it.GetPosition().y), 2)))
     deg = {}
     ends = []
     for t in tracks:
@@ -288,6 +288,12 @@ def _dangling_ends(items, pads, layer_names):
         lay, x, y = k
         if (x, y) in via_xy: continue
         if k in pad_pts: continue
+        # #258: a landing anywhere ON a pad of the group is a
+        # pad landing, not a dangling end -- pad_pts holds only
+        # pad CENTRES, so a trace stopping off-centre inside a
+        # large pad was reported as dangling copper. HitTest
+        # tests the pad's real shape (rotated pads included).
+        if any(lay in set(pd.GetLayerSet().CuStack()) and pd.HitTest(pcbnew.VECTOR2I(nm(x), nm(y))) for pd in group_pads): continue
         on_seg = False
         for o in tracks:
             if o is t or o.GetLayer() != lay: continue
