@@ -37,12 +37,29 @@
 //    dist 1e18), prev recorded at relaxation time.
 // All arithmetic is IEEE double in Python's operation order; build
 // with -ffp-contract=off and no fast-math (see native/build.sh).
+//
+// #259: the search state no longer pays per-call O(cells)
+// allocation/initialisation. dist/prev live in a thread_local,
+// grow-only workspace validated by generation stamps, one stamp
+// per 64-cell block: a call bumps the generation, and a block's
+// dist/prev slice is initialised lazily the first time the call
+// touches the block, so untouched regions cost nothing. (Per-cell
+// stamps — in parallel arrays or interleaved in the cell record —
+// measurably slowed the neighbour-probe path; the block stamp
+// array is 64x smaller and stays cache-resident.) The goal set
+// collapses to a uint64 layer mask when it is a single XY across
+// layers (the only shape Grid.astar produces); multi-XY goal
+// sets use per-cell generation stamps on a goal array. The open
+// list's buffer is reused across calls via raw push_heap/pop_heap
+// — the exact operations std::priority_queue performs — so the
+// pop sequence is unchanged. None of this alters the semantics
+// above; the identity battery is the proof.
 
+#include <algorithm>
 #include <climits>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
-#include <queue>
 #include <vector>
 
 namespace {
@@ -53,8 +70,13 @@ struct Entry {
     int l, j, i;
 };
 
-// std::priority_queue puts the "largest" (per Compare) on top; this
-// comparator makes top() the lexicographic MINIMUM of (f, g, l, j, i).
+// The open list is a binary heap ordered so the front is the
+// lexicographic MINIMUM of (f, g, l, j, i): with std::push_heap /
+// std::pop_heap (and std::priority_queue, which performs exactly
+// those operations) the front is the element no other element is
+// "smaller" than per this comparator, i.e. the one for which
+// comp(other, front) is never true — the minimum under the
+// (f, g, l, j, i) order defined by the field comparisons below.
 struct EntryMin {
     bool operator()(const Entry& a, const Entry& b) const {
         if (a.f != b.f) return a.f > b.f;
@@ -73,9 +95,52 @@ inline double heur(int j, int i, int gj, int gi) {
     return (double)mx + 0.41421356 * (double)mn;
 }
 
+// ---- generation-stamped workspace (#259) ----
+// Grow-only, thread_local. g_bstamp[b] == the current call's
+// generation means block b's slice of g_dist/g_prev has been
+// initialised by this call and its values are live; any other
+// block reads as the Python search's defaults (dist 1e18, no
+// prev). g_gstamp does the same job per-cell for the goal set on
+// the multi-XY fallback path. g_heap is the open list's storage,
+// cleared (not freed) at the start of every call.
+constexpr std::size_t kBlockShift = 6;  // 64 cells per stamp
+thread_local std::vector<double> g_dist;
+thread_local std::vector<std::int32_t> g_prev;
+thread_local std::vector<std::uint32_t> g_bstamp;
+thread_local std::vector<std::uint32_t> g_gstamp;
+thread_local std::uint32_t g_gen = 0;
+thread_local std::vector<Entry> g_heap;
+
 // Path of the most recent search on this thread: triples (l, j, i),
 // start -> goal. Valid only when air_astar returned 1.
 thread_local std::vector<int> g_path;
+
+// Grow the workspace to `cells` if needed and hand out the fresh
+// generation for a new call. Generation 0 is never handed out (it
+// means "unstamped"); on the practically unreachable wraparound
+// the stamp arrays are zeroed and counting restarts at 1, so a
+// stale stamp can never alias the new call.
+inline std::uint32_t ws_begin(std::size_t cells) {
+    if (cells > g_dist.size()) {
+        g_dist.resize(cells);
+        g_prev.resize(cells);
+        g_bstamp.resize((cells + 63) >> kBlockShift, 0);
+        g_gstamp.resize(cells, 0);
+    }
+    if (g_gen == 0xFFFFFFFFu) {
+        std::fill(g_bstamp.begin(), g_bstamp.end(), 0u);
+        std::fill(g_gstamp.begin(), g_gstamp.end(), 0u);
+        g_gen = 1;
+    } else {
+        ++g_gen;
+    }
+    return g_gen;
+}
+
+// dist_at / prev_at / touch are per-call lambdas inside air_astar
+// over raw pointers bound on entry: reaching the thread_local
+// vectors through the globals on every neighbour probe measurably
+// slows the search (TLS + pointer reloads in the hot loop).
 
 }  // namespace
 
@@ -109,33 +174,90 @@ int air_astar(const unsigned char* blocked, const unsigned char* via_block,
     auto idx = [&](int l, int j, int i) -> std::size_t {
         return (std::size_t)l * layer_cells + (std::size_t)j * (std::size_t)nx + (std::size_t)i;
     };
-    std::vector<double> dist(cells, 1e18);
-    std::vector<int> prev(cells, -1);
-    std::vector<unsigned char> is_goal(cells, 0);
+    // Validate the goals and pick the goal representation (#259):
+    // a single XY across layers (the only shape Grid.astar
+    // produces) collapses to a layer mask on that XY; anything
+    // else is stamped into the goal array below. Either way the
+    // goal TEST is exactly "cell is in the caller's goal list".
+    const int gj0 = goals[1], gi0 = goals[2];
+    bool single_xy = true;
     for (int k = 0; k < n_goals; ++k) {
         int l = goals[3 * k], j = goals[3 * k + 1], i = goals[3 * k + 2];
         if (l < 0 || l >= nl || j < 0 || j >= ny || i < 0 || i >= nx) return -1;
-        is_goal[idx(l, j, i)] = 1;
+        if (j != gj0 || i != gi0) single_xy = false;
     }
-    std::priority_queue<Entry, std::vector<Entry>, EntryMin> pq;
+    const bool use_mask = single_xy && nl <= 64;
+    std::uint64_t goal_mask = 0;
+    if (use_mask) {
+        for (int k = 0; k < n_goals; ++k)
+            goal_mask |= std::uint64_t(1) << goals[3 * k];
+    }
+    const std::uint32_t gen = ws_begin(cells);
+    double* dist = g_dist.data();
+    std::int32_t* prev = g_prev.data();
+    std::uint32_t* bstamp = g_bstamp.data();
+    std::uint32_t* gstamp = g_gstamp.data();
+    std::vector<Entry>& heap = g_heap;
+    auto dist_at = [&](std::size_t c) -> double {
+        return bstamp[c >> kBlockShift] == gen ? dist[c] : 1e18;
+    };
+    auto prev_at = [&](std::size_t c) -> std::int32_t {
+        return bstamp[c >> kBlockShift] == gen ? prev[c] : -1;
+    };
+    // Make cell c writable by this call: if its block has not been
+    // stamped with this call's generation yet, stamp it and
+    // initialise the block's dist/prev slice to the defaults.
+    // Cells already stamped by this call are untouched.
+    auto touch = [&](std::size_t c) {
+        std::size_t b = c >> kBlockShift;
+        if (bstamp[b] == gen) return;
+        bstamp[b] = gen;
+        std::size_t lo = b << kBlockShift;
+        std::size_t hi = lo + (std::size_t(1) << kBlockShift);
+        if (hi > cells) hi = cells;
+        std::fill(dist + lo, dist + hi, 1e18);
+        std::fill(prev + lo, prev + hi, -1);
+    };
+    if (!use_mask) {
+        for (int k = 0; k < n_goals; ++k)
+            gstamp[idx(goals[3 * k], goals[3 * k + 1], goals[3 * k + 2])] = gen;
+    }
+    auto is_goal = [&](int l, int j, int i, std::size_t c) -> bool {
+        if (use_mask)
+            return j == gj0 && i == gi0 && ((goal_mask >> l) & std::uint64_t(1));
+        return gstamp[c] == gen;
+    };
+    // Open list over the reused buffer. push_heap/pop_heap with
+    // EntryMin are the operations std::priority_queue performs, so
+    // the arrangement — and with distinct entries the pop sequence
+    // — is identical to the fresh-queue version.
+    heap.clear();
+    auto heap_push = [&](const Entry& e) {
+        heap.push_back(e);
+        std::push_heap(heap.begin(), heap.end(), EntryMin());
+    };
     for (int k = 0; k < n_starts; ++k) {
         int l = starts[3 * k], j = starts[3 * k + 1], i = starts[3 * k + 2];
         if (l < 0 || l >= nl || j < 0 || j >= ny || i < 0 || i >= nx) return -1;
-        dist[idx(l, j, i)] = 0.0;
-        pq.push(Entry{heur(j, i, goal_j, goal_i), 0.0, l, j, i});
+        std::size_t c = idx(l, j, i);
+        touch(c);
+        dist[c] = 0.0;
+        prev[c] = -1;  // a start ends every path reconstruction
+        heap_push(Entry{heur(j, i, goal_j, goal_i), 0.0, l, j, i});
     }
     static const int DIRS[8][2] = {{1, 0}, {-1, 0}, {0, 1}, {0, -1},
                                    {1, 1}, {1, -1}, {-1, 1}, {-1, -1}};
     std::int64_t pops = 0;
     int found = -1;
-    while (!pq.empty()) {
-        Entry cur = pq.top();
-        pq.pop();
+    while (!heap.empty()) {
+        std::pop_heap(heap.begin(), heap.end(), EntryMin());
+        Entry cur = heap.back();
+        heap.pop_back();
         ++pops;
         if (max_pops >= 0 && pops > max_pops) return 0;
         std::size_t ci = idx(cur.l, cur.j, cur.i);
-        if (cur.g > dist[ci]) continue;
-        if (is_goal[ci]) { found = (int)ci; break; }
+        if (cur.g > dist_at(ci)) continue;
+        if (is_goal(cur.l, cur.j, cur.i, ci)) { found = (int)ci; break; }
         const int l = cur.l, j = cur.j, i = cur.i;
         const double fac = costfac[l];
         for (const auto& d : DIRS) {
@@ -148,10 +270,11 @@ int air_astar(const unsigned char* blocked, const unsigned char* via_block,
                 continue;
             double step = (d[0] != 0 && d[1] != 0) ? 1.41421356 : 1.0;
             double nd = cur.g + step * fac;
-            if (nd < dist[ni_idx]) {
+            if (nd < dist_at(ni_idx)) {
+                touch(ni_idx);
                 dist[ni_idx] = nd;
-                prev[ni_idx] = (int)ci;
-                pq.push(Entry{nd + heur(nj, ni, goal_j, goal_i), nd, l, nj, ni});
+                prev[ni_idx] = (std::int32_t)ci;
+                heap_push(Entry{nd + heur(nj, ni, goal_j, goal_i), nd, l, nj, ni});
             }
         }
         if (!via_block[(std::size_t)j * (std::size_t)nx + (std::size_t)i]) {
@@ -160,10 +283,11 @@ int air_astar(const unsigned char* blocked, const unsigned char* via_block,
                 std::size_t oi = idx(ol, j, i);
                 if (blocked[oi]) continue;
                 double nd = cur.g + 25.0;
-                if (nd < dist[oi]) {
+                if (nd < dist_at(oi)) {
+                    touch(oi);
                     dist[oi] = nd;
-                    prev[oi] = (int)ci;
-                    pq.push(Entry{nd + heur(j, i, goal_j, goal_i), nd, ol, j, i});
+                    prev[oi] = (std::int32_t)ci;
+                    heap_push(Entry{nd + heur(j, i, goal_j, goal_i), nd, ol, j, i});
                 }
             }
         }
@@ -171,7 +295,14 @@ int air_astar(const unsigned char* blocked, const unsigned char* via_block,
     if (found < 0) return 0;
     g_path.clear();
     std::vector<int> rev;
-    for (int c = found; c >= 0; c = prev[(std::size_t)c]) rev.push_back(c);
+    // Every cell on the chain was seeded or relaxed by THIS call
+    // (its block carries this call's generation and its prev was
+    // written by the call); the chain ends at a start, whose prev
+    // is -1. prev_at's generation check is belt-and-braces: it
+    // keeps a hypothetical broken chain from wandering into a
+    // previous call's leftovers.
+    for (int c = found; c >= 0; c = (int)prev_at((std::size_t)c))
+        rev.push_back(c);
     for (auto it = rev.rbegin(); it != rev.rend(); ++it) {
         int c = *it;
         int l = (int)((std::size_t)c / layer_cells);
@@ -180,7 +311,7 @@ int air_astar(const unsigned char* blocked, const unsigned char* via_block,
         g_path.push_back(rem / nx);
         g_path.push_back(rem % nx);
     }
-    if (out_dist) *out_dist = dist[(std::size_t)found];
+    if (out_dist) *out_dist = dist_at((std::size_t)found);
     return 1;
 }
 
