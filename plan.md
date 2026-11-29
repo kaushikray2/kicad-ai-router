@@ -977,6 +977,27 @@ definition comes from it.
    and **#65 — regret-order sequencing for multi-net repair.** Implemented against the finisher and judged
    on this block's A/B battery, per their acceptance criteria: keep
    each only if the A/B says it earns its cost.
+   **DONE 2026-11-29 -- both KILL, unmerged.** The A/B ran
+   on the #62 harness (ML350; 33 verdict runs across
+   bitaxe, Nomad, SPIN and pocket-reform, plus 17
+   controls; full record in
+   agent-runs/phase2e-item4/RESULTS-AB6.md). #64
+   severance: ilp 'failed' totals identical to control
+   (9 = 9), repair activity not fewer (42 vs 41),
+   delivered outcomes identical on all four boards at
+   +6-28% wall -- the keep condition fails on its
+   primary metric. #65 regret-order: no board improved
+   completion, rounds-to-clean was already 1 in every
+   run, ilp 'failed' totals moved the wrong way (11 vs
+   9), and the both-mechanisms arm matched regret alone.
+   Both issues CLOSED as KILL; branch `phase2e-item4`
+   stays unmerged at ec8a75b as the record, the
+   mechanisms behind their default-off flags.
+   Takeaway: ilp_repair landed 0 routes across all 33
+   runs -- any future revisit starts by diagnosing why
+   ilp_repair itself doesn't land routes on these
+   boards, not by adding scoring or ordering heuristics
+   around it.
 5. **#61 — best-so-far output + shared time-limit semantics.** Atomic artifact writes; a checkpoint hook rewrites
    the output whenever a pass beats the best-so-far acceptance key;
    one wall-clock deadline shared by every worker in a backend run,
@@ -1017,6 +1038,15 @@ definition comes from it.
    verdicts PASS). Deadline semantics documented in the
    README's backend section. Production backends untouched
    (deployment is the owner's separate decision).
+   **MERGED 2026-11-29** to main (merge 8a045b3); #61
+   CLOSED at merge, with the acceptance evidence on the
+   issue (the SIGTERM-surviving checkpoint artifact,
+   sha256 5fbf862a71ee..., independent DRC 0 unconnected
+   vs a stripped base of 89). The audit round 11
+   follow-ups on the branch (#241 post-deadline Variant
+   A escalation, #242 deadline reporting) were fixed
+   and closed before the merge. Suites on the merged
+   tree: pytest 212 / standalone 63.
 
 **Diagnostic hardening (read-only; zero effect on routing
 decisions — protects benchmark integrity on #62 / #45 / #46 /
@@ -1567,6 +1597,15 @@ changes an exam rule or an exit/kill gate.
   candidates on those boards -- unit-tested only, no precision
   evidence yet. Full record: zorinbox
   agent-runs/preexam-polish/measure/RESULTS-SUGGEST.md.
+- **Status (2026-11-29):** both items above MERGED to
+  main (merge 2408bb6), after the audit round 11
+  follow-ups on the branch (#239 RepeatGuard
+  failure-detection, per-tool target keys and per-call
+  progress reset; #240 detector coverage gaps) and the
+  #243 0V ground-alias guard. Suites on the merged
+  tree: pytest 236 / standalone 65. The Suggest
+  detector's dialog wiring still follows the
+  engineered-nets merge, as recorded above.
 - **Two-phase silkscreen- & inner-pour-safe GND stitching**
   (`worker.cmd_stitch`; optional pre-exam or Phase 3).
   Exclude foreign inner-layer pours and `F.SilkS`/`B.SilkS`
