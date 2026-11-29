@@ -204,6 +204,49 @@ def test_root_page_served():
     code, _b, _r, _h = _req('GET', '/', host='evil.example')
     assert code == 403, code
 
+
+# ------------------------------------------------- Phase 3 additive endpoints
+# The Phase 0 contract above is frozen; the two Phase 3 endpoints
+# are purely additive and are frozen here the same way.
+
+def test_job_log_endpoint_shape():
+    srv = _srv()
+    code, body, _r, _h = _submit(b'contract-log-board', 'cl.kicad_pcb')
+    jid = body['job_id']
+    with open(os.path.join(srv.job_dir(jid), 'job.log'), 'w') as f: f.write('alpha\nbeta\ngamma\n')
+    code, body, _r, _h = _req('GET', '/api/runs/%s/log?offset=0&limit=6' % jid, token=TOKEN)
+    assert code == 200 and body == {'data': 'alpha\n', 'next_offset': 6, 'size': 17, 'eof': False}, (code, body)
+    code, body, _r, _h = _req('GET', '/api/runs/%s/log?offset=6' % jid, token=TOKEN)
+    assert code == 200 and body['data'] == 'beta\ngamma\n' and body['eof'] is True, (code, body)
+    code, body, _r, _h = _req('GET', '/api/runs/no-such-id/log', token=TOKEN)
+    assert code == 404, (code, body)
+    code, body, _r, _h = _req('GET', '/api/runs/%s/log' % jid)
+    assert code == 401, (code, body)
+
+def test_job_preview_endpoint_shape():
+    srv = _srv()
+    orig = srv._render_board_svg
+    calls = []
+    def fake(board_path, out_path):
+        calls.append(board_path)
+        with open(out_path, 'wb') as f: f.write(b'<svg xmlns="http://www.w3.org/2000/svg"/>')
+    srv._render_board_svg = fake
+    try:
+        code, body, _r, _h = _submit(b'contract-preview-board', 'cp.kicad_pcb')
+        jid = body['job_id']
+        code, _b, raw, hdrs = _req('GET', '/api/runs/%s/preview.svg' % jid, token=TOKEN)
+        assert code == 200 and raw.startswith(b'<svg'), (code, raw[:40])
+        assert hdrs.get('Content-Type') == 'image/svg+xml', hdrs
+        assert hdrs.get('Content-Security-Policy') == "default-src 'none'; style-src 'unsafe-inline'", hdrs
+        code, _b, raw, _h = _req('GET', '/api/runs/%s/preview.svg' % jid, token=TOKEN)
+        assert code == 200 and len(calls) == 1, 'second fetch must hit the cache'
+        code, body, _r, _h = _req('GET', '/api/runs/no-such-id/preview.svg', token=TOKEN)
+        assert code == 404, (code, body)
+        code, body, _r, _h = _req('GET', '/api/runs/%s/preview.svg' % jid)
+        assert code == 401, (code, body)
+    finally:
+        srv._render_board_svg = orig
+
 if __name__ == '__main__':
     _fns = [(n, f) for n, f in sorted(globals().items()) if n.startswith('test_')]
     for _n, _f in _fns:

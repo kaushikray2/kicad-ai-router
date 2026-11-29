@@ -337,6 +337,52 @@ def test_16_login_lockout():
     code, body, _h = _req('POST', '/auth/login', {'username': 'lockme', 'password': 'lockme password 1'})
     assert code == 429, (code, body)  # even the right password is locked out
 
+
+def test_17_phase3_endpoints_roles():
+    # Phase 3: the log stream and the board preview are viewer-class
+    # reads; the masked token view is admin-only. The job is the one
+    # submitted in test_05 (cancelled in test_06; the record and its
+    # input board persist in the temp data dir).
+    srv = _srv()
+    jid = _state['csrf_job']
+    orig = srv._render_board_svg
+    def fake(board_path, out_path):
+        with open(out_path, 'wb') as f: f.write(b'<svg xmlns="http://www.w3.org/2000/svg"/>')
+    srv._render_board_svg = fake
+    try:
+        def as_(who, method, path, body=None):
+            if who is None: return _req(method, path, body)[0]
+            if who == 'bearer': return _req(method, path, body, token=_state.get('token', TOKEN))[0]
+            cookie, csrf = _sess(who)
+            return _req(method, path, body, cookie=cookie, csrf=csrf)[0]
+        for path in ('/api/runs/%s/log' % jid, '/api/runs/%s/preview.svg' % jid):
+            assert as_(None, 'GET', path) == 401, path
+            assert as_('view1', 'GET', path) == 200, path
+            assert as_('op1', 'GET', path) == 200, path
+            assert as_('root', 'GET', path) == 200, path
+            assert as_('bearer', 'GET', path) == 200, path
+        # the log of a never-run job streams as an empty, eof chunk
+        cookie, _c = _sess('view1')
+        code, body, _h = _req('GET', '/api/runs/%s/log' % jid, cookie=cookie)
+        assert code == 200 and body == {'data': '', 'next_offset': 0, 'size': 0, 'eof': True}, (code, body)
+        # masked token: admin-class only, and never the full token
+        assert as_(None, 'GET', '/api/token') == 401
+        assert as_('view1', 'GET', '/api/token') == 403
+        assert as_('op1', 'GET', '/api/token') == 403
+        assert as_('root', 'GET', '/api/token') == 200
+        assert as_('bearer', 'GET', '/api/token') == 200
+        code, body, _h = _req('GET', '/api/token', token=_state.get('token', TOKEN))
+        cur = _state.get('token', TOKEN)
+        assert body['masked'].endswith(cur[-4:]) and cur not in json.dumps(body), body
+        # overrides must be a JSON object (Phase 3 hardening of the
+        # submit path; the frozen contract for dict overrides stands)
+        import base64 as _b64
+        bad = {'board_b64': _b64.b64encode(b'p3-board').decode(), 'board_name': 'p3.kicad_pcb', 'overrides': 'nope'}
+        assert as_('bearer', 'POST', '/api/runs', bad) == 400
+        assert as_('view1', 'POST', '/api/runs', bad) == 403  # role check precedes body validation
+    finally:
+        srv._render_board_svg = orig
+
 if __name__ == '__main__':
     _fns = [(n, f) for n, f in sorted(globals().items()) if n.startswith('test_')]
     for _n, _f in _fns:

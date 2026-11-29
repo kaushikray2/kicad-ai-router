@@ -439,6 +439,51 @@ def submit_job(board_bytes, pro_bytes, board_name, overrides, kind='route', dru_
     _job_queue.put(jid)
     return jid, False
 
+# ------------------------------------------------------------- job preview (Phase 3)
+_preview_lock = threading.Lock()
+_PREVIEW_LAYERS = 'F.Cu,In1.Cu,In2.Cu,In3.Cu,In4.Cu,In5.Cu,In6.Cu,B.Cu,F.SilkS,B.SilkS,Edge.Cuts'
+
+def _render_board_svg(board_path, out_path):
+    # Phase 3 (backend-ui): the board preview is rendered by
+    # kicad-cli (a separate program, already in the image) -- the
+    # board file is never parsed in-process. Raises on failure;
+    # the caller answers 500 and caches nothing.
+    r = subprocess.run(['kicad-cli', 'pcb', 'export', 'svg', '--mode-single',
+                        '--page-size-mode', '2', '--layers', _PREVIEW_LAYERS,
+                        '--output', out_path, board_path],
+                       capture_output=True, text=True, timeout=60)
+    if r.returncode != 0 or not os.path.isfile(out_path):
+        raise RuntimeError('kicad-cli svg export failed: %s' % ((r.stderr or r.stdout or 'rc=%d' % r.returncode).strip()[:200]))
+
+def _preview_svg_bytes(jd):
+    # -> (svg_bytes, None) or (None, (status, error)). The result
+    # board wins over the input board; the render is cached in the
+    # job dir, invalidated by the source's (name, mtime, size).
+    src = None
+    for name in ('result.kicad_pcb', 'input.kicad_pcb'):
+        p = os.path.join(jd, name)
+        if os.path.isfile(p): src = p; break
+    if src is None: return None, (404, 'no board to preview')
+    st = os.stat(src)
+    key = {'src': os.path.basename(src), 'mtime_ns': st.st_mtime_ns, 'size': st.st_size}
+    cache = os.path.join(jd, 'preview.svg'); meta_p = os.path.join(jd, 'preview.meta.json')
+    with _preview_lock:
+        fresh = False
+        if os.path.isfile(cache):
+            try: fresh = json.load(open(meta_p)) == key
+            except Exception: fresh = False
+        if not fresh:
+            tmp = cache + '.tmp-%d' % os.getpid()
+            try:
+                _render_board_svg(src, tmp)
+                os.replace(tmp, cache)
+                _atomic_write(meta_p, json.dumps(key).encode())
+            except Exception as e:
+                try: os.unlink(tmp)
+                except OSError: pass
+                return None, (500, 'preview render failed: %s' % str(e)[:200])
+    with open(cache, 'rb') as f: return f.read(), None
+
 # ------------------------------------------------------------- self-test
 def selftest_dir():
     d = os.path.join(HERE, 'selftest')
@@ -607,6 +652,7 @@ ROUTE_ROLES = [
     ('POST', re.compile(r'^/api/token/rotate$'), 'admin'),
     ('GET', re.compile(r'^/api/audit$'), 'admin'),
     ('GET', re.compile(r'^/api/system$'), 'viewer'),
+    ('GET', re.compile(r'^/api/token$'), 'admin'),
     ('GET', re.compile(r'^/auth/me$'), 'viewer'),
     ('POST', re.compile(r'^/auth/password$'), 'viewer'),
 ]
@@ -708,7 +754,11 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header('Referrer-Policy', 'same-origin')
         _p = urlparse(self.path).path
         if _p.startswith('/api/') or _p.startswith('/auth/') or _p == '/' or _p.startswith('/static/'):
-            self.send_header('Content-Security-Policy', "default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; frame-ancestors 'none'")
+            # A caller-supplied CSP (the board preview's own
+            # policy) replaces the default; it arrives via `headers`
+            # and is sent below.
+            if not (headers and 'Content-Security-Policy' in headers):
+                self.send_header('Content-Security-Policy', "default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; frame-ancestors 'none'")
             self.send_header('Cache-Control', 'no-store')
         for k, v in (headers or {}).items():
             if isinstance(v, list):
@@ -816,6 +866,13 @@ class Handler(BaseHTTPRequestHandler):
                                  'disk_total': du.total, 'disk_used': du.used, 'disk_free': du.free,
                                  'workers': _WORKERS, 'uptime_s': int(time.time() - _STARTED_AT),
                                  'jobs_total': len(_jobs_snapshot()), 'queue_depth': _job_queue.qsize()}); return
+            if path == '/api/token':
+                # Phase 3 (backend-ui): masked API token for the
+                # Security view -- only the last 4 characters are
+                # ever shown. The full token leaves the server only
+                # in the rotate response (once) and config.json.
+                tok = self._cfg().get('auth_token', '')
+                self._send(200, {'masked': ('\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022' + tok[-4:]) if tok else ''}); return
             if path == '/api/users':
                 self._send(200, {'users': auth_store().list_users()}); return
             if path == '/api/sessions':
@@ -847,6 +904,34 @@ class Handler(BaseHTTPRequestHandler):
                 jid = parts[3] if len(parts) > 3 else ''
                 rec = _jobs.get(jid)
                 if not rec: self._send(404, {'error': 'no such job'}); return
+                if len(parts) > 4 and parts[4] == 'log':
+                    # Phase 3 (backend-ui): chunked, seek-based log
+                    # streaming for the job detail view's tail-follow
+                    # (the record route above still serves log_tail).
+                    qs = parse_qs(urlparse(self.path).query)
+                    def _qi(name, default):
+                        try: return int(qs.get(name, [default])[0])
+                        except (TypeError, ValueError): return default
+                    off_req = max(0, _qi('offset', 0))
+                    limit = max(1, min(262144, _qi('limit', 65536)))
+                    logp = os.path.join(job_dir(jid), 'job.log')
+                    size = os.path.getsize(logp) if os.path.exists(logp) else 0
+                    off = min(off_req, size)
+                    data = b''
+                    if off < size:
+                        with open(logp, 'rb') as _lf:
+                            _lf.seek(off); data = _lf.read(limit)
+                    nxt = off + len(data)
+                    self._send(200, {'data': data.decode(errors='replace'), 'next_offset': nxt,
+                                     'size': size, 'eof': nxt >= size}); return
+                if len(parts) > 4 and parts[4] == 'preview.svg':
+                    svg, err = _preview_svg_bytes(job_dir(jid))
+                    if err: self._send(err[0], {'error': err[1]}); return
+                    # The SVG carries its own minimal CSP (it needs
+                    # its inline styles and must never script); _send
+                    # lets this header replace the default policy.
+                    self._send(200, svg, 'image/svg+xml',
+                               headers={'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'"}); return
                 if len(parts) > 4 and parts[4] == 'result':
                     rp = os.path.join(job_dir(jid), 'result.kicad_pcb')
                     if not os.path.exists(rp): self._send(404, {'error': 'no result'}); return
@@ -1024,7 +1109,10 @@ class Handler(BaseHTTPRequestHandler):
                 if not board: self._send(400, {'error': 'board_b64 required'}); return
                 pro = base64.b64decode(req['pro_b64']) if req.get('pro_b64') else None
                 dru = base64.b64decode(req['dru_b64']) if req.get('dru_b64') else None
-                jid, dup = submit_job(board, pro, req.get('board_name', 'board.kicad_pcb'), req.get('overrides') or {}, dru_bytes=dru)
+                _ov = req.get('overrides') or {}
+                if not isinstance(_ov, dict):
+                    self._send(400, {'error': 'overrides must be a JSON object'}); return
+                jid, dup = submit_job(board, pro, req.get('board_name', 'board.kicad_pcb'), _ov, dru_bytes=dru)
                 self._send(200, {'job_id': jid, 'duplicate': dup}); return
             if path.startswith('/api/runs/') and path.endswith('/cancel'):
                 jid = path.split('/')[3]; rec = _jobs.get(jid)
