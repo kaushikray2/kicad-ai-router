@@ -737,6 +737,20 @@ class Handler(BaseHTTPRequestHandler):
         return h
 
     def _send(self, code, body, ctype='application/json', headers=None):
+        # Keep-alive hygiene (Phase 4, found by the browser e2e): if
+        # this request carried a body the handler never read -- an
+        # early _guard rejection, /auth/logout -- its bytes are still
+        # in the stream and would be parsed as the start of the NEXT
+        # request on this pooled connection, which then fails with a
+        # bogus 400/501 from the HTTP layer. Close the connection
+        # instead of corrupting the stream. Clients that read bodies
+        # (every success path goes through _json_body) are unaffected.
+        if not getattr(self, '_body_taken', False):
+            try: _unread = int(self.headers.get('Content-Length') or 0)
+            except (TypeError, ValueError): _unread = 0
+            if _unread > 0:
+                self.close_connection = True
+                headers = dict(headers or {}); headers['Connection'] = 'close'
         if isinstance(body, (dict, list)): body = json.dumps(body).encode()
         if isinstance(body, str): body = body.encode()
         self.send_response(code)
@@ -768,6 +782,7 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def _body(self):
+        self._body_taken = True
         n = int(self.headers.get('Content-Length') or 0)
         if n > MAX_BODY: raise RuntimeError('body over the %d MB cap' % (MAX_BODY // 1048576))
         return self.rfile.read(n) if n else b''
@@ -815,6 +830,7 @@ class Handler(BaseHTTPRequestHandler):
         self._send(200, open(target, 'rb').read(), mime)
 
     def do_GET(self):
+        self._body_taken = False
         path = urlparse(self.path).path
         try:
             if path == '/health':
@@ -970,6 +986,7 @@ class Handler(BaseHTTPRequestHandler):
             self._send(500, {'error': str(e)[:400]})
 
     def do_POST(self):
+        self._body_taken = False
         path = urlparse(self.path).path
         try:
             if path == '/login':
@@ -1153,6 +1170,7 @@ class Handler(BaseHTTPRequestHandler):
             self._send(500, {'error': str(e)[:400]})
 
     def do_PATCH(self):
+        self._body_taken = False
         path = urlparse(self.path).path
         try:
             if not self._guard(): return
@@ -1168,6 +1186,7 @@ class Handler(BaseHTTPRequestHandler):
             self._send(500, {'error': str(e)[:400]})
 
     def do_DELETE(self):
+        self._body_taken = False
         path = urlparse(self.path).path
         try:
             if not self._guard(): return
