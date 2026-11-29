@@ -442,6 +442,87 @@ def _router_added(cur, base):
     return [f for i, f in enumerate(cur) if i not in matched]
 
 
+def dru_preflight_findings(text):
+    # Section B (#245): .kicad_dru integrity scan. KiCad's .kicad_dru
+    # parser accepts `#` comments only and silently drops rules it
+    # cannot parse -- a rule annotated with a `;` comment, a file
+    # with unbalanced S-expressions, or stray top-level tokens can
+    # lose design rules without any signal. This scanner reports
+    # those classes (plus unterminated strings) as findings; it is
+    # a diagnostic only and never judges the file unusable.
+    findings = []
+    depth = 0
+    line = 1
+    i, n = 0, len(text)
+    token = []
+    token_line = 1
+
+    def flush_token():
+        nonlocal token
+        if token and depth == 0 and len(findings) < 20:
+            findings.append({'kind': 'stray_token', 'line': token_line,
+                             'detail': ''.join(token)[:40]})
+        token = []
+
+    while i < n:
+        c = text[i]
+        if c == '\n':
+            line += 1; flush_token(); i += 1; continue
+        if c == '#':
+            flush_token()
+            while i < n and text[i] != '\n': i += 1
+            continue
+        if c == ';':
+            flush_token()
+            if len(findings) < 20:
+                findings.append({'kind': 'semicolon_comment', 'line': line,
+                                 'detail': 'KiCad .kicad_dru accepts # comments only; a ; comment can silently drop the rule it annotates'})
+            while i < n and text[i] != '\n': i += 1
+            continue
+        if c == '"':
+            flush_token()
+            start = line; i += 1; closed = False
+            while i < n:
+                if text[i] == '\\': i += 2; continue
+                if text[i] == '"': closed = True; i += 1; break
+                if text[i] == '\n': line += 1
+                i += 1
+            if not closed and len(findings) < 20:
+                findings.append({'kind': 'unterminated_string', 'line': start,
+                                 'detail': 'string literal never closes'})
+            continue
+        if c == '(':
+            flush_token(); depth += 1; i += 1; continue
+        if c == ')':
+            flush_token(); depth -= 1
+            if depth < 0:
+                if len(findings) < 20:
+                    findings.append({'kind': 'unbalanced_parens', 'line': line,
+                                     'detail': 'closing paren without a matching open'})
+                depth = 0
+            i += 1; continue
+        if c.isspace():
+            flush_token(); i += 1; continue
+        if not token: token_line = line
+        token.append(c); i += 1
+    flush_token()
+    if depth > 0 and len(findings) < 20:
+        findings.append({'kind': 'unbalanced_parens', 'line': line,
+                         'detail': '%d unclosed ( at end of file' % depth})
+    return findings
+
+
+def dru_preflight(path):
+    # Findings for the .kicad_dru at `path`; [] when the file is
+    # clean -- and [] when it cannot be read, because a diagnostic
+    # must never become a failure mode of its own.
+    try:
+        with open(path, encoding='utf-8', errors='replace') as f:
+            return dru_preflight_findings(f.read())
+    except OSError:
+        return []
+
+
 class Pipeline:
     def __init__(self, cfg, board_path, log):
         self.cfg = dict(cfg)  # #189: the run coerces keys (route_open_only forces strip_existing off); that write belongs to the run, not to the caller's dict
@@ -463,6 +544,16 @@ class Pipeline:
         if _pro:
             shutil.copy(_pro, os.path.join(self.workdir, 'input.kicad_pro'))
         if _dru:
+            # Section B (#245): preflight integrity scan BEFORE the
+            # copy -- KiCad's .kicad_dru parser accepts # comments
+            # only and silently drops rules it cannot parse (rules
+            # annotated with ; comments are the known case). Surface,
+            # never gate: a warning + a ledger entry, and the copy
+            # proceeds exactly as before.
+            _dru_findings = dru_preflight(_dru)
+            if _dru_findings:
+                self.log('WARNING: .kicad_dru preflight: %d integrity finding(s) in %s (KiCad silently drops rules it cannot parse): %s' % (len(_dru_findings), os.path.basename(_dru), '; '.join('%s at line %d' % (f['kind'], f['line']) for f in _dru_findings[:5])))
+                self._record('dru_preflight', {'file': _dru, 'findings': _dru_findings})
             shutil.copy(_dru, os.path.join(self.workdir, 'input.kicad_dru'))
         self._gseq = 0   # v1.8.2 (#15): unique gate report names
         self._oseq = 0   # v1.8.2 (#14): unique step output names
