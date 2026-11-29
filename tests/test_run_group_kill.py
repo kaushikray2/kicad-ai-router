@@ -26,6 +26,19 @@ start_new_session, p.kill() as last resort); POSIX behaviour is
 unchanged. Run: python3 tests/test_run_group_kill.py"""
 import os, subprocess, sys, time
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', 'ai_router'))
+try:
+    import pcbnew  # noqa: F401 -- worker imports it at module level
+except ImportError:
+    # #264: a pcbnew-free interpreter (a clean pytest env without the
+    # bench PYTHONPATH) cannot load worker at all, and the unguarded
+    # import broke pytest COLLECTION for the whole suite. Skip
+    # cleanly under pytest; standalone, say so and exit 0. Where
+    # pcbnew exists nothing changes: the checks below run for real.
+    if __name__ == '__main__':
+        print('SKIP test_run_group_kill: pcbnew not importable (run with the system python3)')
+        sys.exit(0)
+    import pytest
+    pytest.skip('pcbnew not importable; worker cannot load', allow_module_level=True)
 import worker as w
 
 assert hasattr(w, '_kill_group'), '_kill_group helper missing (pre-fix tree)'
