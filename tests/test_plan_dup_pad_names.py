@@ -19,15 +19,21 @@
 """#263: _plan_attempts / _plan_path crashed with
 "TypeError: cannot unpack non-iterable NoneType object" on a split
 net whose pads share a NAME. _pad_clusters counts clusters by
-rounded position, but _comp_of keys components by pad name
+rounded position, but _comp_of keyed components by pad name
 (REF.NUMBER): duplicate pad numbers in one footprint (a common
-pattern) or duplicate footprint references make the later pad
+pattern) or duplicate footprint references made the later pad
 overwrite the earlier one's component, the closest-pair loop
-finds no cross-component pair, `best` stays None and the unpack
+found no cross-component pair, `best` stayed None and the unpack
 raised -- killing the worker (ilp_repair / finish_leg /
-finish_attempt all die with no result). The guard returns the
-existing no-plan outcome instead. This is the crash behind the
-b52dd17e job's three dead ilp_repair calls (backend 1.10.2).
+finish_attempt all die with no result). This is the crash behind
+the b52dd17e job's three dead ilp_repair calls (backend 1.10.2).
+
+The #263 guard (return the existing no-plan outcome) was the
+interim fix. #267 is the root repair: _comp_of keys by pad UUID,
+so the same-named pads are distinct components and planning now
+returns a real cross-component plan. These tests pin BOTH halves:
+no call may raise, and planning must produce a plan (a regression
+to name keying would fail the plan assertions, not just crash).
 
 Run: python3 tests/test_plan_dup_pad_names.py  (needs pcbnew;
 skips cleanly without it)"""
@@ -74,14 +80,19 @@ def _board_dup_refs(path):
 def _check(board_builder):
     td = tempfile.mkdtemp(); path = os.path.join(td, 'dup.kicad_pcb')
     board_builder(path)
-    # _plan_attempts must return its no-plan outcome (None), not raise.
-    assert w._plan_attempts(path, 'SIG') is None
-    # _plan_path must return its no_plan early result, not raise.
+    # No-crash (#263): none of these calls may raise. Root repair
+    # (#267): _plan_attempts must return a real plan between the
+    # two distinct same-named pads, not the guard's None outcome.
+    plan = w._plan_attempts(path, 'SIG')
+    assert plan is not None, 'duplicate pad names still collapse planning'
+    A, Bp, attempts = plan
+    assert A[4].m_Uuid.AsString() != Bp[4].m_Uuid.AsString()
+    assert attempts, attempts
+    # _plan_path must plan the leg (early None, path present).
     early, A, Bp, simp, window, cost = w._plan_path(path, 'SIG', [])
-    assert early is not None and early.get('status') == 'no_plan', early
-    assert simp is None
-    # _ilp_candidates (the ilp_repair entry) maps it to no candidates.
-    assert w._ilp_candidates(path, 'SIG') == []
+    assert early is None and simp is not None, early
+    # _ilp_candidates (the ilp_repair entry) prices >= 1 candidate.
+    assert len(w._ilp_candidates(path, 'SIG')) >= 1
 
 
 def test_duplicate_pad_numbers_do_not_crash_planning():

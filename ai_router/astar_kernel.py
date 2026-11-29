@@ -253,12 +253,21 @@ def try_stamp(grid, ignore_nets, target, skeleton_on, pitch):
         seg_rows = []; seg_layers = []
         for (net, li, x1, y1, x2, y2, hr) in grid.segs:
             if net not in ignore:
+                # #270: the native stamper trusts seg_layer blindly
+                # (an out-of-range index would write outside the
+                # output buffers); pad/keepout layers are validated
+                # below, so validate seg/skeleton layers too and
+                # fail soft to the Python loops on a violation.
+                if not 0 <= li < nl:
+                    return None
                 seg_rows.append((x1, y1, x2, y2, hr)); seg_layers.append(li)
         if skeleton_on:
             for sk in grid.skeletons:
                 if target is not None:
                     if sk['net'] == target: continue
                 elif sk['net'] in ignore: continue
+                if not 0 <= sk['layer_idx'] < nl:
+                    return None
                 for (x1, y1, x2, y2) in sk['segs']:
                     seg_rows.append((x1, y1, x2, y2, sk['width'] / 2))
                     seg_layers.append(sk['layer_idx'])
