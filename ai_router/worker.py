@@ -229,7 +229,9 @@ def _copper_endpoint(items, pads, layer_names):
             cand = [(mm(t.GetStart().x), mm(t.GetStart().y), layer_names.get(t.GetLayer())),
                     (mm(t.GetEnd().x), mm(t.GetEnd().y), layer_names.get(t.GetLayer()))]
         for (x, y, lay) in cand:
-            pts.setdefault((round(x, 2), round(y, 2)), []).append((x, y, lay))
+            # #251: keyed by layer too -- same-XY ends on different
+            # layers are distinct ends, not one degree-2 point.
+            pts.setdefault((lay, round(x, 2), round(y, 2)), []).append((x, y, lay))
     free = [v[0] for v in pts.values() if len(v) == 1]
     pool = free or [v[0] for v in pts.values()]
     x, y, lay = min(pool, key=lambda q: (round(q[0], 2), round(q[1], 2)))
@@ -264,8 +266,12 @@ def _split_details(b, conn, nets, clusters_by_net, tracks, layer_names):
             if t.GetNetname() != n: continue
             items = conn.GetConnectedItems(t)
             if any(it.Type() == pcbnew.PCB_PAD_T for it in items): continue
-            ids = {(it.Type(), round(mm(it.GetPosition().x), 2), round(mm(it.GetPosition().y), 2)) for it in items}
-            key = (t.Type(), round(mm(t.GetPosition().x), 2), round(mm(t.GetPosition().y), 2))
+            # #251: group by item IDENTITY -- the old (type, x, y)
+            # key merged disconnected fragments that merely start
+            # at the same XY on different layers into one fragment
+            # and erased their cross-layer overlap.
+            ids = {it.m_Uuid.AsString() for it in items}
+            key = t.m_Uuid.AsString()
             hit = None
             for fi, s in enumerate(frags):
                 if key in s[0]: hit = fi; break
