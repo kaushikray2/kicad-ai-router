@@ -195,6 +195,90 @@ def _is_rule_area(z):
     try: return bool(z.GetIsRuleArea())
     except Exception: return False
 
+def _pad_endpoint(p, layer_names):
+    ref = p.GetParentFootprint().GetReference()
+    name = p.GetName()
+    try: pin = p.GetPinFunction() or ''
+    except Exception: pin = ''
+    text = '%s.%s (%s)' % (ref, name, pin) if pin else '%s.%s' % (ref, name)
+    layers = [layer_names.get(l) for l in p.GetLayerSet().CuStack()]
+    layers = [l for l in layers if l]
+    return {'kind': 'pad', 'text': text, 'ref': ref, 'pad': name, 'pin': pin,
+            'x': round(mm(p.GetPosition().x), 2), 'y': round(mm(p.GetPosition().y), 2),
+            'layer': layers[0] if len(layers) == 1 else None}
+
+
+def _copper_endpoint(items, pads, layer_names):
+    # A pad-less fragment's endpoint: a free segment end (touched
+    # by one item only) when one exists, else the fragment's
+    # lowest endpoint; anchored to the nearest pad of the net.
+    pts = {}
+    for t in items:
+        if t.Type() == pcbnew.PCB_VIA_T:
+            cand = [(mm(t.GetPosition().x), mm(t.GetPosition().y), None)]
+        else:
+            cand = [(mm(t.GetStart().x), mm(t.GetStart().y), layer_names.get(t.GetLayer())),
+                    (mm(t.GetEnd().x), mm(t.GetEnd().y), layer_names.get(t.GetLayer()))]
+        for (x, y, lay) in cand:
+            pts.setdefault((round(x, 2), round(y, 2)), []).append((x, y, lay))
+    free = [v[0] for v in pts.values() if len(v) == 1]
+    pool = free or [v[0] for v in pts.values()]
+    x, y, lay = min(pool, key=lambda q: (round(q[0], 2), round(q[1], 2)))
+    near = None
+    if pads:
+        np_ = min(pads, key=lambda p: ((mm(p.GetPosition().x) - x) ** 2 + (mm(p.GetPosition().y) - y) ** 2, p.GetParentFootprint().GetReference(), p.GetName()))
+        near = (np_.GetParentFootprint().GetReference(), np_.GetName())
+    text = 'copper of %s.%s at (%.2f, %.2f)' % (near[0], near[1], x, y) if near else 'copper at (%.2f, %.2f)' % (x, y)
+    return {'kind': 'copper', 'text': text, 'ref': near[0] if near else None, 'pad': near[1] if near else None, 'pin': '',
+            'x': round(x, 2), 'y': round(y, 2), 'layer': lay}
+
+
+def _split_details(b, conn, nets, clusters_by_net, tracks, layer_names):
+    # Section B (#247): pin-named & copper-anchored split reports.
+    # For every net whose pads form > 1 connectivity cluster,
+    # resolve the open ratsnest endpoints (capped): one pad
+    # endpoint per cluster, one endpoint per pad-less copper
+    # fragment, and flag endpoints of the net that share an XY on
+    # different layers with no via there -- the plan-view
+    # near-miss that looks connected but is not. Report-only.
+    out = {}
+    vias_by_net = {}
+    for t in tracks:
+        if t.Type() == pcbnew.PCB_VIA_T:
+            vias_by_net.setdefault(t.GetNetname(), set()).add((round(mm(t.GetPosition().x), 2), round(mm(t.GetPosition().y), 2)))
+    for n, clusters in clusters_by_net.items():
+        if len(clusters) <= 1: continue
+        pads = nets.get(n) or []
+        endpoints = [_pad_endpoint(min(members, key=lambda p: (p.GetParentFootprint().GetReference(), p.GetName(), mm(p.GetPosition().x), mm(p.GetPosition().y))), layer_names) for members in clusters]
+        frags = []
+        for t in tracks:
+            if t.GetNetname() != n: continue
+            items = conn.GetConnectedItems(t)
+            if any(it.Type() == pcbnew.PCB_PAD_T for it in items): continue
+            ids = {(it.Type(), round(mm(it.GetPosition().x), 2), round(mm(it.GetPosition().y), 2)) for it in items}
+            key = (t.Type(), round(mm(t.GetPosition().x), 2), round(mm(t.GetPosition().y), 2))
+            hit = None
+            for fi, s in enumerate(frags):
+                if key in s[0]: hit = fi; break
+            if hit is None: frags.append((ids, [t]))
+            else: frags[hit][1].append(t)
+        for _ids, items in frags:
+            endpoints.append(_copper_endpoint(items, pads, layer_names))
+        endpoints.sort(key=lambda e: (e['x'], e['y'], e['text']))
+        total_eps = len(endpoints)
+        endpoints = endpoints[:10]
+        by_xy = {}
+        for e in endpoints:
+            by_xy.setdefault((e['x'], e['y']), []).append(e)
+        overlaps = []
+        for (x, y), es in sorted(by_xy.items()):
+            layers = sorted({e['layer'] for e in es if e.get('layer')})
+            if len(layers) >= 2 and (x, y) not in vias_by_net.get(n, set()):
+                overlaps.append({'x': x, 'y': y, 'layers': layers})
+        out[n] = {'endpoints': endpoints, 'endpoints_total': total_eps, 'overlaps': overlaps[:5]}
+    return out
+
+
 def _pour_stranded(b, nets, layer_names):
     # Section B (#246): pour-reachability diagnostic -- extends
     # #116's starved_thermal COUNT with the per-pad WHY. For every
@@ -283,11 +367,15 @@ def cmd_summary(board_path, fast=False):
             if not n: continue
             nets.setdefault(n, []).append(p)
     result = []
+    _clusters = {}
     for n, pads in sorted(nets.items()):
         # component counting: pads sharing a connectivity cluster
+        # (Section B #247: cluster members are also recorded so a
+        # split net's endpoints can be resolved below -- the count
+        # itself is computed exactly as before.)
         seen = []
+        members = []
         comp = 0
-        pad_ids = set()
         for p in pads:
             items = conn.GetConnectedItems(p)
             ids = set()
@@ -295,9 +383,16 @@ def cmd_summary(board_path, fast=False):
                 if it.Type() == pcbnew.PCB_PAD_T:
                     ids.add((round(mm(it.GetPosition().x), 2), round(mm(it.GetPosition().y), 2)))
             key = (round(mm(p.GetPosition().x), 2), round(mm(p.GetPosition().y), 2))
-            if not any(key in s for s in seen):
+            hit = None
+            for ci, s in enumerate(seen):
+                if key in s: hit = ci; break
+            if hit is None:
                 comp += 1
                 seen.append(ids)
+                members.append([p])
+            else:
+                members[hit].append(p)
+        _clusters[n] = members
         result.append({'net': n, 'pads': len(pads), 'components': comp})
     tracks = list(b.GetTracks())
     # v1.11.5 (#119): lock/free-via census -- the pipeline's gate compares the
@@ -353,6 +448,11 @@ def cmd_summary(board_path, fast=False):
     pour_layers = {k: sorted(v) for k, v in pour_layers.items()}
     via_on_pad = _via_on_pad_census(b, tracks)
     _ps = _pour_stranded(b, nets, {lid: copper_layers[k] for lid, k in _lidx.items()})  # Section B (#246): report-only stranded-pad census
+    _sd = _split_details(b, conn, nets, _clusters, tracks, {lid: copper_layers[k] for lid, k in _lidx.items()})  # Section B (#247): report-only split endpoints
+    for _entry in result:
+        _d = _sd.get(_entry['net'])
+        if _d:
+            _entry['split_endpoints'] = _d['endpoints']; _entry['split_endpoints_total'] = _d['endpoints_total']; _entry['split_overlaps'] = _d['overlaps']
     # v1.12 (#63): the gate's skeleton census -- foreign copper in
     # reserved corridors, counted by the pipeline as router-added
     # faults. Only when the run turned the reservation on; the keys

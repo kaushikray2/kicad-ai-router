@@ -1696,6 +1696,9 @@ class Pipeline:
             if not (rec.get('invariance') or {}).get('ok', True): self.log('WARNING: invariance census -- this board lost locked items or free vias vs the input: %s' % rec['invariance'])
             if rec.get('skeleton_intrusions'):
                 self.log('Gate: %d foreign items inside reserved pour corridors (%.1f mm) -- router-added pour faults (#63)' % (rec['skeleton_intrusions'], rec.get('skeleton_intrusion_mm') or 0.0))
+            for _sr in rec.get('split_reports') or []:
+                for _ov in _sr['overlaps']:
+                    self.log('Gate: split %s -- endpoints share (%.2f, %.2f) across %s with no via there (#247)' % (_sr['net'], _ov['x'], _ov['y'], '/'.join(_ov['layers'])))
             if rec.get('pour_stranded'):
                 self.log('Gate: %d pad(s) inside a pour outline reach no island with >= 2 pads of their net (#246): %s' % (rec.get('pour_stranded_total'), ', '.join('%s.%s [%s] island %d, thermal gap %.2f mm, zone clearance %.2f mm' % (e['ref'], e['pad'], e['net'], e['island_pads'], e['thermal_gap_mm'], e['zone_clearance_mm']) for e in rec['pour_stranded'][:5])))
             if board == self.current: self._checkpoint(board, rec)  # #61
@@ -1762,6 +1765,14 @@ class Pipeline:
         # consumers keyed off split_nets (which hard-excludes 'GND')
         # silently never healed a via-carrying GND fragment.
         split_pour_nets = [n['net'] for n in summ['nets'] if n['components'] > 1 and n['net'] in pour_nets]
+        # Section B (#247): resolved split endpoints from the same
+        # summary, capped -- report-only detail riding the gate
+        # record, which is also the LLM gate tool's payload.
+        split_reports = []
+        for _n in summ['nets']:
+            if _n['components'] > 1 and (_n.get('split_endpoints') or _n.get('split_overlaps')):
+                split_reports.append({'net': _n['net'], 'endpoints': _n.get('split_endpoints') or [], 'endpoints_total': _n.get('split_endpoints_total') or len(_n.get('split_endpoints') or []), 'overlaps': _n.get('split_overlaps') or []})
+            if len(split_reports) >= 10: break
         # v1.11.4 (#115): per-layer track length from the summary census
         # and, when a layer_cost spec resolved onto this board, the
         # cost-weighted wirelength (segment length x layer factor,
@@ -1795,12 +1806,15 @@ class Pipeline:
                           'copper_violations': sum(classes.get(k, 0) for k in COPPER_CLASSES),
                           'vias': summ.get('vias'), 'wirelength_mm': summ.get('wirelength_mm'),
                           'classes': classes, 'starved_thermal': _st, 'starved_thermal_delta': _st_delta, 'isolated_copper': int(classes.get('isolated_copper') or 0), 'pour_items': pour, 'split_signal_nets': split_signal_nets, 'split_pour_nets': split_pour_nets,
-                          'signal_items': signal, 'split_nets': split_nets,
+                          'signal_items': signal, 'split_nets': split_nets, 'split_reports': split_reports,
                           'pour_nets': pour_nets, 'invariance': _inv, 'tracks_by_layer': _tbl, 'via_on_pad': summ.get('via_on_pad'), 'track_length_by_layer': _tll, 'cost_weighted_wirelength_mm': _cost_weighted, 'banned_layer_tracks': banned_layer_tracks, 'banned_layer_tracks_delta': _banned_delta, 'banned_exempt_own_plane': banned_exempt_own_plane, 'skeleton_intrusions': summ.get('skeleton_intrusions'), 'skeleton_intrusion_mm': summ.get('skeleton_intrusion_mm'), 'pour_stranded': summ.get('pour_stranded') or [], 'pour_stranded_total': summ.get('pour_stranded_total') or 0, 'board': board}
         self._record('gate', self.last_gate)
         self.log('Gate: %d unconnected (%d pour, %d signal), %d violations' % (unc, pour, len(signal), total))
         if self.last_gate.get('skeleton_intrusions'):
             self.log('Gate: %d foreign items inside reserved pour corridors (%.1f mm) -- router-added pour faults (#63)' % (self.last_gate['skeleton_intrusions'], self.last_gate.get('skeleton_intrusion_mm') or 0.0))
+        for _sr in self.last_gate.get('split_reports') or []:
+            for _ov in _sr['overlaps']:
+                self.log('Gate: split %s -- endpoints share (%.2f, %.2f) across %s with no via there (#247)' % (_sr['net'], _ov['x'], _ov['y'], '/'.join(_ov['layers'])))
         if self.last_gate.get('pour_stranded'):
             self.log('Gate: %d pad(s) inside a pour outline reach no island with >= 2 pads of their net (#246): %s' % (self.last_gate.get('pour_stranded_total'), ', '.join('%s.%s [%s] island %d, thermal gap %.2f mm, zone clearance %.2f mm' % (e['ref'], e['pad'], e['net'], e['island_pads'], e['thermal_gap_mm'], e['zone_clearance_mm']) for e in self.last_gate['pour_stranded'][:5])))
         _cache[_key] = copy.deepcopy(self.last_gate)  # P2.7a: verdict for these exact bytes, under the state _key captured at entry
