@@ -22,15 +22,23 @@ to end -- an input the operator can see, populated on load, and
 included in the save payload (the /api/config handler already
 whitelists the key). Before the fix the page had rt_ban only, so a
 backend's layer_cost was invisible and uneditable from its own UI.
+
+Phase 2 (backend-ui) migration: same intent against the new UI
+(docker/web/index.html + app.js): the rt_cost field exists and is
+bound to the form model, loadConfig populates the model from
+c.routing.layer_cost, the save payload sends layer_cost, and the
+server still persists the key.
 Run: python3 tests/test_config_page_layer_cost.py"""
 import os
 
 def test_config_page_wires_layer_cost():
     root = os.path.join(os.path.dirname(__file__), '..')
-    html = open(os.path.join(root, 'docker', 'config_page.html')).read()
+    html = open(os.path.join(root, 'docker', 'web', 'index.html')).read()
+    js = open(os.path.join(root, 'docker', 'web', 'app.js')).read()
     assert 'id="rt_cost"' in html                                   # the field exists
-    assert "getElementById('rt_cost').value=c.routing.layer_cost" in html  # populated on load
-    assert "layer_cost:document.getElementById('rt_cost').value" in html   # sent on save
+    assert 'x-model="form.cost"' in html                            # bound to the form model
+    assert 'this.form.cost = c.routing.layer_cost || \'\';' in js    # populated on load
+    assert 'layer_cost: this.form.cost,' in js                      # sent on save
     server = open(os.path.join(root, 'docker', 'server.py')).read()
     assert "'layer_cost'" in server                                # persisted by /api/config
 

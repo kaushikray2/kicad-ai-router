@@ -24,26 +24,43 @@ unescaped at three sites, although the page's own esc() helper
 existed. Provenance must go through prov() (join lines with
 ' | ' like the dialog, then esc), and the version/sha fields
 rendered beside it through esc().
+
+Phase 2 (backend-ui) migration: the new UI (docker/web/) renders
+every dynamic string through Alpine x-text, which never parses
+HTML -- the structural equivalent of the esc() discipline, kept
+here as explicit assertions: prov() still exists and is what the
+provenance bindings call, no HTML-binding mechanism exists
+anywhere in the new files (no x-html directive, no innerHTML),
+and the version fields beside the provenance are x-text too.
+Count note: the legacy page wrote the status provenance twice
+(loadAll + loadHealthOnly); the reactive UI binds it once.
 Run: python3 tests/test_config_page_provenance_esc.py"""
 import os, re
 
-PAGE = os.path.join(os.path.dirname(__file__), '..', 'docker', 'config_page.html')
+ROOT = os.path.join(os.path.dirname(__file__), '..')
+HTML = os.path.join(ROOT, 'docker', 'web', 'index.html')
+JS = os.path.join(ROOT, 'docker', 'web', 'app.js')
 
-def _src():
-    with open(PAGE) as f: return f.read()
+def _src(p):
+    with open(p) as f: return f.read()
 
 def test_provenance_never_interpolated_raw():
-    src = _src()
-    assert 'function prov(' in src
-    assert not re.search(r"\+\s*\(h\.tracemaker_provenance", src), 'raw tracemaker_provenance interpolation remains'
-    assert not re.search(r"\+\s*\(v\.provenance", src), 'raw v.provenance interpolation remains'
-    assert src.count('prov(h.tracemaker_provenance') == 2  # loadAll + loadHealthOnly
-    assert src.count('prov(v.provenance') == 1             # the installed-versions table
-    # the fields rendered beside the provenance are escaped too
-    assert "esc(v.version)" in src and 'esc(h.backend_version)' in src
+    html, js = _src(HTML), _src(JS)
+    assert 'function prov(' in js
+    for src in (html, js):
+        assert not re.search(r"\+\s*\(h\.tracemaker_provenance", src), 'raw tracemaker_provenance interpolation remains'
+        assert not re.search(r"\+\s*\(v\.provenance", src), 'raw v.provenance interpolation remains'
+        # the Alpine-era form of the same rule: nothing dynamic is
+        # ever assigned as HTML, in either new file
+        assert 'x-html' not in src, 'an HTML-binding directive remains'
+        assert 'innerHTML' not in src, 'an innerHTML write remains'
+    assert html.count('prov(health.tracemaker_provenance') == 1  # dashboard status card (one reactive binding; the legacy page wrote it in loadAll + loadHealthOnly)
+    assert html.count('prov(v.provenance') == 1                  # the installed-versions table
+    # the fields rendered beside the provenance are text-bound too
+    assert 'x-text="v.version"' in html and 'x-text="health.backend_version || ' in html
 
 def test_prov_joins_lines_then_escapes():
-    src = _src()
+    src = _src(JS)
     m = re.search(r'function prov\(s\)\{[^}]+\}', src)
     assert m, 'prov() missing'
     body = m.group(0)
