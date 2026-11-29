@@ -414,6 +414,9 @@ document.addEventListener('alpine:init', () => {
       return cols.slice(0, 8);
     },
     splitNames() { const g = this.detail && this.detail.gate; return g && Array.isArray(g.split_nets) ? g.split_nets.join(', ') : ''; },
+    nn(v) { return v === undefined || v === null ? '—' : v; },  // CSP build: the template parser has no ?? operator -- nullish display lives here instead
+    ovCount() { const o = this.detail && this.detail.overrides; return o ? Object.keys(o).length : 0; },  // CSP build: no global Object in template expressions
+    ledgerJson() { const l = this.detail && this.detail.ledger; return l ? JSON.stringify(l, null, 2) : ''; },
 
     // ------------------------------------------------ Phase 3: new job
     njDrop(ev) { this.njDrag = false; this.njTake(ev.dataTransfer.files); },

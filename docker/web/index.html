@@ -220,15 +220,15 @@ SPDX-License-Identifier: GPL-3.0-or-later
           </div></div></div>
           <div class="col-sm-6 col-xl-3"><div class="card h-100"><div class="card-body">
             <h3 class="h6 card-title text-body-secondary">Queue</h3>
-            <p class="mb-1">Queued <strong x-text="health.queue_depth ?? '—'"></strong></p>
-            <p class="mb-0">Running <strong x-text="health.jobs_running ?? '—'"></strong></p>
+            <p class="mb-1">Queued <strong x-text="nn(health.queue_depth)"></strong></p>
+            <p class="mb-0">Running <strong x-text="nn(health.jobs_running)"></strong></p>
           </div></div></div>
           <div class="col-sm-6 col-xl-3"><div class="card h-100"><div class="card-body">
             <h3 class="h6 card-title text-body-secondary">Data disk</h3>
             <p class="mb-1"><strong x-text="fmtBytes(sysinfo.disk_used)"></strong> used of <strong x-text="fmtBytes(sysinfo.disk_total)"></strong></p>
             <div class="progress" role="progressbar" aria-label="Disk used" :aria-valuenow="diskPct()" aria-valuemin="0" aria-valuemax="100">
               <div class="progress-bar" :style="'width:' + diskPct() + '%'"></div></div>
-            <p class="mb-0 mt-1 small">Free <span x-text="fmtBytes(sysinfo.disk_free)"></span> · workers <span x-text="sysinfo.workers ?? '—'"></span> · uptime <span x-text="fmtUptime(sysinfo.uptime_s)"></span></p>
+            <p class="mb-0 mt-1 small">Free <span x-text="fmtBytes(sysinfo.disk_free)"></span> · workers <span x-text="nn(sysinfo.workers)"></span> · uptime <span x-text="fmtUptime(sysinfo.uptime_s)"></span></p>
           </div></div></div>
         </div>
         <div class="card mt-3"><div class="card-body">
@@ -460,8 +460,8 @@ SPDX-License-Identifier: GPL-3.0-or-later
           </div>
           <div class="card mt-3"><div class="card-body">
             <h3 class="h6 card-title">Overrides</h3>
-            <p class="mb-0 text-body-secondary" x-show="!detail.overrides || !Object.keys(detail.overrides).length">No overrides — the run used the saved routing defaults.</p>
-            <table class="table table-sm mb-0" x-show="detail.overrides && Object.keys(detail.overrides).length"><tbody>
+            <p class="mb-0 text-body-secondary" x-show="!ovCount()">No overrides — the run used the saved routing defaults.</p>
+            <table class="table table-sm mb-0" x-show="ovCount()"><tbody>
               <template x-for="(v, k) in detail.overrides" :key="k"><tr><th scope="row" class="w-25" x-text="k"></th><td x-text="fmtVal(v)"></td></tr></template>
             </tbody></table>
           </div></div>
@@ -484,7 +484,7 @@ SPDX-License-Identifier: GPL-3.0-or-later
               <thead><tr><template x-for="c in ledgerCols()" :key="c"><th x-text="c"></th></template></tr></thead>
               <tbody><template x-for="(row, ri) in ledgerRows()" :key="ri"><tr><template x-for="c in ledgerCols()" :key="c"><td class="small" x-text="fmtVal(row[c])"></td></template></tr></template></tbody>
             </table></div>
-            <pre class="air-pre mb-0" x-cloak x-show="detail.ledger && (detailRaw || !ledgerCols().length)" x-text="JSON.stringify(detail.ledger, null, 2)"></pre>
+            <pre class="air-pre mb-0" x-cloak x-show="detail.ledger && (detailRaw || !ledgerCols().length)" x-text="ledgerJson()"></pre>
           </div></div>
           <div class="card mt-3"><div class="card-body">
             <div class="d-flex align-items-center gap-3 mb-2 flex-wrap">
@@ -513,9 +513,9 @@ SPDX-License-Identifier: GPL-3.0-or-later
             </label>
           </div>
           <ul class="list-unstyled mt-3 mb-0">
-            <li x-cloak x-show="njFiles.board">Board: <strong x-text="njFiles.board.name"></strong> <span class="text-body-secondary" x-text="'(' + fmtBytes(njFiles.board.size) + ')'"></span></li>
-            <li x-cloak x-show="njFiles.pro">Project: <strong x-text="njFiles.pro.name"></strong> <span class="text-body-secondary" x-text="'(' + fmtBytes(njFiles.pro.size) + ')'"></span></li>
-            <li x-cloak x-show="njFiles.dru">Rules: <strong x-text="njFiles.dru.name"></strong> <span class="text-body-secondary" x-text="'(' + fmtBytes(njFiles.dru.size) + ')'"></span></li>
+            <li x-cloak x-show="njFiles.board">Board: <strong x-text="njFiles.board ? njFiles.board.name : ''"></strong> <span class="text-body-secondary" x-text="njFiles.board ? '(' + fmtBytes(njFiles.board.size) + ')' : ''"></span></li>
+            <li x-cloak x-show="njFiles.pro">Project: <strong x-text="njFiles.pro ? njFiles.pro.name : ''"></strong> <span class="text-body-secondary" x-text="njFiles.pro ? '(' + fmtBytes(njFiles.pro.size) + ')' : ''"></span></li>
+            <li x-cloak x-show="njFiles.dru">Rules: <strong x-text="njFiles.dru ? njFiles.dru.name : ''"></strong> <span class="text-body-secondary" x-text="njFiles.dru ? '(' + fmtBytes(njFiles.dru.size) + ')' : ''"></span></li>
             <li class="text-body-secondary" x-show="!njFiles.board">No board chosen yet.</li>
           </ul>
           <div class="mt-3"><label class="form-label" for="nj_overrides">Overrides (JSON object, optional)</label>

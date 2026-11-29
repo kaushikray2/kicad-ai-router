@@ -77,15 +77,27 @@ LICENSE file is kept beside the code under `vendor/<lib>/`.
 | svg/x-circle-fill.svg | d3dc741f18531d0973ec7346a855e36989d3f908c938bfb04f4cf0d212be1e72 |
 | svg/x-lg.svg | 5ac6965c9989afaad195dc0fe739bd7443a7e94e52f8530b9b7d664d20c5d9e5 |
 
-## Alpine.js — 3.17.5 — MIT
+## Alpine.js (CSP build) — 3.17.5 — MIT
 
-- Upstream: https://registry.npmjs.org/alpinejs/-/alpinejs-3.17.5.tgz
-  (npm package `alpinejs` 3.17.5,
-  sha256 fe3a5be16ef5d23edc188e8313ebbf6f3373cbed8b939c427060f3a5d2314c0b)
+- Upstream: https://registry.npmjs.org/@alpinejs/csp/-/csp-3.17.5.tgz
+  (npm package `@alpinejs/csp` 3.17.5,
+  sha256 42256e7e7bc4226fac5b97f41e65fc0fcb0a657a70fd503aad8165470761af4c)
 - `vendor/alpinejs/alpine.min.js` (= the tarball's `package/dist/cdn.min.js`)
-  sha256 b4036e9e9ac22fa6f6ae1ba292e015e1f3e9c85d0d79e73e4c8eb9bb139b522e
-- `vendor/alpinejs/LICENSE` (from the alpinejs/alpine v3.17.5 tag)
+  sha256 48c170c92032e527cbae71b8ce75cf1f96ca06fa869a6120ef0fe438d8e92c36
+- `vendor/alpinejs/LICENSE` (from the alpinejs/alpine v3.17.5 tag;
+  the `@alpinejs/csp` tarball ships no LICENSE file)
   sha256 08b7502da6e7aa1d0bbdc97d220fbf669b9366c61bd0f072238283c89bc4773a
+- Why the CSP build: the standard Alpine.js build compiles template
+  expressions with `new Function` (eval), which the UI's own
+  Content-Security-Policy (`script-src 'self'`, no `'unsafe-eval'`)
+  forbids — in a real browser the app could not evaluate a single
+  binding (found by the Phase 4 Playwright e2e: every data-driven
+  scenario failed while the API-level tests stayed green). The CSP
+  build parses expressions instead of evaluating them, so the
+  strict policy stands unchanged. Template expressions must stay
+  inside the CSP parser's grammar: no `??` operator and no globals
+  such as `Object`/`JSON` — those live in `app.js` component
+  methods (`nn()`, `ovCount()`, `ledgerJson()`).
 
 ## Chart.js — 4.4.7 — MIT
 
