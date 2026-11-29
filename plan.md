@@ -998,6 +998,34 @@ definition comes from it.
    ilp_repair itself doesn't land routes on these
    boards, not by adding scoring or ordering heuristics
    around it.
+   **MERGED 2026-11-29** to main (merge 8bbc7a1);
+   #262/#263 closed at merge: the diagnosis the
+   takeaway above asked for. `cmd_ilp_repair` now
+   records a per-attempt failure taxonomy in its diag
+   record (generation / pricing / selection / leg
+   outcome, per net per round), proven outcome-neutral
+   by a control pair (identical results modulo the new
+   `diag` key; geometrically identical delivered
+   boards). Census (12 instrumented calls replaying
+   ab6 gate states; fresh AUTO barely engages the
+   stage): generation plans never fail (70/70); of 28
+   executed legs, 3 routed, 12 failed and 13 died
+   in-process -- leg execution is the biggest sink
+   (46% inside the clearance-bump ladder), from the
+   in-process LoadBoard+refill degradation that
+   `finish_leg` already isolates into child processes;
+   the cutset pricing leak is second (16 of 61
+   net-instances: the cutset's only candidate dies
+   when pricing re-plans hard against exactly its
+   victim set); selection is exonerated (9/9
+   not-selected were all-conflicted). #263: the
+   `_plan_attempts` / `_plan_path` unpack-None crash
+   on duplicate pad names is guard-fixed; the
+   identity-keying root repair stays proposal P-E on
+   #262, alongside P-C (self-verifying cutset) and
+   P-D (leg hardening). Suites on the branch: pytest
+   287 / standalone 73; re-verified on the merged
+   main: pytest 287 / standalone 73.
 5. **#61 — best-so-far output + shared time-limit semantics.** Atomic artifact writes; a checkpoint hook rewrites
    the output whenever a pass beats the best-so-far acceptance key;
    one wall-clock deadline shared by every worker in a backend run,
