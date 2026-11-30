@@ -385,6 +385,57 @@ def test_284_runs_rejects_bad_input_with_400():
     code, body, _h = _req('s284', 'POST', '/api/runs', bad_ov, token=TOKEN)
     assert code == 400, (code, body)          # the Phase 3 overrides 400 stands
 
+
+# ------------------------------------------------------------ #285
+def test_285_corrupt_users_file_fails_closed():
+    import contextlib, io as _io
+    auth = _auth_mod()
+    d = tempfile.mkdtemp(prefix='air-r16-u285-')
+    os.makedirs(os.path.join(d, 'config'))
+    with open(os.path.join(d, 'config', 'users.json'), 'w') as f: f.write('{corrupt json')
+    store = auth.Auth(d)
+    err = _io.StringIO()
+    with contextlib.redirect_stderr(err):
+        assert store.users_exist() is True  # fail CLOSED: accounts count as configured
+    assert 'cannot be parsed' in err.getvalue(), err.getvalue()  # ... and it is LOUD
+    d2 = tempfile.mkdtemp(prefix='air-r16-u285b-')
+    os.makedirs(os.path.join(d2, 'config'))
+    with open(os.path.join(d2, 'config', 'users.json'), 'w') as f: f.write('[1,2]')
+    with contextlib.redirect_stderr(_io.StringIO()):
+        assert auth.Auth(d2).users_exist() is True  # a non-object file is corrupt too
+    d3 = tempfile.mkdtemp(prefix='air-r16-u285c-')
+    with contextlib.redirect_stderr(_io.StringIO()):
+        assert auth.Auth(d3).users_exist() is False  # no file at all: genuinely unconfigured
+
+def test_285_corrupt_users_file_keeps_setup_and_legacy_closed():
+    data = tempfile.mkdtemp(prefix='air-r16-s285-')
+    os.makedirs(os.path.join(data, 'config'))
+    with open(os.path.join(data, 'config', 'users.json'), 'w') as f: f.write('{corrupt json')
+    os.environ['AIR_DATA_DIR'] = data
+    ld = importlib.machinery.SourceFileLoader('air_server_r16_s285', os.path.join(ROOT, 'docker', 'server.py'))
+    sp = importlib.util.spec_from_loader('air_server_r16_s285', ld)
+    srv = importlib.util.module_from_spec(sp); ld.exec_module(srv)
+    for dd in ('selftest', 'runs', 'tracemaker'): os.makedirs(os.path.join(data, dd), exist_ok=True)
+    cfg = srv.default_config(); cfg['auth_token'] = TOKEN; srv.save_config(cfg)
+    httpd = ThreadingHTTPServer(('127.0.0.1', 0), srv.Handler)
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    port = httpd.server_address[1]
+    def rq(method, path, body=None):
+        conn = http.client.HTTPConnection('127.0.0.1', port, timeout=30)
+        payload = json.dumps(body) if body is not None else None
+        conn.request(method, path, body=payload, headers={'Content-Type': 'application/json'} if payload else {})
+        r = conn.getresponse(); raw = r.read(); conn.close()
+        try: parsed = json.loads(raw)
+        except Exception: parsed = None
+        return r.status, parsed
+    code, body = rq('GET', '/auth/setup-status')
+    assert (code, body) == (200, {'needs_setup': False}), (code, body)
+    code, body = rq('POST', '/auth/setup', {'token': TOKEN, 'username': 'newadmin', 'password': 'newadmin password 1'})
+    assert code == 403, (code, body)  # setup does NOT re-open over a corrupt file
+    code, body = rq('POST', '/login', {'token': TOKEN})
+    assert code == 401, (code, body)  # legacy sign-in does NOT auto-enable
+    httpd.shutdown()
+
 if __name__ == '__main__':
     _fns = [(n, f) for n, f in sorted(globals().items()) if n.startswith('test_')]
     for _n, _f in _fns:

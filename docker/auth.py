@@ -38,7 +38,7 @@ library only, like server.py.
 - AuditLog appends JSON lines to <data>/logs/audit.jsonl (rotate
   at 10 MB, keep 5). Callers must never pass secrets to it.
 """
-import base64, hashlib, hmac, json, os, re, secrets, threading, time
+import base64, hashlib, hmac, json, os, re, secrets, sys, threading, time
 
 SCRYPT_N, SCRYPT_R, SCRYPT_P, SCRYPT_DKLEN, SALT_LEN = 2 ** 14, 8, 1, 64, 16
 ROLES = ('viewer', 'operator', 'admin')
@@ -138,6 +138,7 @@ class Auth:
         self.clock = clock
         self._lock = threading.RLock()
         self._users = None          # username -> record (incl. pw_hash)
+        self._users_broken = False  # (#285): users.json exists but does not parse
         self._sessions = {}         # sid -> {username, role, csrf, created, last_seen}
         self._fail = {}             # ('u'|'ip', key) -> [failure epochs]
         self._locked = {}           # ('u'|'ip', key) -> locked-until epoch
@@ -153,9 +154,18 @@ class Auth:
             if os.path.exists(p):
                 try:
                     raw = json.load(open(p))
-                    if isinstance(raw, dict): self._users = raw
-                except Exception:
-                    pass  # a corrupt users file must not brick the service; it reads as empty and setup/CLI can repair it
+                    if not isinstance(raw, dict): raise ValueError('top level is not a JSON object')
+                    self._users = raw
+                except Exception as e:
+                    # (#285): fail CLOSED. A users.json that exists
+                    # but cannot be parsed must not read as "no
+                    # users": that silently re-opened first-run
+                    # setup and legacy token sign-in (and a setup
+                    # would overwrite the file). Log loudly and
+                    # count accounts as configured; the recovery
+                    # CLI is the repair path.
+                    self._users_broken = True
+                    print('ai-router: WARNING: %s exists but cannot be parsed (%s); treating accounts as configured -- setup and legacy sign-in stay closed. Repair or replace the file (recovery CLI: server.py user ...).' % (p, e), file=sys.stderr)
         return self._users
 
     def _save_users(self):
@@ -175,7 +185,7 @@ class Auth:
                 'must_change_pw': bool(rec.get('must_change_pw'))}
 
     def users_exist(self):
-        with self._lock: return bool(self._load_users())
+        with self._lock: return bool(self._load_users()) or self._users_broken
 
     def list_users(self):
         with self._lock: return [self._public(r) for r in self._load_users().values()]
