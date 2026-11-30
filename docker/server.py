@@ -78,15 +78,23 @@ def _atomic_write(path, data_bytes):
 
 def cfg_path(): return os.path.join(DATA, 'config', 'config.json')
 
-_cfg_cache = {}
+# (#286): the cache is a single (key, cfg) pair stored with ONE
+# assignment -- writing key and cfg in two statements let a
+# concurrent load_config() observe the new key with the old cfg
+# and serve stale config as current.
+_cfg_cache = {'pair': None}
 
 def _cache_store(cfg):
     try:
         st = os.stat(cfg_path()); key = (st.st_mtime_ns, st.st_size)
     except OSError:
         key = None
-    _cfg_cache['key'] = key
-    _cfg_cache['cfg'] = json.loads(json.dumps(cfg))
+    _cfg_cache['pair'] = (key, json.loads(json.dumps(cfg)))
+
+# (#286): one lock for every config read-modify-write sequence
+# (POST /api/config, /api/token/rotate, /api/tracemaker/select)
+# so two concurrent saves cannot clobber each other.
+_cfg_rmw_lock = threading.Lock()
 
 def default_config():
     return {'schema_version': SCHEMA_VERSION,
@@ -123,8 +131,9 @@ def load_config():
         st = os.stat(p); key = (st.st_mtime_ns, st.st_size)
     except OSError:
         key = None
-    if key is not None and _cfg_cache.get('key') == key:
-        return json.loads(json.dumps(_cfg_cache['cfg']))
+    pair = _cfg_cache.get('pair')
+    if key is not None and pair is not None and pair[0] == key:
+        return json.loads(json.dumps(pair[1]))
     cfg = _load_config_uncached()
     _cache_store(cfg)
     return cfg
@@ -1136,9 +1145,10 @@ class Handler(BaseHTTPRequestHandler):
                 auth_store().audit.write(self._ident['username'], self._client_ip(), 'password_reset', name, True)
                 self._send(200, {'ok': True}); return
             if path == '/api/token/rotate':
-                cfg = self._cfg()
-                cfg['auth_token'] = secrets.token_hex(24)
-                save_config(cfg)
+                with _cfg_rmw_lock:
+                    cfg = self._cfg()
+                    cfg['auth_token'] = secrets.token_hex(24)
+                    save_config(cfg)
                 auth_store().audit.write(self._ident['username'], self._client_ip(), 'token_rotate', '', True)
                 self._send(200, {'ok': True, 'auth_token': cfg['auth_token'],
                                  'warning': 'update the stored token in every plugin config'}); return
@@ -1151,28 +1161,30 @@ class Handler(BaseHTTPRequestHandler):
                     for _sec in ('allowed_hosts', 'retention', 'auth'):
                         if _sec in upd:
                             self._send(403, {'error': 'forbidden: %s requires admin' % _sec}); return
-                cfg = self._cfg()
-                llm = upd.get('llm') or {}
-                if 'endpoint' in llm: cfg['llm']['endpoint'] = llm['endpoint']
-                if 'model' in llm: cfg['llm']['model'] = llm['model']
-                if llm.get('api_key'): cfg['llm']['api_key'] = llm['api_key']
-                if llm.get('clear_api_key'): cfg['llm']['api_key'] = ''
-                rt = upd.get('routing') or {}
-                for k in ('mode', 'max_passes', 'work', 'no_tracks_on', 'layer_cost', 'strip_existing', 'engine_portfolio', 'layer_law_policy', 'reroute_window_cap', 'reroute_accept', 'reroute_margin', 'pass_advice', 'advice_regions', 'first_nets_policy', 'finish_signal_cap', 'finish_pour_cap', 'long_finish_cap', 'ilp_repair_cap', 'attempt_select', 'deterministic', 'route_open_only', 'time_limit_s'):  # v1.9.6 (#40): Phase 1 keys were silently dropped; v1.12.2 (#171): the Phase 2 run actions
-                    if k in rt: cfg['routing'][k] = rt[k]
-                if 'allowed_hosts' in upd: cfg['allowed_hosts'] = upd['allowed_hosts']
-                if 'retention' in upd: cfg['retention'] = upd['retention']
-                if isinstance(upd.get('auth'), dict):
-                    acfg = cfg.setdefault('auth', {})
-                    for k in ('legacy_token_login', 'cookie_secure', 'trust_proxy'):
-                        if k in upd['auth']: acfg[k] = upd['auth'][k]
-                save_config(cfg)
+                with _cfg_rmw_lock:
+                    cfg = self._cfg()
+                    llm = upd.get('llm') or {}
+                    if 'endpoint' in llm: cfg['llm']['endpoint'] = llm['endpoint']
+                    if 'model' in llm: cfg['llm']['model'] = llm['model']
+                    if llm.get('api_key'): cfg['llm']['api_key'] = llm['api_key']
+                    if llm.get('clear_api_key'): cfg['llm']['api_key'] = ''
+                    rt = upd.get('routing') or {}
+                    for k in ('mode', 'max_passes', 'work', 'no_tracks_on', 'layer_cost', 'strip_existing', 'engine_portfolio', 'layer_law_policy', 'reroute_window_cap', 'reroute_accept', 'reroute_margin', 'pass_advice', 'advice_regions', 'first_nets_policy', 'finish_signal_cap', 'finish_pour_cap', 'long_finish_cap', 'ilp_repair_cap', 'attempt_select', 'deterministic', 'route_open_only', 'time_limit_s'):  # v1.9.6 (#40): Phase 1 keys were silently dropped; v1.12.2 (#171): the Phase 2 run actions
+                        if k in rt: cfg['routing'][k] = rt[k]
+                    if 'allowed_hosts' in upd: cfg['allowed_hosts'] = upd['allowed_hosts']
+                    if 'retention' in upd: cfg['retention'] = upd['retention']
+                    if isinstance(upd.get('auth'), dict):
+                        acfg = cfg.setdefault('auth', {})
+                        for k in ('legacy_token_login', 'cookie_secure', 'trust_proxy'):
+                            if k in upd['auth']: acfg[k] = upd['auth'][k]
+                    save_config(cfg)
                 auth_store().audit.write(self._ident['username'], self._client_ip(), 'config_save', _config_change_names(upd), True)
                 self._send(200, {'ok': True}); return
             if path == '/api/tracemaker/select':
                 ver = (self._json_body() or {}).get('version', '')
                 if ver not in tm_versions(): self._send(400, {'error': 'version not installed'}); return
-                cfg = self._cfg(); cfg['tracemaker']['selected_version'] = ver; save_config(cfg)
+                with _cfg_rmw_lock:
+                    cfg = self._cfg(); cfg['tracemaker']['selected_version'] = ver; save_config(cfg)
                 auth_store().audit.write(self._ident['username'], self._client_ip(), 'tracemaker_select', ver, True)
                 self._send(200, {'ok': True, 'selected': ver}); return
             if path == '/api/tracemaker/update':

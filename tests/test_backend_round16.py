@@ -436,6 +436,59 @@ def test_285_corrupt_users_file_keeps_setup_and_legacy_closed():
     assert code == 401, (code, body)  # legacy sign-in does NOT auto-enable
     httpd.shutdown()
 
+
+# ------------------------------------------------------------ #286
+def test_286_cfg_cache_never_tears():
+    srv, _p, _d = _srv('s286')
+    cfgA = srv.load_config()
+    cfgB = json.loads(json.dumps(cfgA)); cfgB['llm']['model'] = 'model-B'
+    srv._atomic_write(srv.cfg_path(), json.dumps(cfgB, indent=1).encode())  # file is B; cache still holds A
+    seen = {}
+    real_loads = json.loads
+    def hooked(s, *a, **k):
+        if 'done' not in seen:
+            seen['done'] = True
+            seen['model'] = srv.load_config()['llm']['model']  # a reader interleaved into _cache_store(B)
+        return real_loads(s, *a, **k)
+    json.loads = hooked
+    try: srv._cache_store(cfgB)
+    finally: json.loads = real_loads
+    assert seen['model'] == 'model-B', seen  # never the stale A served under B's key
+    assert srv.load_config()['llm']['model'] == 'model-B'
+
+def test_286_config_rmw_does_not_clobber_token_rotation():
+    srv, _p, _d = _srv('s286')
+    entered = threading.Event(); release = threading.Event(); state = {'blocked': False}
+    orig_write = srv._atomic_write
+    def blocking_write(path, data):
+        if not state['blocked'] and path == srv.cfg_path():
+            state['blocked'] = True
+            entered.set()
+            release.wait(30)
+        return orig_write(path, data)
+    srv._atomic_write = blocking_write
+    results = {}
+    def do_config():
+        results['config'] = _req('s286', 'POST', '/api/config', {'llm': {'model': 'rmw-model'}}, token=TOKEN)
+    def do_rotate():
+        results['rotate'] = _req('s286', 'POST', '/api/token/rotate', {}, token=TOKEN)
+    try:
+        ta = threading.Thread(target=do_config); ta.start()
+        assert entered.wait(30)
+        tb = threading.Thread(target=do_rotate); tb.start()
+        tb.join(3)  # without the RMW lock the rotation completes (and is then clobbered); with it, it waits
+        release.set()
+        ta.join(30); tb.join(30)
+    finally:
+        srv._atomic_write = orig_write
+    code, body, _h = results['rotate']
+    assert code == 200, results
+    new_tok = body['auth_token']
+    code, body, _h = _req('s286', 'GET', '/api/token', token=new_tok)
+    assert code == 200, (code, body)  # the rotation survived the concurrent config save
+    code, body, _h = _req('s286', 'GET', '/api/config', token=new_tok)
+    assert body['llm']['model'] == 'rmw-model', body  # and the config save survived too
+
 if __name__ == '__main__':
     _fns = [(n, f) for n, f in sorted(globals().items()) if n.startswith('test_')]
     for _n, _f in _fns:
