@@ -550,15 +550,17 @@ def _run_auto_once(cfg, pipe, log):
     for n in long_still[:int(cfg.get('long_finish_cap', 6))]:
         try: pipe.tool_long_finish(n)
         except Exception as e: log('long_finish %s failed: %s' % (n, e))
-    # v1.5 phase (c) Stage B: signal nets STILL split are handed to
-    # the joint ILP repair in groups of up to 6 -- the selection is
-    # joint exactly where sequential greedy legs interact (shared
-    # victims, crossing corridors).
-    gate = pipe.tool_gate()
-    ilp_still = list(gate.get('split_signal_nets') or [])[:int(cfg.get('ilp_repair_cap', 0))]  # v1.9 (L2): fallback was 6 here vs 0 in config/pipeline -- ILP could run when the config never enabled it
-    for k in range(0, len(ilp_still), 6):
-        try: pipe.tool_ilp_repair(ilp_still[k:k + 6])
-        except Exception as e: log('ilp_repair %s failed: %s' % (ilp_still[k:k + 6], e))
+    # RETIRED from AUTO (pivot Phase 1 item 5, #262): the joint ILP
+    # repair stage no longer runs in the deterministic playbook.
+    # After the P-D/P-C/tabu/fallback fixes it was re-measured on
+    # the 12-call #262 census protocol (record:
+    # agent-runs/phase1-item5/RESULTS-ITEM5.md): pricing deaths
+    # 16 -> 0 and silent leg deaths 13 -> 0, but extra closures
+    # 0 -- the same 3 of 61 net instances routed. The plan's kill
+    # criterion fired. ilp_repair remains available as an
+    # LLM-invoked tool (tool schema + _dispatch above;
+    # Pipeline.tool_ilp_repair and worker cmd_ilp_repair unchanged);
+    # the ilp_repair_cap config key is now inert for AUTO.
     # Pour-net splits left by the passes (a fragmented power plane when
     # the plane layer is routable) get finish_leg attempts too: stitch
     # only heals floating pads, it cannot rejoin plane fragments.
