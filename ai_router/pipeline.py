@@ -539,6 +539,7 @@ class Pipeline:
         self.last_gate = None
         self.last_route = None
         self.deadline_hit = False  # #61: set once the shared deadline stops work
+        self.nondeterministic = False  # #302: set when a child wall-clock timeout (not the run deadline) made an outcome host-timing-dependent
         self.best_so_far_path = None  # #61: checkpoint output artifact (backend runs set this; None = hook off, e.g. local runs)
         self._best_state = {'key': None}  # #61: best run key checkpointed so far; run_auto shares this dict across its layer-law variant Pipelines
         src_copy = os.path.join(self.workdir, 'input.kicad_pcb')
@@ -2019,11 +2020,12 @@ class Pipeline:
             # #269 through the #61 channel: a finisher child hit
             # its wall-clock timeout (or a probe died verdict-
             # less), so this outcome depended on host timing --
-            # label the run non-deterministic exactly as a
-            # deadline hit is labelled (deadline_hit is what
-            # run_auto returns and run_job maps to the job's
-            # 'nondeterministic' status field).
-            self.deadline_hit = True
+            # label the run non-deterministic. #302: this sets
+            # the dedicated nondeterministic flag, NOT
+            # deadline_hit -- deadline_hit means the run's own
+            # deadline expired and gates Variant A escalation
+            # (orchestrator #241); a child timeout must not.
+            self.nondeterministic = True
             self.log('finish_leg %s: subprocess timeout (%s) in a deterministic run -- run labelled non-deterministic (#269)' % (net, ','.join(r.get('timeout_children') or ['finisher child'])))
         if r.get('status') in ('routed', 'already_connected') and os.path.exists(outp):
             prev = self.current
@@ -2052,8 +2054,9 @@ class Pipeline:
             # #293 through the #61 channel, exactly as finish_leg
             # (#269): a long_attempt child hit its 900 s wall-clock
             # timeout, so this outcome depended on host timing --
-            # label the run non-deterministic.
-            self.deadline_hit = True
+            # label the run non-deterministic (#302 flag split:
+            # nondeterministic, not deadline_hit).
+            self.nondeterministic = True
             self.log('long_finish %s: subprocess timeout (%s) in a deterministic run -- run labelled non-deterministic (#293)' % (net, ','.join(r.get('timeout_children') or ['long_attempt'])))
         if r.get('status') in ('routed', 'already_connected') and os.path.exists(outp):
             prev = self.current
@@ -2086,8 +2089,8 @@ class Pipeline:
             # #269 through the #61 channel: an ilp leg hit its
             # 600 s wall-clock timeout, so this outcome depended
             # on host timing -- label the run non-deterministic
-            # exactly as a deadline hit is labelled.
-            self.deadline_hit = True
+            # (#302 flag split: nondeterministic, not deadline_hit).
+            self.nondeterministic = True
             self.log('ilp_repair %s: subprocess timeout (%s) in a deterministic run -- run labelled non-deterministic (#269)' % (','.join(nets), ','.join(r.get('timeout_children') or ['finish_attempt'])))
         if r.get('routed') and os.path.exists(outp):
             prev = self.current
@@ -2128,8 +2131,9 @@ class Pipeline:
                     # finish_leg (#269): a heal_attempt child hit
                     # its 300 s wall-clock timeout, so this heal
                     # outcome depended on host timing -- label the
-                    # run non-deterministic.
-                    self.deadline_hit = True
+                    # run non-deterministic (#302 flag split:
+                    # nondeterministic, not deadline_hit).
+                    self.nondeterministic = True
                     self.log('heal[%s]: subprocess timeout (%s) in a deterministic run -- run labelled non-deterministic (#294)' % (net, ','.join(r.get('timeout_children') or ['heal_attempt'])))
             agg['per_net'][net or '*'] = r.get('status')
             if r.get('bridges') and os.path.exists(outp):

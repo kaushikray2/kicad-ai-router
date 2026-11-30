@@ -321,7 +321,7 @@ def run_llm(cfg, pipe, log):
         pipe._record('deadline', {'epoch': pipe._deadline_epoch(), 'hit': True})  # #61
     final = pipe.finalize()
     gate = pipe.tool_gate(final)  # v1.8.2 (#18): report the gate of the DELIVERED file
-    return {'final_board': final, 'gate': gate, 'route': _route_info(pipe), 'deadline_hit': bool(getattr(pipe, 'deadline_hit', False))}
+    return {'final_board': final, 'gate': gate, 'route': _route_info(pipe), 'deadline_hit': bool(getattr(pipe, 'deadline_hit', False)), 'nondeterministic': bool(getattr(pipe, 'nondeterministic', False)) or bool(getattr(pipe, 'deadline_hit', False))}
 
 def default_first_nets(pipe):
     summ = pipe.tool_board_summary()
@@ -437,6 +437,8 @@ def run_auto(cfg, pipe, log):
             # the delivered result was too.
             keep['deadline_hit'] = bool(res_a.get('deadline_hit')
                                         or res_b.get('deadline_hit'))
+            keep['nondeterministic'] = bool(res_a.get('nondeterministic')
+                                            or res_b.get('nondeterministic'))
             return keep
     return _run_auto_once(cfg, pipe, log)
 
@@ -631,4 +633,4 @@ def _run_auto_once(cfg, pipe, log):
     final = pipe.finalize()
     gate = pipe.tool_gate(final)  # v1.8.2 (#18): the reported gate measures the delivered file
     log('AUTO done: %s' % json.dumps({k: gate.get(k) for k in ('unconnected_total', 'pour_items', 'split_nets', 'violations_total')}))
-    return {'final_board': final, 'gate': gate, 'route': _route_info(pipe), 'deadline_hit': bool(getattr(pipe, 'deadline_hit', False))}
+    return {'final_board': final, 'gate': gate, 'route': _route_info(pipe), 'deadline_hit': bool(getattr(pipe, 'deadline_hit', False)), 'nondeterministic': bool(getattr(pipe, 'nondeterministic', False)) or bool(getattr(pipe, 'deadline_hit', False))}

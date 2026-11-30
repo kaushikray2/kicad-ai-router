@@ -29,7 +29,7 @@ timed-out probe BEHIND every completed verdict.
 (finish_attempt 300 s, finish_probe / ilp legs 600 s) or a probe
 dies verdict-less, the worker result carries 'timeout_hit'; the
 Pipeline then labels the run non-deterministic through the #61
-channel (Pipeline.deadline_hit -> run_auto result -> run_job
+channel (Pipeline.nondeterministic -> run_auto result -> run_job
 'nondeterministic') when cfg['deterministic'] is set, and does
 not label non-deterministic-mode runs.
 
@@ -97,6 +97,7 @@ def _shell(cfg):
                       'banned_layer_tracks': 0, 'split_nets': [], 'classes': {}}
     pipe.last_route = None
     pipe.deadline_hit = False
+    pipe.nondeterministic = False
     pipe.log = lambda m: None
     pipe._leg_ban_args = lambda: []
     pipe._leg_layer_args = lambda: []
@@ -108,11 +109,13 @@ def test_pipeline_labels_deterministic_run_on_timeout_hit():
     pipe = _shell({'deterministic': True})
     pipe._worker = lambda *a, **k: {'status': 'failed', 'timeout_hit': True}
     pipe.tool_finish_leg('NET')
-    assert pipe.deadline_hit is True  # the #61 channel flag
+    assert pipe.nondeterministic is True  # the #61 channel flag
+    assert pipe.deadline_hit is False  # #302: a child timeout is not a run deadline
     pipe2 = _shell({'deterministic': True})
     pipe2._worker = lambda *a, **k: {'status': 'done', 'routed': [], 'timeout_hit': True}
     pipe2.tool_ilp_repair(['NET'])
-    assert pipe2.deadline_hit is True
+    assert pipe2.nondeterministic is True
+    assert pipe2.deadline_hit is False  # #302
 
 
 def test_pipeline_no_label_without_deterministic_or_timeout():
@@ -120,10 +123,12 @@ def test_pipeline_no_label_without_deterministic_or_timeout():
     pipe._worker = lambda *a, **k: {'status': 'failed', 'timeout_hit': True}
     pipe.tool_finish_leg('NET')
     assert pipe.deadline_hit is False
+    assert pipe.nondeterministic is False
     pipe2 = _shell({'deterministic': True})  # no timeout: no label
     pipe2._worker = lambda *a, **k: {'status': 'failed'}
     pipe2.tool_finish_leg('NET')
     assert pipe2.deadline_hit is False
+    assert pipe2.nondeterministic is False
 
 
 if __name__ == '__main__':

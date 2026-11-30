@@ -234,7 +234,13 @@ def main():
             # deadline that never bound changed nothing about
             # the run and labels nothing.
             _dl = {'deadline_epoch': _deadline, 'deadline_hit': bool(res.get('deadline_hit')),
-                   'nondeterministic': bool(res.get('deadline_hit'))}
+                   'nondeterministic': bool(res.get('deadline_hit') or res.get('nondeterministic'))}
+        elif res.get('nondeterministic'):
+            # #302: no run deadline was configured, but a child
+            # wall-clock timeout made the outcome host-timing-
+            # dependent (#269) -- the job is labelled
+            # non-deterministic even without a deadline.
+            _dl = {'nondeterministic': True}
         write_status(status='done', gate={k: gate.get(k) for k in ('unconnected_total', 'pour_items', 'split_nets', 'split_signal_nets', 'split_pour_nets', 'pour_nets', 'violations_total', 'copper_violations', 'vias', 'wirelength_mm', 'banned_layer_tracks', 'banned_layer_tracks_delta', 'tracks_by_layer')}, route=res.get('route'), **_dl)  # (#196): the gate record carries the #175 delta -- selftest_status gates on it
     except Exception as e:
         import traceback; traceback.print_exc()
@@ -247,7 +253,8 @@ def main():
             # the variant Pipeline objects -- so derive the hit
             # from the deadline itself as well.
             _hit = _hit or (time.time() >= _deadline)
-            _dl = {'deadline_epoch': _deadline, 'deadline_hit': _hit, 'nondeterministic': _hit}
+            _nd = _hit or bool(getattr(locals().get('pipe'), 'nondeterministic', False))
+            _dl = {'deadline_epoch': _deadline, 'deadline_hit': _hit, 'nondeterministic': _nd}
         write_status(status='error', error=str(e)[:500], **_dl)
 
 if __name__ == '__main__':
