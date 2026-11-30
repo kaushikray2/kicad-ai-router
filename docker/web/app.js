@@ -481,7 +481,7 @@ document.addEventListener('alpine:init', () => {
     },
     async auditLoad() {
       let path = '/api/audit?limit=100';
-      if (this.auditEntries.length) path += '&before=' + encodeURIComponent(this.auditEntries[this.auditEntries.length - 1].ts);
+      if (this.auditEntries.length) path += '&before=' + encodeURIComponent(this.auditEntries[this.auditEntries.length - 1].seq);  // (#287): page on the entry sequence, not its second-granularity ts
       const r = await this.api(path, {quiet: true});
       if (!r.ok) return;
       const rows = (await r.json()).entries || [];

@@ -97,12 +97,32 @@ class AuditLog:
     def __init__(self, path):
         self.path = path
         self._lock = threading.Lock()
+        self._seq = None  # (#287): last assigned sequence; seeded lazily from the file
+
+    def _seed_seq(self):
+        # Caller holds the lock. Lines already in the file occupy
+        # sequences by position (and may carry stored seqs from a
+        # previous run); new entries continue after both.
+        n = 0; mx = 0
+        try:
+            with open(self.path, errors='replace') as f:
+                for line in f:
+                    if not line.strip(): continue
+                    n += 1
+                    try: s = json.loads(line).get('seq')
+                    except Exception: s = None
+                    if isinstance(s, int) and s > mx: mx = s
+        except OSError:
+            pass
+        self._seq = max(n, mx)
 
     def write(self, actor, ip, action, target, ok):
-        entry = {'ts': time.strftime('%Y-%m-%dT%H:%M:%S%z'), 'actor': actor or '',
-                 'ip': ip or '', 'action': action, 'target': target or '', 'ok': bool(ok)}
-        line = json.dumps(entry) + '\n'
         with self._lock:
+            if self._seq is None: self._seed_seq()
+            self._seq += 1
+            entry = {'seq': self._seq, 'ts': time.strftime('%Y-%m-%dT%H:%M:%S%z'), 'actor': actor or '',
+                     'ip': ip or '', 'action': action, 'target': target or '', 'ok': bool(ok)}
+            line = json.dumps(entry) + '\n'
             try:
                 os.makedirs(os.path.dirname(self.path), exist_ok=True)
                 if os.path.exists(self.path) and os.path.getsize(self.path) + len(line) > AUDIT_MAX_BYTES:
@@ -118,14 +138,29 @@ class AuditLog:
         if os.path.exists(self.path): os.replace(self.path, self.path + '.1')
 
     def read(self, limit=100, before=None):
-        """Newest-first entries; `before` is an exclusive ts upper bound."""
+        """Newest-first entries; `before` is an exclusive SEQUENCE
+        upper bound (#287) -- paging on the second-granularity ts
+        dropped every entry sharing the boundary second. Entries
+        written before sequences existed are numbered by their
+        1-based line position, so old files page correctly too.
+        A numeric string is accepted for `before` (the HTTP layer
+        passes query strings through); other strings are ignored."""
+        if isinstance(before, str):
+            try: before = int(before)
+            except ValueError: before = None
         if not os.path.exists(self.path): return []
         out = []
+        pos = 0
         with open(self.path, errors='replace') as f:
             for line in f:
+                if not line.strip(): continue
+                pos += 1
                 try: e = json.loads(line)
                 except Exception: continue
-                if before and not (str(e.get('ts', '')) < before): continue
+                s = e.get('seq')
+                if not isinstance(s, int): s = pos
+                e['seq'] = s
+                if before is not None and not (s < before): continue
                 out.append(e)
         if limit: out = out[-int(limit):]
         return out[::-1]

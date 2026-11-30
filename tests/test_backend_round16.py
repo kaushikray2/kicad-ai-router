@@ -489,6 +489,37 @@ def test_286_config_rmw_does_not_clobber_token_rotation():
     code, body, _h = _req('s286', 'GET', '/api/config', token=new_tok)
     assert body['llm']['model'] == 'rmw-model', body  # and the config save survived too
 
+
+# ------------------------------------------------------------ #287
+def test_287_audit_paging_uses_sequence_not_timestamps():
+    import time as _time
+    auth = _auth_mod()
+    d = tempfile.mkdtemp(prefix='air-r16-a287-')
+    log = auth.AuditLog(os.path.join(d, 'audit.jsonl'))
+    real_strftime = _time.strftime
+    _time.strftime = lambda fmt, *a: '2026-11-29T20:00:00-0500'  # every entry shares ONE timestamp
+    try:
+        for i in range(150): log.write('u', '127.0.0.1', 'act%03d' % i, '', True)
+    finally:
+        _time.strftime = real_strftime
+    page1 = log.read(limit=100)
+    assert len(page1) == 100 and page1[0]['action'] == 'act149', page1[:1]
+    page2 = log.read(limit=100, before=page1[-1].get('seq'))
+    assert len(page2) == 50 and page2[-1]['action'] == 'act000', (len(page2), page2[-1:])
+    seen = [e['action'] for e in page1 + page2]
+    assert len(set(seen)) == 150  # nothing dropped at the boundary, nothing repeated
+    # legacy lines without seq get positional sequences; new appends continue after them
+    d2 = tempfile.mkdtemp(prefix='air-r16-a287b-')
+    p2 = os.path.join(d2, 'audit.jsonl')
+    with open(p2, 'w') as f:
+        for i in range(3): f.write(json.dumps({'ts': '2026-01-01T00:00:00-0500', 'actor': 'x', 'ip': '', 'action': 'old%d' % i, 'target': '', 'ok': True}) + '\n')
+    log2 = auth.AuditLog(p2)
+    log2.write('u', '127.0.0.1', 'new0', '', True)
+    rows = log2.read()
+    assert [r['action'] for r in rows] == ['new0', 'old2', 'old1', 'old0'], rows
+    assert rows[0]['seq'] == 4 and rows[-1]['seq'] == 1, rows
+    assert log2.read(before='9999') and log2.read(before='0000') == []  # pre-seq string bounds still behave
+
 if __name__ == '__main__':
     _fns = [(n, f) for n, f in sorted(globals().items()) if n.startswith('test_')]
     for _n, _f in _fns:
