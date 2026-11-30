@@ -1105,7 +1105,13 @@ class Handler(BaseHTTPRequestHandler):
                     store.record_failure_key(_skey)
                     store.audit.write('', ip, 'setup_failed', '', False)  # (#279): failures are audited
                     self._send(401, {'error': 'invalid setup token'}); return
-                rec, err = store.create_user(req.get('username', ''), req.get('password', ''), 'admin')
+                # (#298): the first-admin create is atomic in Auth
+                # -- the users_exist() fast path above is only a
+                # shortcut; a concurrent setup that won the race
+                # turns this into a 403, never a second admin.
+                rec, err = store.create_first_admin(req.get('username', ''), req.get('password', ''))
+                if err == 'setup is not available':
+                    self._send(403, {'error': 'setup is not available'}); return
                 if err: self._send(400, {'error': err}); return
                 _old_sid = self._cookies().get('air_session')
                 if _old_sid: store.revoke_session(_old_sid)  # (#279): setup signs out any pre-existing session

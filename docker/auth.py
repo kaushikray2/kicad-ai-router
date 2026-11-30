@@ -282,6 +282,26 @@ class Auth:
             self._save_users()
             return (self._public(rec), None)
 
+    def create_first_admin(self, username, password):
+        """-> (public record, error). Atomically create the first
+        user (role admin) only if no users exist (#298): the
+        no-users check and the insert happen under one _lock
+        acquisition. /auth/setup used to check users_exist() and
+        call create_user() under separate acquisitions, so two
+        concurrent setup requests with different usernames could
+        both pass the check and mint two admins."""
+        err = validate_username(username) or validate_password(password, username)
+        if err: return (None, err)
+        with self._lock:
+            users = self._load_users()
+            if users or self._users_broken: return (None, 'setup is not available')
+            rec = {'username': username, 'role': 'admin', 'pw_hash': hash_password(password),
+                   'disabled': False, 'created': self.clock(), 'last_login': None,
+                   'must_change_pw': False}
+            users[username] = rec
+            self._save_users()
+            return (self._public(rec), None)
+
     def verify_login(self, username, password):
         """-> (public record, needs_rehash) or (None, False). Runs a
         dummy scrypt for unknown AND disabled users so timing does
