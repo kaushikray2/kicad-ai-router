@@ -469,7 +469,7 @@ SPDX-License-Identifier: GPL-3.0-or-later
             <h3 class="h6 card-title">Board preview</h3>
             <p class="mb-2 small text-body-secondary">Rendered by kicad-cli from the result board (or the input board before a result exists) and cached on the server.</p>
             <p class="mb-0 text-body-secondary" x-cloak x-show="previewErr">Preview unavailable (the render failed on the server).</p>
-            <img class="img-fluid border rounded" x-cloak x-show="!previewErr" :src="'/api/runs/' + detail.id + '/preview.svg'" :alt="'Board preview of ' + detail.board_name" @error="previewErr = true">
+            <img class="img-fluid border rounded" x-cloak x-show="!previewErr" :src="'/api/runs/' + detail.id + '/preview.svg?s=' + (detail.status || '') + '-' + (detail.finished || '')" :alt="'Board preview of ' + detail.board_name" @error="previewErr = true">
           </div></div>
           <div class="card mt-3"><div class="card-body">
             <div class="d-flex align-items-center gap-2 mb-2">

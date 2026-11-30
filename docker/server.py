@@ -449,7 +449,18 @@ def submit_job(board_bytes, pro_bytes, board_name, overrides, kind='route', dru_
     return jid, False
 
 # ------------------------------------------------------------- job preview (Phase 3)
-_preview_lock = threading.Lock()
+# (#288): preview renders serialize PER JOB, not globally -- one
+# 60 s kicad-cli render used to block every other board's preview
+# behind a single lock.
+_preview_locks = {}
+_preview_locks_guard = threading.Lock()
+
+def _preview_lock_for(jd):
+    with _preview_locks_guard:
+        lk = _preview_locks.get(jd)
+        if lk is None:
+            lk = threading.Lock(); _preview_locks[jd] = lk
+        return lk
 _PREVIEW_LAYERS = 'F.Cu,In1.Cu,In2.Cu,In3.Cu,In4.Cu,In5.Cu,In6.Cu,B.Cu,F.SilkS,B.SilkS,Edge.Cuts'
 
 def _render_board_svg(board_path, out_path):
@@ -476,7 +487,7 @@ def _preview_svg_bytes(jd):
     st = os.stat(src)
     key = {'src': os.path.basename(src), 'mtime_ns': st.st_mtime_ns, 'size': st.st_size}
     cache = os.path.join(jd, 'preview.svg'); meta_p = os.path.join(jd, 'preview.meta.json')
-    with _preview_lock:
+    with _preview_lock_for(jd):
         fresh = False
         if os.path.isfile(cache):
             try: fresh = json.load(open(meta_p)) == key

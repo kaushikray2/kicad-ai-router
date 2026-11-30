@@ -520,6 +520,37 @@ def test_287_audit_paging_uses_sequence_not_timestamps():
     assert rows[0]['seq'] == 4 and rows[-1]['seq'] == 1, rows
     assert log2.read(before='9999') and log2.read(before='0000') == []  # pre-seq string bounds still behave
 
+
+# ------------------------------------------------------------ #288
+def test_288_preview_locks_are_per_job():
+    srv, _p, data = _srv('s288')
+    def mkjob(name):
+        jd = os.path.join(data, 'runs', name); os.makedirs(jd)
+        with open(os.path.join(jd, 'input.kicad_pcb'), 'wb') as f: f.write(b'(kicad_pcb stub)')
+        return jd
+    jdA, jdB = mkjob('jobA'), mkjob('jobB')
+    entered = threading.Event(); release = threading.Event()
+    orig = srv._render_board_svg
+    def blocking_render(src, out):
+        if 'jobA' in src:
+            entered.set(); release.wait(30)
+        with open(out, 'wb') as f: f.write(b'<svg/>')
+    srv._render_board_svg = blocking_render
+    res = {}
+    def call(tag, jd): res[tag] = srv._preview_svg_bytes(jd)
+    try:
+        ta = threading.Thread(target=call, args=('A', jdA)); ta.start()
+        assert entered.wait(30)
+        tb = threading.Thread(target=call, args=('B', jdB)); tb.start()
+        tb.join(10)
+        assert not tb.is_alive(), 'job B preview blocked behind job A render (one global lock)'
+        assert res['B'][0] == b'<svg/>', res['B']
+        release.set(); ta.join(30)
+        assert res['A'][0] == b'<svg/>', res['A']
+    finally:
+        srv._render_board_svg = orig
+        release.set()
+
 if __name__ == '__main__':
     _fns = [(n, f) for n, f in sorted(globals().items()) if n.startswith('test_')]
     for _n, _f in _fns:
