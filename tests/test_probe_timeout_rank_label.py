@@ -61,26 +61,42 @@ def test_probe_rank_timeout_behind_completed_verdict():
     assert order.index('F') < order.index('T')
 
 
+class _TimeoutPopen:
+    # refs #306 migration: the worker-child paths no longer run
+    # under subprocess.run -- _run_group / _worker_child drive
+    # subprocess.Popen so a timeout can kill the whole tree. The
+    # timeout double therefore sits at the Popen seam: first
+    # communicate() raises TimeoutExpired, the post-kill
+    # communicate() returns empty output. pid is a nonexistent
+    # value so _kill_group's getpgid fails harmlessly.
+    def __init__(self, cmdline, **kw):
+        self._cmd = cmdline; self.pid = 999999999; self.returncode = None; self._calls = 0
+    def communicate(self, timeout=None):
+        self._calls += 1
+        if self._calls == 1: raise subprocess.TimeoutExpired(self._cmd, timeout or 0)
+        return ('', '')
+    def kill(self): pass
+
+
 def test_ilp_leg_timeout_marks_result():
     board = os.path.join(os.path.dirname(__file__), '..', 'docker', 'selftest', 'mapone.kicad_pcb')
     cand = {'net': 'NET', 'victims': (), 'cost': 1.0,
             'segs': [(0, 0.0, 0.0, 5.0, 0.0)], 'vias': [], 'tw': 0.25, 'vr': 0.3}
     orig_cands = w._ilp_candidates
-    orig_run = subprocess.run
+    orig_popen = subprocess.Popen
     w._ilp_candidates = lambda cur, net, diag=None: [dict(cand)]
-    def fake_run(cmdline, **kw):
-        raise subprocess.TimeoutExpired(cmdline, kw.get('timeout', 600))
-    subprocess.run = fake_run
+    subprocess.Popen = _TimeoutPopen
     try:
         out = os.path.join(tempfile.mkdtemp(), 'out.kicad_pcb')
         res = w.cmd_ilp_repair(board, out, ['NET'])
     finally:
         w._ilp_candidates = orig_cands
-        subprocess.run = orig_run
+        subprocess.Popen = orig_popen
     assert res['nets'].get('NET') == 'error', res  # #262 P-D: a dead leg is error-with-reason now, not a bare failed
     assert res.get('timeout_hit') is True, res
     legs = res['diag']['rounds'][0]['legs']
     assert legs and legs[0]['reason'] == 'timeout', legs
+
 
 
 def _shell(cfg):

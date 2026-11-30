@@ -51,6 +51,22 @@ PADS2 = ([('U1.1', 0, 0, (), None), ('U1.2', 10, 0, (), None)], ['c1', 'c2'])
 def _timeout_run(cmdline, **kw):
     raise subprocess.TimeoutExpired(cmdline, kw.get('timeout', 0))
 
+class _TimeoutPopen:
+    # refs #306 migration: the worker-child paths no longer run
+    # under subprocess.run -- _run_group / _worker_child drive
+    # subprocess.Popen so a timeout can kill the whole tree. The
+    # timeout double therefore sits at the Popen seam: first
+    # communicate() raises TimeoutExpired, the post-kill
+    # communicate() returns empty output. pid is a nonexistent
+    # value so _kill_group's getpgid fails harmlessly.
+    def __init__(self, cmdline, **kw):
+        self._cmd = cmdline; self.pid = 999999999; self.returncode = None; self._calls = 0
+    def communicate(self, timeout=None):
+        self._calls += 1
+        if self._calls == 1: raise subprocess.TimeoutExpired(self._cmd, timeout or 0)
+        return ('', '')
+    def kill(self): pass
+
 def test_long_leg_timeout_marks_result():
     orig_clusters, orig_run = w._pad_clusters, subprocess.run
     w._pad_clusters = lambda b, conn, net: PADS2
@@ -66,29 +82,30 @@ def test_long_leg_timeout_marks_result():
 
 def test_finish_attempt_timeout_children():
     w._TABU = None  # item-5 merge: isolate from the shared in-process attempt tabu (#262)
-    orig_clusters, orig_plan, orig_run = w._pad_clusters, w._plan_attempts, subprocess.run
+    orig_clusters, orig_plan, orig_popen = w._pad_clusters, w._plan_attempts, subprocess.Popen
     w._pad_clusters = lambda b, conn, net: PADS2
     w._plan_attempts = lambda board, net: (('U1.1', 0, 0, ()), ('U1.2', 10, 0, ()), [()])
-    subprocess.run = _timeout_run
+    subprocess.Popen = _TimeoutPopen
     try:
         out = os.path.join(tempfile.mkdtemp(), 'out.kicad_pcb')
         res = w.cmd_finish_leg(MAPONE, out, 'NET')
     finally:
-        w._pad_clusters, w._plan_attempts, subprocess.run = orig_clusters, orig_plan, orig_run
+        w._pad_clusters, w._plan_attempts, subprocess.Popen = orig_clusters, orig_plan, orig_popen
     assert res.get('timeout_hit') is True, res
     assert res.get('timeout_children') == ['finish_attempt'], res
 
 def test_probe_and_attempt_timeout_children():
     w._TABU = None  # item-5 merge: the previous test's failed attempt is tabu in-process (#262); this scenario starts clean
-    orig_clusters, orig_plan, orig_run = w._pad_clusters, w._plan_attempts, subprocess.run
+    orig_clusters, orig_plan, orig_run, orig_popen = w._pad_clusters, w._plan_attempts, subprocess.run, subprocess.Popen
     w._pad_clusters = lambda b, conn, net: PADS2
     w._plan_attempts = lambda board, net: (('U1.1', 0, 0, ()), ('U1.2', 10, 0, ()), [(), ('X',)])
     subprocess.run = _timeout_run
+    subprocess.Popen = _TimeoutPopen
     try:
         out = os.path.join(tempfile.mkdtemp(), 'out.kicad_pcb')
         res = w.cmd_finish_leg(MAPONE, out, 'NET', attempt_select=True)
     finally:
-        w._pad_clusters, w._plan_attempts, subprocess.run = orig_clusters, orig_plan, orig_run
+        w._pad_clusters, w._plan_attempts, subprocess.run, subprocess.Popen = orig_clusters, orig_plan, orig_run, orig_popen
     assert res.get('timeout_hit') is True, res
     assert res.get('timeout_children') == ['finish_attempt', 'finish_probe'], res
 
@@ -96,14 +113,14 @@ def test_ilp_timeout_children():
     w._TABU = None  # item-5 merge: isolate from the shared in-process attempt tabu (#262)
     cand = {'net': 'NET', 'victims': (), 'cost': 1.0,
             'segs': [(0, 0.0, 0.0, 5.0, 0.0)], 'vias': [], 'tw': 0.25, 'vr': 0.3}
-    orig_cands, orig_run = w._ilp_candidates, subprocess.run
+    orig_cands, orig_popen = w._ilp_candidates, subprocess.Popen
     w._ilp_candidates = lambda cur, net, diag=None: [dict(cand)]
-    subprocess.run = _timeout_run
+    subprocess.Popen = _TimeoutPopen
     try:
         out = os.path.join(tempfile.mkdtemp(), 'out.kicad_pcb')
         res = w.cmd_ilp_repair(MAPONE, out, ['NET'])
     finally:
-        w._ilp_candidates, subprocess.run = orig_cands, orig_run
+        w._ilp_candidates, subprocess.Popen = orig_cands, orig_popen
     assert res.get('timeout_hit') is True, res
     assert res.get('timeout_children') == ['finish_attempt'], res
 
