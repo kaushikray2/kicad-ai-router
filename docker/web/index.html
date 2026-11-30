@@ -196,10 +196,13 @@ SPDX-License-Identifier: GPL-3.0-or-later
       </div>
     </nav>
     <main class="col-md-9 col-lg-10 py-3 px-3 px-lg-4">
-      <div class="alert alert-warning d-flex align-items-center gap-2" x-cloak x-show="me && me.must_change_pw" role="alert">
-        <svg class="bi"><use href="#i-exclamation-triangle-fill"/></svg>
-        <span>Your password must be changed before it is used elsewhere.</span>
-        <button class="btn btn-sm btn-warning ms-auto" type="button" @click="openPassword()">Change password</button>
+      <!-- (#280): x-show lives on a plain wrapper -- Bootstrap's .d-flex (display:flex !important) defeats x-show's display:none on the same element. -->
+      <div x-cloak x-show="me && me.must_change_pw">
+        <div class="alert alert-warning d-flex align-items-center gap-2" role="alert">
+          <svg class="bi"><use href="#i-exclamation-triangle-fill"/></svg>
+          <span>Your password must be changed before it is used elsewhere.</span>
+          <button class="btn btn-sm btn-warning ms-auto" type="button" @click="openPassword()">Change password</button>
+        </div>
       </div>
 
       <!-- Dashboard -->
@@ -298,11 +301,14 @@ SPDX-License-Identifier: GPL-3.0-or-later
             </tr>
             <tr x-show="r.error"><td colspan="9" class="small text-danger" x-text="r.error"></td></tr>
           </template></tbody></table></div>
-        <nav class="d-flex align-items-center gap-2" aria-label="Jobs pages" x-show="jobPages() > 1">
-          <button class="btn btn-outline-secondary btn-sm" type="button" :disabled="jobPage <= 1" @click="jobPage--">Previous</button>
-          <span class="small" x-text="'Page ' + jobPage + ' of ' + jobPages()"></span>
-          <button class="btn btn-outline-secondary btn-sm" type="button" :disabled="jobPage >= jobPages()" @click="jobPage++">Next</button>
-        </nav>
+        <!-- (#280): same wrapper rule as the banner above -- x-show must not share an element with .d-flex. -->
+        <div x-cloak x-show="jobPages() > 1">
+          <nav class="d-flex align-items-center gap-2" aria-label="Jobs pages">
+            <button class="btn btn-outline-secondary btn-sm" type="button" :disabled="jobPage <= 1" @click="jobPage--">Previous</button>
+            <span class="small" x-text="'Page ' + jobPage + ' of ' + jobPages()"></span>
+            <button class="btn btn-outline-secondary btn-sm" type="button" :disabled="jobPage >= jobPages()" @click="jobPage++">Next</button>
+          </nav>
+        </div>
       </section>
 
       <!-- Settings -->

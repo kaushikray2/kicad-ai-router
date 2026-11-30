@@ -252,6 +252,10 @@ def s_dashboard_chart(expect, page, srv, ext_reqs):
     box = page.locator('#gateChart').bounding_box()
     assert box and box['height'] >= 150 and box['width'] >= 300, 'canvas box %r' % (box,)
     assert not ext_reqs, 'external requests: %r' % (ext_reqs[:3],)
+    # (#280): the must-change banner must stay hidden for an account
+    # without the flag (Bootstrap .d-flex used to defeat its x-show
+    # and show it to everyone).
+    expect(page.get_by_text('Your password must be changed')).to_be_hidden()
     # Hide + re-show the dashboard section: the chart must recover.
     nav(page, 'Jobs'); nav(page, 'Dashboard')
     page.wait_for_function(
@@ -281,6 +285,9 @@ def s_jobs_list(expect, page, srv):
     expect(jobs.get_by_text('0 jobs')).to_be_visible()
     expect(jobs.get_by_text('No jobs match.')).to_be_visible()
     page.select_option('#job_status', '')
+    # (#280): the pager must stay hidden while there is a single
+    # page of jobs (same .d-flex/x-show defect as the banner).
+    expect(page.locator("nav[aria-label='Jobs pages']")).to_be_hidden()
     shot(page, 'jobs-light')
     set_theme(page, 'dark'); shot(page, 'jobs-dark')
     set_theme(page, 'light')

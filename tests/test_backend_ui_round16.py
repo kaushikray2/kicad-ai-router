@@ -18,6 +18,16 @@ def test_288_preview_img_has_status_cache_buster():
     assert 'preview.svg?s=' in html  # the img URL must change when the job's state does
     assert 'detail.status' in html and 'detail.finished' in html
 
+
+def test_280_no_element_combines_d_flex_and_x_show():
+    # Bootstrap's .d-flex is display:flex !important and defeats
+    # Alpine's x-show display:none -- any element carrying both is
+    # always visible regardless of its x-show condition.
+    import re
+    html = re.sub(r'<!--.*?-->', '', _read('docker/web/index.html'), flags=re.S)
+    for tag in re.findall(r'<[^>]+>', html):
+        assert not ('d-flex' in tag and 'x-show' in tag), tag
+
 if __name__ == '__main__':
     fns = [v for k, v in sorted(globals().items()) if k.startswith('test_')]
     for fn in fns:
