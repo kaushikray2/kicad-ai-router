@@ -2034,6 +2034,15 @@ def _finish_attempt(board_path, out_path, net, A, Bp, simp, victims, window):
     pcbnew.SaveBoard(out_path, b)
     return {'status': 'routed', 'net': net, 'from': A[0], 'to': Bp[0], 'displaced_nets': list(victims)}
 
+# #262 P-C (Phase 1 item 5): cutset self-verification budget --
+# the soft-grid cutset search may propose at most this many victim
+# sets per plan, each verified on the hard grid before the next is
+# generated; a tried set's victims are escalated by this phi so
+# the next proposal is a genuinely alternate set.
+CUTSET_MAX_TRIES = 3
+CUTSET_PHI_ESCALATION = 100000.0
+
+
 def _plan_attempts(board_path, net, diag=None):
     # Probe one board state and return (A, Bp, attempts): the closest
     # cross-cluster pad pair and the ordered victim tuples to try.
@@ -2130,10 +2139,34 @@ def _plan_attempts(board_path, net, diag=None):
         hb, hvb, owner, via_owner, cs_nets = grid0.build_owners({net}, target=net)
         grid0.free_disc(hb, hvb, *start_xy, layers=tuple(A[3]))
         grid0.free_disc(hb, hvb, *goal_xy, layers=tuple(Bp[3]))
-        _cs_simp, cs_victims = grid0.cutset_astar(hb, hvb, owner, via_owner, start_xy, goal_xy, tuple(A[3]), tuple(Bp[3]), {v: phi_of(v) for v in cs_nets}, nets=cs_nets)
-        if cs_victims and 1 <= len(cs_victims) <= 4 and tuple(cs_victims) not in attempts:
-            attempts.append(tuple(cs_victims))
-            if diag is not None: diag['cutset_victims'] = list(cs_victims)
+        # #262 P-C: the cutset is SELF-VERIFYING. The soft-grid
+        # search proposes a victim set, but pricing re-plans on the
+        # HARD grid -- and in the #262 census 16 of 23 cutset-only
+        # net-rounds (70%) died exactly there: the proposed set was
+        # not hard-sufficient, and the net, whose only candidate it
+        # was, ended no_candidate. Now each proposed set is first
+        # verified on the hard grid (route_plan ignoring exactly
+        # that set -- the same plan _plan_path runs for pricing;
+        # verified directly below that pricing honours the victim
+        # set it is given: _plan_path builds its grid with
+        # ignore = {net} | victims). A set that fails escalates
+        # its victims' phi and the search proposes the next set,
+        # up to CUTSET_MAX_TRIES sets; only a verified set is
+        # offered as an attempt. Every try is recorded in the diag.
+        cs_phi = {v: phi_of(v) for v in cs_nets}
+        cs_tries = []
+        for _try in range(CUTSET_MAX_TRIES):
+            _cs_simp, cs_victims = grid0.cutset_astar(hb, hvb, owner, via_owner, start_xy, goal_xy, tuple(A[3]), tuple(Bp[3]), cs_phi, nets=cs_nets)
+            if not cs_victims or not (1 <= len(cs_victims) <= 4): break
+            vt = tuple(cs_victims)
+            ok = route_plan({net} | set(vt))[0] is not None
+            cs_tries.append({'victims': list(vt), 'hard_plan': bool(ok)})
+            if ok:
+                if vt not in attempts: attempts.append(vt)
+                if diag is not None: diag['cutset_victims'] = list(vt)
+                break
+            for v in vt: cs_phi[v] = cs_phi.get(v, phi_of(v)) + CUTSET_PHI_ESCALATION
+        if diag is not None and cs_tries: diag['cutset_tries'] = cs_tries
     attempts += [(c,) for _, c in singles[:3]]
     if len(singles) >= 2: attempts.append((singles[0][1], singles[1][1]))
     if len(singles) >= 3: attempts.append((singles[0][1], singles[2][1]))
@@ -2170,6 +2203,7 @@ def cmd_finish_leg(board_path, out_path, net, attempt_select=False):
     if len(pclusters) <= 1:
         return {'status': 'already_connected', 'net': net}
     attempted = False
+    tabu_all = []  # #262: (board sha, net, victims) attempts skipped this call
     wc_hit = False  # #269: set when a child's wall-clock fate -- a subprocess timeout, or a probe dying verdict-less -- decided part of this leg; reported as 'timeout_hit' so the pipeline can label a deterministic run non-deterministic (#61 channel)
     wc_kids = set()  # owner addendum on #269: WHICH child timed out ('finish_probe' / 'finish_attempt'), reported as 'timeout_children' so the ledger record distinguishes a timeout from a real deadline
     probed_all = []
@@ -2181,6 +2215,12 @@ def cmd_finish_leg(board_path, out_path, net, attempt_select=False):
         if plan is None: break
         A, Bp, attempts = plan
         last_pair = (A[0], Bp[0])
+        board_sha = _board_sha(board_in)
+        kept = []
+        for vs in attempts:
+            if _tabu_contains(board_sha, net, vs): tabu_all.append(list(vs))
+            else: kept.append(vs)
+        attempts = kept
         # v1.7: bridge-aware attempt selection -- probe each attempt
         # (child process, plan-only) and order: bridgeable first,
         # then unknown, then not-bridgeable; original price order
@@ -2244,15 +2284,19 @@ def cmd_finish_leg(board_path, out_path, net, attempt_select=False):
                 res = {'status': 'failed'}
             try: os.unlink(rpath)
             except Exception: pass
+            if res.get('timeout_hit'): wc_hit = True  # #262 P-D: the attempt coordinator's per-rung wall clock fired inside the child
             if res.get('status') == 'routed':
                 routed_res = res; board_in = out_path; round_routed = True; break
+            _tabu_add(board_sha, net, victims)  # #262: a failed attempt is never re-executed on this board state
             if res.get('status') != 'no_plan': attempted = True
         if not round_routed: break
     if routed_res is not None:
         routed_res = dict(routed_res); routed_res['attempts_probed'] = probed_all
+        if tabu_all: routed_res['tabu_skips'] = tabu_all
         if wc_hit: routed_res['timeout_hit'] = True; routed_res['timeout_children'] = sorted(wc_kids)
         return routed_res
     out_res = {'status': 'rolled_back' if attempted else 'no_path', 'net': net, 'from': last_pair[0], 'to': last_pair[1], 'attempts_probed': probed_all}
+    if tabu_all: out_res['tabu_skips'] = tabu_all
     if wc_hit: out_res['timeout_hit'] = True; out_res['timeout_children'] = sorted(wc_kids)
     return out_res
 
@@ -2304,6 +2348,104 @@ def _plan_path(board_path, net, victims, bump=0.0):
     return (None, A, Bp, simp, window, cost)
 
 
+# ------------------------------------------------------------------
+# #262 (Phase 1 item 5): the shared attempt tabu. A failed
+# (board sha256, net, victims) triple is never re-executed in the
+# same run. finish_leg and ilp_repair run as separate worker
+# processes, so the set is persisted to a JSON file the pipeline
+# passes to both (--tabu-file, one per run); with no file it is
+# process-local (still shared across the rounds of one call, and
+# across stages when a caller drives both in one process).
+TABU_FILE = None
+_TABU = None
+
+
+def _board_sha(path):
+    import hashlib
+    h = hashlib.sha256()
+    with open(path, 'rb') as f:
+        for chunk in iter(lambda: f.read(1 << 20), b''): h.update(chunk)
+    return h.hexdigest()
+
+
+def _tabu_set():
+    global _TABU
+    if _TABU is None:
+        _TABU = set()
+        if TABU_FILE and os.path.exists(TABU_FILE):
+            try:
+                for row in json.load(open(TABU_FILE)):
+                    _TABU.add((row[0], row[1], tuple(row[2])))
+            except Exception:
+                pass
+    return _TABU
+
+
+def _tabu_contains(board_sha, net, victims):
+    return (board_sha, net, tuple(victims)) in _tabu_set()
+
+
+def _tabu_add(board_sha, net, victims):
+    t = _tabu_set()
+    key = (board_sha, net, tuple(victims))
+    if key in t: return
+    t.add(key)
+    if TABU_FILE:
+        try:
+            with open(TABU_FILE, 'w') as f:
+                json.dump([[s, n, list(v)] for (s, n, v) in sorted(t)], f)
+        except Exception:
+            pass
+
+
+def _worker_child(cmdline, rpath, timeout):
+    # Run a worker child process; return (res, err). res is the
+    # child's result dict when one was written and parsed; otherwise
+    # res is None and err describes the failure ({'reason': ...,
+    # 'stderr_tail': ...}). #262 P-D: a child that dies (pcbnew
+    # degradation, crash, timeout) must never surface as a silent
+    # no-result -- callers record err in the diag/ledger.
+    import subprocess
+    try:
+        p = subprocess.run(cmdline, capture_output=True, text=True, timeout=timeout)
+    except subprocess.TimeoutExpired as e:
+        tail = e.stderr[-400:] if isinstance(e.stderr, str) else ''
+        return None, {'reason': 'timeout', 'stderr_tail': tail}
+    except Exception as e:
+        return None, {'reason': 'exception:' + type(e).__name__, 'stderr_tail': ''}
+    try:
+        with open(rpath) as f: return json.load(f), None
+    except Exception as e:
+        return None, {'reason': 'child_died:' + type(e).__name__,
+                      'returncode': p.returncode, 'stderr_tail': (p.stderr or '')[-400:]}
+
+
+def cmd_finish_attempt_once(board_path, out_path, net, victims, bump=0.0):
+    # One rung of the cmd_finish_attempt ladder, run in its OWN
+    # process (#262 P-D): the ladder's re-plans are load+mutate
+    # cycles, and this KiCad build's pcbnew degrades under repeated
+    # cycles in one process -- both ilp leg deaths sampled in the
+    # #262 census died at a bump re-plan inside a child that had
+    # already loaded the board several times, while a single-load
+    # fresh process planned the same bump cleanly. Returns a ladder
+    # verdict: {'ladder': 'early', 'result': ...} / {'ladder':
+    # 'routed', 'result': ...} / {'ladder': 'rollback'} /
+    # {'ladder': 'error', 'exception': ..., 'detail': ...}.
+    # Exceptions are reported in the verdict, never raised, so the
+    # parent always receives a structured result.
+    try:
+        early, A, Bp, simp, window, _cost = _plan_path(board_path, net, victims, bump=bump)
+    except Exception as e:
+        return {'ladder': 'error', 'exception': type(e).__name__, 'detail': str(e)[:300]}
+    if early is not None: return {'ladder': 'early', 'result': early}
+    try:
+        res = _finish_attempt(board_path, out_path, net, A, Bp, simp, tuple(victims), window)
+    except Exception as e:
+        return {'ladder': 'error', 'exception': type(e).__name__, 'detail': str(e)[:300]}
+    if res is None: return {'ladder': 'rollback'}
+    return {'ladder': 'routed', 'result': res}
+
+
 def cmd_finish_attempt(board_path, out_path, net, victims):
     # Single-attempt worker for cmd_finish_leg; runs in its own process.
     # v1.5: clearance-bump ladder, the long_finish lesson applied to
@@ -2312,16 +2454,42 @@ def cmd_finish_attempt(board_path, out_path, net, victims):
     # the 0.200 rule, post-rip), and re-planning at a larger planner
     # clearance is cheaper than discarding the victim set. A no_plan
     # at bump 0 ends the attempt (bumps only shrink the path set).
+    # #262 P-D: each rung now runs in a fresh child process
+    # (finish_attempt_once, one load+plan+attempt cycle each) --
+    # the pre-P-D ladder ran all three rungs in one child, and the
+    # bump re-plans were the measured pcbnew-degradation death
+    # site. A rung that dies returns an error-with-reason result
+    # instead of taking the whole attempt down silently.
+    import tempfile
     for bump in (0.0, 0.05, 0.10):
-        early, A, Bp, simp, window, _cost = _plan_path(board_path, net, victims, bump=bump)
-        if early is not None:
+        fd, rpath = tempfile.mkstemp(suffix='.json'); os.close(fd)
+        cmdline = [sys.executable, os.path.abspath(__file__), 'finish_attempt_once',
+                   '--board', board_path, '--out', out_path, '--net', net,
+                   '--victims', ','.join(victims), '--bump', str(bump), '--result', rpath]
+        if NO_TRACKS_ON_RAW is not None: cmdline += ['--no-tracks-on', NO_TRACKS_ON_RAW]  # v1.11.2 (#104): forward an explicit '' too
+        if LAYER_COST_RAW: cmdline += ['--layer-cost', LAYER_COST_RAW]
+        if SKELETON_ON: cmdline += ['--skeleton']
+        wrap, err = _worker_child(cmdline, rpath, timeout=600)
+        try: os.unlink(rpath)
+        except Exception: pass
+        if err is not None:
+            out = {'status': 'error', 'net': net, 'reason': err['reason']}
+            if err.get('stderr_tail'): out['stderr_tail'] = err['stderr_tail']
+            if err['reason'] == 'timeout': out['timeout_hit'] = True
+            return out
+        if wrap.get('ladder') == 'error':
+            return {'status': 'error', 'net': net,
+                    'exception': wrap.get('exception'), 'detail': wrap.get('detail')}
+        if wrap.get('ladder') == 'early':
+            early = wrap['result']
             if early.get('status') == 'no_plan' and bump == 0.0: return early
             if early.get('status') != 'no_plan': return early
             return {'status': 'failed', 'net': net}
-        res = _finish_attempt(board_path, out_path, net, A, Bp, simp, tuple(victims), window)
-        if res is not None:
+        if wrap.get('ladder') == 'routed':
+            res = wrap['result']
             if bump: res = dict(res); res['clr_bump'] = bump
             return res
+        # 'rollback' -> next rung
     return {'status': 'failed', 'net': net}
 
 
@@ -3733,7 +3901,8 @@ def _ilp_diag_totals(diag_rounds):
     t = {'generation_events': 0, 'plan_ok': 0, 'plan_none': {}, 'plan_exception': 0,
          'attempts_offered': 0, 'attempts_priced': 0, 'attempts_dropped': {},
          'candidates': 0, 'legs_executed': 0, 'legs_by_outcome': {},
-         'legs_no_result': {}, 'not_selected': {}}
+         'legs_no_result': {}, 'legs_error': {}, 'not_selected': {},
+         'cutset_tries': 0, 'cutset_hard_failures': 0, 'tabu_dropped': 0}
     for rd in diag_rounds:
         for nd in rd['generation'].values():
             t['generation_events'] += 1
@@ -3745,7 +3914,11 @@ def _ilp_diag_totals(diag_rounds):
                 r = nd.get('plan_reason') or 'unknown'
                 t['plan_none'][r] = t['plan_none'].get(r, 0) + 1
             t['attempts_offered'] += nd.get('attempts', 0)
+            for ct in (nd.get('cutset_tries') or []):
+                t['cutset_tries'] += 1
+                if not ct.get('hard_plan'): t['cutset_hard_failures'] += 1
             t['attempts_priced'] += nd.get('priced', 0)
+            t['tabu_dropped'] += nd.get('tabu_dropped', 0)
             for k, v in (nd.get('dropped') or {}).items():
                 t['attempts_dropped'][k] = t['attempts_dropped'].get(k, 0) + v
         t['candidates'] += rd['candidates']
@@ -3758,6 +3931,9 @@ def _ilp_diag_totals(diag_rounds):
             if oc == 'no_result':
                 r = leg.get('reason') or 'unknown'
                 t['legs_no_result'][r] = t['legs_no_result'].get(r, 0) + 1
+            if oc == 'error':
+                r = leg.get('reason') or 'unspecified'
+                t['legs_error'][r] = t['legs_error'].get(r, 0) + 1
     return t
 
 
@@ -3783,10 +3959,18 @@ def cmd_ilp_repair(board_path, out_path, nets):
                  'solver': None, 'selected': 0, 'selected_nets': [],
                  'not_selected': {}, 'legs': []}
         diag_rounds.append(rdiag)
+        sha_round = _board_sha(cur)
         for net in nets:
             if results.get(net) == 'routed': continue
             nd = {}
             cs = _ilp_candidates(cur, net, diag=nd)
+            if cs:
+                kept = []
+                for c in cs:
+                    if _tabu_contains(sha_round, net, c['victims']):
+                        nd['tabu_dropped'] = nd.get('tabu_dropped', 0) + 1
+                    else: kept.append(c)
+                cs = kept
             rdiag['generation'][net] = nd
             cand_counts[net] = len(cs)
             if not cs and net not in results: results[net] = 'no_candidate'
@@ -3814,7 +3998,11 @@ def cmd_ilp_repair(board_path, out_path, nets):
                 rdiag['not_selected'][net] = 'compatible_available' if compat else 'all_conflicted'
         if not sel: break
         progressed = False
-        for i in sorted(sel, key=lambda k: all_cands[k]['cost']):
+        def _exec_leg(i, fallback=False):
+            # Execute candidate i's leg on the current board;
+            # record the leg in the round diag, update results/cur/
+            # progressed, tabu a failure. Returns the leg result.
+            nonlocal cur, progressed
             cand = all_cands[i]
             fd, rpath = tempfile.mkstemp(suffix='.json'); os.close(fd)
             # v1.8.2 (#14): unique leg output -- reusing one path made
@@ -3829,23 +4017,63 @@ def cmd_ilp_repair(board_path, out_path, nets):
             if SKELETON_ON: cmdline += ['--skeleton']
             leg = {'net': cand['net'], 'victims': list(cand['victims']),
                    'cost': cand['cost'], 'outcome': None, 'reason': None}
-            try:
-                subprocess.run(cmdline, capture_output=True, text=True, timeout=600)
-                res = json.load(open(rpath))
+            if fallback: leg['fallback'] = True
+            leg_board = cur
+            res, err = _worker_child(cmdline, rpath, timeout=600)
+            if err is not None:
+                # #262 P-D: a dead leg child is an error WITH a
+                # reason and its stderr tail in the taxonomy, never
+                # a silent no_result.
+                res = {'status': 'error'}
+                leg['outcome'] = 'error'; leg['reason'] = err['reason']
+                if err.get('stderr_tail'): leg['stderr_tail'] = err['stderr_tail']
+            else:
                 leg['outcome'] = res.get('status')
                 if res.get('clr_bump'): leg['clr_bump'] = res['clr_bump']
-            except subprocess.TimeoutExpired:
-                res = {'status': 'failed'}
-                leg['outcome'] = 'no_result'; leg['reason'] = 'timeout'
-            except Exception as e:
-                res = {'status': 'failed'}
-                leg['outcome'] = 'no_result'; leg['reason'] = 'exception:' + type(e).__name__
+                if res.get('status') == 'error':
+                    # A structured error from the child itself
+                    # (finish_attempt reports reason/exception):
+                    # surface it in the taxonomy. A bare error
+                    # status (e.g. plan early-exit) keeps reason
+                    # None, as before.
+                    if res.get('reason'): leg['reason'] = res['reason']
+                    elif res.get('exception'): leg['reason'] = 'exception:' + res['exception']
+                    if res.get('stderr_tail'): leg['stderr_tail'] = res['stderr_tail']
             rdiag['legs'].append(leg)
             try: os.unlink(rpath)
             except Exception: pass
             results[cand['net']] = res.get('status')
             if res.get('status') == 'routed':
                 cur = tmp_out; progressed = True
+            else:
+                _tabu_add(_board_sha(leg_board), cand['net'], cand['victims'])  # #262: failed triples are never re-executed
+            return res
+        executed = set()
+        routed_idx = set()
+        for i in sorted(sel, key=lambda k: all_cands[k]['cost']):
+            executed.add(i)
+            res = _exec_leg(i)
+            if res.get('status') == 'routed':
+                routed_idx.add(i); continue
+            # #262 (Phase 1 item 5): next-candidate fallback -- a
+            # failed selected leg no longer ends the net's round.
+            # Try the net's remaining candidates in cost order,
+            # skipping any that conflict (the #265 victim-net rule
+            # included, via the shared conflict graph) with a leg
+            # already routed this round or with a selected leg
+            # still pending, and any the tabu has recorded.
+            for j in sorted((j for j in range(len(all_cands))
+                             if all_cands[j]['net'] == all_cands[i]['net'] and j not in executed),
+                            key=lambda k: all_cands[k]['cost']):
+                if conflicts[j] & routed_idx: continue
+                if conflicts[j] & {s for s in sel if s not in executed}: continue
+                if _tabu_contains(_board_sha(cur), all_cands[j]['net'], all_cands[j]['victims']):
+                    rdiag['fallback_tabu_skips'] = rdiag.get('fallback_tabu_skips', 0) + 1
+                    continue
+                executed.add(j)
+                res2 = _exec_leg(j, fallback=True)
+                if res2.get('status') == 'routed':
+                    routed_idx.add(j); break
         if not progressed: break
     if cur != board_path:
         import shutil; shutil.copy(cur, out_path)
@@ -4231,6 +4459,8 @@ def main():
     ap.add_argument('--attempt-select', action='store_true')
     ap.add_argument('--fast', action='store_true')
     ap.add_argument('--margin', type=float, default=6.0)
+    ap.add_argument('--bump', type=float, default=0.0)  # #262 P-D: finish_attempt_once ladder rung
+    ap.add_argument('--tabu-file')  # #262: shared finish_leg/ilp_repair attempt tabu (JSON)
     ap.add_argument('--locks')
     ap.add_argument('--fx', type=float); ap.add_argument('--fy', type=float)
     ap.add_argument('--tx', type=float); ap.add_argument('--ty', type=float)
@@ -4254,6 +4484,9 @@ def main():
     if a.skeleton:
         global SKELETON_ON
         SKELETON_ON = True
+    if getattr(a, 'tabu_file', None):
+        global TABU_FILE
+        TABU_FILE = a.tabu_file
     if a.cmd == 'summary': res = cmd_summary(a.board, fast=getattr(a, 'fast', False))
     elif a.cmd == 'scorecard': res = cmd_scorecard(a.board)
     elif a.cmd == 'skeleton': res = cmd_skeleton(a.board)
@@ -4261,7 +4494,14 @@ def main():
     elif a.cmd == 'strip': res = cmd_strip(a.board, a.out)
     elif a.cmd == 'finish_leg': res = _with_yield(lambda: cmd_finish_leg(a.board, a.out, a.net, attempt_select=bool(getattr(a, 'attempt_select', False))), lambda r: r.get('status') not in ('routed', 'already_connected'))
     elif a.cmd == 'finish_probe': res = cmd_finish_probe(a.board, a.net, tuple(v for v in (a.victims or '').split(',') if v))
-    elif a.cmd == 'finish_attempt': res = cmd_finish_attempt(a.board, a.out, a.net, [v for v in (a.victims or '').split(',') if v])
+    elif a.cmd == 'finish_attempt':
+        # #262 P-D: a dying leg child must still write a structured
+        # error result -- the parent's taxonomy reads the result file.
+        try: res = cmd_finish_attempt(a.board, a.out, a.net, [v for v in (a.victims or '').split(',') if v])
+        except Exception as e: res = {'status': 'error', 'exception': type(e).__name__, 'detail': str(e)[:300]}
+    elif a.cmd == 'finish_attempt_once':
+        try: res = cmd_finish_attempt_once(a.board, a.out, a.net, [v for v in (a.victims or '').split(',') if v], bump=a.bump)
+        except Exception as e: res = {'ladder': 'error', 'exception': type(e).__name__, 'detail': str(e)[:300]}
     elif a.cmd == 'long_leg': res = _with_yield(lambda: cmd_long_leg(a.board, a.out, a.net), lambda r: r.get('status') not in ('routed', 'already_connected'))
     elif a.cmd == 'long_attempt': res = cmd_long_attempt(a.board, a.out, a.net)
     elif a.cmd == 'ilp_repair': res = _with_yield(lambda: cmd_ilp_repair(a.board, a.out, [n for n in (a.nets or '').split(',') if n]), lambda r: not r.get('routed'))

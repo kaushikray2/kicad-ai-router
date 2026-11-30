@@ -2015,7 +2015,7 @@ class Pipeline:
         before = self.last_gate if self.last_gate is not None else self.tool_gate()
         kb = _accept_key(before)
         extra = ['--attempt-select'] if self.cfg.get('attempt_select') else []
-        r = self._worker('finish_leg', '--board', self.current, '--out', outp, '--net', net, *self._leg_ban_args(), *extra, *self._leg_layer_args(), *self._leg_skeleton_args())
+        r = self._worker('finish_leg', '--board', self.current, '--out', outp, '--net', net, '--tabu-file', os.path.join(self.workdir, 'attempt-tabu.json'), *self._leg_ban_args(), *extra, *self._leg_layer_args(), *self._leg_skeleton_args())  # #262: tabu file shared with ilp_repair for this run
         if r.get('timeout_hit') and self.cfg.get('deterministic'):
             # #269 through the #61 channel: a finisher child hit
             # its wall-clock timeout (or a probe died verdict-
@@ -2084,7 +2084,7 @@ class Pipeline:
         outp = self._out('ilprepair')
         before = self.last_gate if self.last_gate is not None else self.tool_gate()
         kb = _accept_key(before)
-        r = self._worker('ilp_repair', '--board', self.current, '--out', outp, '--nets', ','.join(nets), *self._leg_ban_args(), *self._leg_layer_args(), *self._leg_skeleton_args())
+        r = self._worker('ilp_repair', '--board', self.current, '--out', outp, '--nets', ','.join(nets), '--tabu-file', os.path.join(self.workdir, 'attempt-tabu.json'), *self._leg_ban_args(), *self._leg_layer_args(), *self._leg_skeleton_args())  # #262: tabu file shared with finish_leg for this run
         if r.get('timeout_hit') and self.cfg.get('deterministic'):
             # #269 through the #61 channel: an ilp leg hit its
             # 600 s wall-clock timeout, so this outcome depended

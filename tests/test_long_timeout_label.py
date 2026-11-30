@@ -65,6 +65,7 @@ def test_long_leg_timeout_marks_result():
     assert res.get('timeout_children') == ['long_attempt'], res
 
 def test_finish_attempt_timeout_children():
+    w._TABU = None  # item-5 merge: isolate from the shared in-process attempt tabu (#262)
     orig_clusters, orig_plan, orig_run = w._pad_clusters, w._plan_attempts, subprocess.run
     w._pad_clusters = lambda b, conn, net: PADS2
     w._plan_attempts = lambda board, net: (('U1.1', 0, 0, ()), ('U1.2', 10, 0, ()), [()])
@@ -78,6 +79,7 @@ def test_finish_attempt_timeout_children():
     assert res.get('timeout_children') == ['finish_attempt'], res
 
 def test_probe_and_attempt_timeout_children():
+    w._TABU = None  # item-5 merge: the previous test's failed attempt is tabu in-process (#262); this scenario starts clean
     orig_clusters, orig_plan, orig_run = w._pad_clusters, w._plan_attempts, subprocess.run
     w._pad_clusters = lambda b, conn, net: PADS2
     w._plan_attempts = lambda board, net: (('U1.1', 0, 0, ()), ('U1.2', 10, 0, ()), [(), ('X',)])
@@ -91,6 +93,7 @@ def test_probe_and_attempt_timeout_children():
     assert res.get('timeout_children') == ['finish_attempt', 'finish_probe'], res
 
 def test_ilp_timeout_children():
+    w._TABU = None  # item-5 merge: isolate from the shared in-process attempt tabu (#262)
     cand = {'net': 'NET', 'victims': (), 'cost': 1.0,
             'segs': [(0, 0.0, 0.0, 5.0, 0.0)], 'vias': [], 'tw': 0.25, 'vr': 0.3}
     orig_cands, orig_run = w._ilp_candidates, subprocess.run

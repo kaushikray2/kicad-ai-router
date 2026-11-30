@@ -77,7 +77,7 @@ def test_ilp_leg_timeout_marks_result():
     finally:
         w._ilp_candidates = orig_cands
         subprocess.run = orig_run
-    assert res['nets'].get('NET') == 'failed', res
+    assert res['nets'].get('NET') == 'error', res  # #262 P-D: a dead leg is error-with-reason now, not a bare failed
     assert res.get('timeout_hit') is True, res
     legs = res['diag']['rounds'][0]['legs']
     assert legs and legs[0]['reason'] == 'timeout', legs
