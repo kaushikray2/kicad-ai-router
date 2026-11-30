@@ -37,7 +37,7 @@ def test_config_page_wires_layer_cost():
     js = open(os.path.join(root, 'docker', 'web', 'app.js')).read()
     assert 'id="rt_cost"' in html                                   # the field exists
     assert 'x-model="form.cost"' in html                            # bound to the form model
-    assert 'this.form.cost = c.routing.layer_cost || \'\';' in js    # populated on load
+    assert 'this.form.cost = rt.layer_cost || \'\';' in js    # populated on load
     assert 'layer_cost: this.form.cost,' in js                      # sent on save
     server = open(os.path.join(root, 'docker', 'server.py')).read()
     assert "'layer_cost'" in server                                # persisted by /api/config

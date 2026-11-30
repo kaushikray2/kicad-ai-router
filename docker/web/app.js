@@ -20,12 +20,13 @@ SPDX-License-Identifier: GPL-3.0-or-later
 */
 /* AI Router backend web UI (Phases 2-3, backend-ui). Alpine.js app;
    every dynamic string reaches the DOM through x-text (never an
-   HTML binding), and provenance text goes through prov() -- the same
-   join-then-escape discipline the legacy page used (#197). */
+   HTML binding), and provenance text goes through prov() -- the
+   line-join the legacy page used (#197); x-text itself supplies
+   the safety the legacy page got from esc() (#283). */
 'use strict';
 
 function esc(s){ return String(s == null ? '' : s).replace(/[&<>"']/g, function(c){ return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]; }); }
-function prov(s){ return esc(String(s == null ? '' : s).replace(/\s*\r?\n\s*/g, ' | ')); }  // (#197): provenance is multi-line text from an engine archive's PROVENANCE.txt -- join lines like the dialog does, then escape like everything else
+function prov(s){ return String(s == null ? '' : s).replace(/\s*\r?\n\s*/g, ' | '); }  // (#197, #283): provenance is multi-line text from an engine archive's PROVENANCE.txt -- join lines like the dialog does. NO esc(): every prov() binding is x-text, which never parses HTML; escaping here double-escapes (an & in the text showed as &amp;)
 function fmtBytes(n){ if (n === undefined || n === null) return '—'; const u = ['B','KB','MB','GB','TB']; let i = 0; let v = Number(n); while (v >= 1024 && i < u.length - 1) { v /= 1024; i++; } return v.toFixed(v >= 100 || i === 0 ? 0 : 1) + ' ' + u[i]; }
 function fmtUptime(s){ if (s === undefined || s === null) return '—'; s = Number(s); const d = Math.floor(s / 86400), h = Math.floor(s % 86400 / 3600), m = Math.floor(s % 3600 / 60); return (d ? d + 'd ' : '') + h + 'h ' + m + 'm'; }
 function fmtTime(s){ return s ? String(s).replace('T', ' ').slice(0, 19) : '—'; }
@@ -73,7 +74,7 @@ document.addEventListener('alpine:init', () => {
     newUser: {username: '', password: '', role: 'viewer'}, secMsg: '', secOk: true,
     userPwForm: {username: '', password: ''}, userPwError: '',
     tokenMasked: '', rotatedToken: '', rotateText: '',
-    hostsText: '', legacyChoice: 'auto', notices: '', acctMsg: '', acctOk: true,
+    hostsText: '', legacyChoice: 'auto', proxyChoice: false, cookieChoice: false, notices: '', acctMsg: '', acctOk: true,
 
     async init() {
       try { const t = window.localStorage.getItem('air-theme'); if (t === 'dark' || t === 'light') this.theme = t; } catch (e) {}
@@ -231,10 +232,10 @@ document.addEventListener('alpine:init', () => {
       this.form.maxPasses = (rt.max_passes === undefined ? 4 : rt.max_passes);
       this.form.work = (rt.work === undefined ? 40000000 : rt.work);
       this.form.ban = rt.no_tracks_on || '';
-      this.form.cost = c.routing.layer_cost || '';
+      this.form.cost = rt.layer_cost || '';
       this.form.strip = !!rt.strip_existing;
-      this.form.det = !!c.routing.deterministic;
-      this.form.roo = !!c.routing.route_open_only;
+      this.form.det = !!rt.deterministic;
+      this.form.roo = !!rt.route_open_only;
       this.advLoaded = {}; this.advForm = {};
       for (const k of this.advKeys) {
         const v = rt[k.key];
@@ -475,6 +476,8 @@ document.addEventListener('alpine:init', () => {
         this.hostsText = (c.allowed_hosts || []).join('\n');
         const lv = (c.auth || {}).legacy_token_login;
         this.legacyChoice = (lv === null || lv === undefined) ? 'auto' : (lv ? 'on' : 'off');
+        this.proxyChoice = !!(c.auth || {}).trust_proxy;
+        this.cookieChoice = !!(c.auth || {}).cookie_secure;
       }
       this.auditEntries = []; this.auditMore = false;
       await this.auditLoad();
@@ -553,7 +556,7 @@ document.addEventListener('alpine:init', () => {
     async secAccessSave() {
       const hosts = this.hostsText.split('\n').map(s => s.trim()).filter(s => s.length);
       const lv = this.legacyChoice === 'auto' ? null : this.legacyChoice === 'on';
-      const r = await this.api('/api/config', {method: 'POST', body: JSON.stringify({allowed_hosts: hosts, auth: {legacy_token_login: lv}}), quiet: true});
+      const r = await this.api('/api/config', {method: 'POST', body: JSON.stringify({allowed_hosts: hosts, auth: {legacy_token_login: lv, trust_proxy: this.proxyChoice, cookie_secure: this.cookieChoice}}), quiet: true});
       const j = await r.json().catch(() => ({}));
       this.secOk = r.ok;
       this.secMsg = r.ok ? 'Access settings saved.' : ((j.field ? j.field + ': ' : '') + (j.error || 'Save failed'));

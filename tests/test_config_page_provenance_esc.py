@@ -59,14 +59,22 @@ def test_provenance_never_interpolated_raw():
     # the fields rendered beside the provenance are text-bound too
     assert 'x-text="v.version"' in html and 'x-text="health.backend_version || ' in html
 
-def test_prov_joins_lines_then_escapes():
+def test_prov_joins_lines_without_escaping():
+    # Round 16 (#283): the migration paragraph above predates the
+    # audit finding -- prov() output reaches the DOM ONLY through
+    # x-text, which never parses HTML, so esc() inside prov()
+    # DOUBLE-escapes (a literal & rendered as &amp;). The safety
+    # intent is unchanged and is what the assertions prove: prov()
+    # joins lines and does not escape, its bindings are x-text
+    # (test above), and no HTML-binding mechanism exists anywhere
+    # in docker/web (test above: no x-html, no innerHTML).
     src = _src(JS)
     m = re.search(r'function prov\(s\)\{[^}]+\}', src)
     assert m, 'prov() missing'
     body = m.group(0)
-    assert "' | '" in body and 'esc(' in body
+    assert "' | '" in body and 'esc(' not in body
 
 if __name__ == '__main__':
     test_provenance_never_interpolated_raw()
-    test_prov_joins_lines_then_escapes()
+    test_prov_joins_lines_without_escaping()
     print('config page provenance esc OK')

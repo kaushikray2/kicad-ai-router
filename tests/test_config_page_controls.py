@@ -48,8 +48,10 @@ def test_controls_exist():
 def test_load_and_save_wiring():
     # populated from the loaded config on load (was:
     # getElementById('rt_det').checked=!!c.routing.deterministic)
-    assert 'this.form.det = !!c.routing.deterministic;' in JS
-    assert 'this.form.roo = !!c.routing.route_open_only;' in JS
+    # (#283): loadConfig reads the defaulted rt object, not
+    # c.routing.* -- the assertions follow the fix.
+    assert 'this.form.det = !!rt.deterministic;' in JS
+    assert 'this.form.roo = !!rt.route_open_only;' in JS
     # sent on save (was: deterministic:document.getElementById(...))
     assert 'deterministic: this.form.det,' in JS
     assert 'route_open_only: this.form.roo' in JS

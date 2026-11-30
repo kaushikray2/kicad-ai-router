@@ -48,6 +48,26 @@ def test_282_users_table_formats_epoch_timestamps():
     assert "u.last_login ? fmtEpoch(u.last_login) : 'never'" in html
     assert 'x-text="u.created ||' not in html and 'x-text="u.last_login ||' not in html  # the raw bindings are gone
 
+
+def test_283_bundle_jobs_template_security_toggles_prov_loadconfig():
+    import re
+    html = _read('docker/web/index.html'); js = _read('docker/web/app.js')
+    # (a) the jobs x-for template has ONE root row; the error rides inside it
+    m = re.search(r'<template x-for="r in pagedJobs\(\)"[^>]*>(.*?)</template>', html, re.S)
+    assert m, 'jobs template missing'
+    assert m.group(1).count('<tr') == 1 and 'x-text="r.error"' in m.group(1), m.group(1)[:160]
+    # (b) the Security access card exposes the trust_proxy / cookie_secure toggles
+    assert 'id="sec_proxy"' in html and 'x-model="proxyChoice"' in html
+    assert 'id="sec_cookie"' in html and 'x-model="cookieChoice"' in html
+    assert 'trust_proxy: this.proxyChoice' in js and 'cookie_secure: this.cookieChoice' in js
+    assert 'this.proxyChoice = !!' in js and 'this.cookieChoice = !!' in js
+    # (c) prov() joins lines WITHOUT escaping (its bindings are x-text; esc double-escapes)
+    pm = re.search(r'function prov\(s\)\{[^}]+\}', js)
+    assert pm and "' | '" in pm.group(0) and 'esc(' not in pm.group(0), pm.group(0) if pm else None
+    # (d) loadConfig reads the defaulted rt object, never c.routing.* directly
+    assert js.count('c.routing') == 1, js.count('c.routing')
+    assert 'rt.layer_cost' in js and 'rt.deterministic' in js and 'rt.route_open_only' in js
+
 if __name__ == '__main__':
     fns = [v for k, v in sorted(globals().items()) if k.startswith('test_')]
     for fn in fns:

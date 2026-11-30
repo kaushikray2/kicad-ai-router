@@ -286,7 +286,7 @@ SPDX-License-Identifier: GPL-3.0-or-later
           <thead><tr><th>Board</th><th>Kind</th><th>Status</th><th>Unconnected</th><th>Split nets</th><th>Copper viol.</th><th>Banned-layer Δ</th><th>Created</th><th class="text-end">Actions</th></tr></thead>
           <tbody><template x-for="r in pagedJobs()" :key="r.id">
             <tr>
-              <td x-text="r.board_name"></td><td x-text="r.kind"></td>
+              <td><span x-text="r.board_name"></span><div class="small text-danger" x-cloak x-show="r.error" x-text="r.error"></div></td><td x-text="r.kind"></td>
               <td><span class="badge" :class="statusBadge(r.status)" x-text="r.status"></span></td>
               <td x-text="gateNum(r, 'unconnected_total')"></td>
               <td x-text="gateSplits(r)"></td>
@@ -299,7 +299,6 @@ SPDX-License-Identifier: GPL-3.0-or-later
                 <button class="btn btn-outline-danger btn-sm" type="button" x-show="(r.status === 'queued' || r.status === 'running') && can('operator')" @click="jobCancelAsk(r)"><svg class="bi"><use href="#i-x-lg"/></svg> cancel</button>
               </td>
             </tr>
-            <tr x-show="r.error"><td colspan="9" class="small text-danger" x-text="r.error"></td></tr>
           </template></tbody></table></div>
         <!-- (#280): same wrapper rule as the banner above -- x-show must not share an element with .d-flex. -->
         <div x-cloak x-show="jobPages() > 1">
@@ -609,6 +608,10 @@ SPDX-License-Identifier: GPL-3.0-or-later
                 <option value="on">Always on</option>
                 <option value="off">Off</option>
               </select></div>
+            <div class="form-check mb-2"><input class="form-check-input" type="checkbox" id="sec_proxy" x-model="proxyChoice">
+              <label class="form-check-label" for="sec_proxy">Trust proxy headers (X-Forwarded-For) — only when a reverse proxy in front sets them</label></div>
+            <div class="form-check mb-3"><input class="form-check-input" type="checkbox" id="sec_cookie" x-model="cookieChoice">
+              <label class="form-check-label" for="sec_cookie">Secure session cookies (HTTPS only) — turn on when the UI is served over HTTPS</label></div>
             <button class="btn btn-primary" type="button" @click="secAccessSave()" :disabled="busy"><svg class="bi"><use href="#i-floppy"/></svg> Save access settings</button>
           </div></div>
           <div class="card"><div class="card-body">
