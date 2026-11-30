@@ -175,6 +175,44 @@ def test_274_must_change_pw_enforced_server_side():
     code, body, _h = _req('s274', 'GET', '/api/users', cookie=ck2)
     assert code == 200, (code, body)  # flag cleared: full access restored
 
+
+# ------------------------------------------------------------ #275
+def test_275_trust_proxy_uses_forwarded_for():
+    ck1, csrf1 = _setup_admin('s275a')
+    code, body, _h = _req('s275a', 'POST', '/api/config', {'auth': {'trust_proxy': True}}, cookie=ck1, csrf=csrf1)
+    assert code == 200, (code, body)
+    for i in range(5):
+        code, body, _sid = _login('s275a', 'ghost', 'nope password', headers={'X-Forwarded-For': '10.0.0.99'})
+        assert code == 401, (code, body)
+    code, body, sid = _login('s275a', 'admin1', 'admin password 1', headers={'X-Forwarded-For': '10.0.0.5'})
+    assert code == 200 and sid, (code, body)  # a different proxied client is NOT locked out
+    _s, _p, data = _srv('s275a')
+    audit = open(os.path.join(data, 'logs', 'audit.jsonl')).read()
+    assert '"ip": "10.0.0.99"' in audit, audit  # audit records the real client, not the proxy
+
+def test_275_forwarded_for_ignored_without_trust_proxy():
+    _setup_admin('s275b')
+    for i in range(5):
+        code, body, _sid = _login('s275b', 'ghost', 'nope password', headers={'X-Forwarded-For': '10.0.0.99'})
+        assert code == 401, (code, body)
+    code, body, _sid = _login('s275b', 'admin1', 'admin password 1')
+    assert code == 429, (code, body)  # trust off: header ignored, the shared socket IP is locked (unchanged behaviour)
+
+# ------------------------------------------------------------ #276
+def test_276_ipv6_literal_host_accepted():
+    _s, port, _d = _srv('s276')
+    def raw_host(host):
+        conn = http.client.HTTPConnection('127.0.0.1', port, timeout=30)
+        conn.putrequest('GET', '/health', skip_host=True)
+        conn.putheader('Host', host)
+        conn.endheaders()
+        r = conn.getresponse(); r.read(); conn.close()
+        return r.status
+    assert raw_host('[::1]:%d' % port) == 200  # IPv6 literal with port
+    assert raw_host('[::1]') == 200            # IPv6 literal without port
+    assert raw_host('127.0.0.1:%d' % port) == 200  # IPv4 control
+    assert raw_host('evil.example.com') == 403     # unknown host still refused
+
 if __name__ == '__main__':
     _fns = [(n, f) for n, f in sorted(globals().items()) if n.startswith('test_')]
     for _n, _f in _fns:

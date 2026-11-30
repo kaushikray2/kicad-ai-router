@@ -684,6 +684,16 @@ class Handler(BaseHTTPRequestHandler):
         return host in local_ips() or host in (self._cfg().get('allowed_hosts') or [])
 
     def _client_ip(self):
+        # (#275): behind a trusted proxy (the Caddy HTTPS profile)
+        # every request arrives from the proxy's own address, so
+        # throttling and audit would share ONE identity for the
+        # whole LAN. When auth.trust_proxy is set, the client is
+        # the right-most X-Forwarded-For entry -- the one the
+        # closest proxy appended. Without trust_proxy the header
+        # is ignored, exactly as before.
+        if self._auth_cfg().get('trust_proxy'):
+            parts = [x.strip() for x in (self.headers.get('X-Forwarded-For') or '').split(',') if x.strip()]
+            if parts: return parts[-1]
         return self.client_address[0] if self.client_address else ''
 
     def _auth_cfg(self):

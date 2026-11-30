@@ -315,7 +315,12 @@ For a public DNS name, remove `tls internal` from
 certificate instead. Behind the proxy, set
 `auth.trust_proxy: true` and `auth.cookie_secure: true` in the
 backend config (Security page or `config.json`) so the backend
-honours `X-Forwarded-Proto` and marks session cookies `Secure`.
+honours `X-Forwarded-Proto`, uses `X-Forwarded-For` for login
+throttling and audit, and marks session cookies `Secure`.
+Also add the site name itself (`router.lan` in this example) to
+**Allowed hosts** on the Security page: Caddy forwards the
+original `Host` header, and the backend rejects any host that is
+neither one of its own addresses nor an allowed host (403).
 The backend's own port stays published on loopback only
 (127.0.0.1:8731), so a plugin on the host can keep using it
 directly.
