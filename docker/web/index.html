@@ -552,8 +552,8 @@ SPDX-License-Identifier: GPL-3.0-or-later
                     <option value="viewer">viewer</option><option value="operator">operator</option><option value="admin">admin</option></select></td>
                   <td><span class="badge" :class="u.disabled ? 'text-bg-danger' : 'text-bg-success'" x-text="u.disabled ? 'disabled' : 'enabled'"></span></td>
                   <td x-text="u.must_change_pw ? 'yes' : 'no'"></td>
-                  <td class="small" x-text="u.created || '—'"></td>
-                  <td class="small" x-text="u.last_login || 'never'"></td>
+                  <td class="small" x-text="fmtEpoch(u.created)"></td>
+                  <td class="small" x-text="u.last_login ? fmtEpoch(u.last_login) : 'never'"></td>
                   <td class="text-end text-nowrap">
                     <button class="btn btn-outline-secondary btn-sm" type="button" @click="userToggleDisabled(u)" :disabled="u.username === me.username" x-text="u.disabled ? 'enable' : 'disable'"></button>
                     <button class="btn btn-outline-secondary btn-sm" type="button" @click="userResetAsk(u)">reset password</button>

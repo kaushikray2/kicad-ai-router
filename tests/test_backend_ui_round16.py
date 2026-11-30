@@ -41,6 +41,13 @@ def test_281_no_inline_styles_anywhere_in_index_html():
     assert '.air-auth-card' in css  # the forced-change card width lives in the stylesheet now
     assert '<progress' in html and 'diskPct()' in html  # the disk bar is a native progress element
 
+
+def test_282_users_table_formats_epoch_timestamps():
+    html = _read('docker/web/index.html')
+    assert 'x-text="fmtEpoch(u.created)"' in html
+    assert "u.last_login ? fmtEpoch(u.last_login) : 'never'" in html
+    assert 'x-text="u.created ||' not in html and 'x-text="u.last_login ||' not in html  # the raw bindings are gone
+
 if __name__ == '__main__':
     fns = [v for k, v in sorted(globals().items()) if k.startswith('test_')]
     for fn in fns:
