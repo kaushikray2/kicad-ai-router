@@ -224,6 +224,18 @@ class Auth:
 
     def _save_users(self):
         p = self.users_path()
+        if self._users_broken and os.path.exists(p):
+            # (#292): while the on-disk file is unparseable, never
+            # overwrite it in place -- `server.py user add` on a
+            # corrupt users.json replaced every account with the
+            # one new user, no backup. Move the broken original
+            # aside first (recoverable) and say so; if the move
+            # itself fails, refuse the write rather than destroy
+            # the only copy of the account records.
+            aside = '%s.broken-%s-%d' % (p, time.strftime('%Y%m%d-%H%M%S'), os.getpid())
+            os.replace(p, aside)
+            print('ai-router: WARNING: unparseable %s moved aside to %s before writing accounts; repair it by hand to recover the old accounts' % (p, aside), file=sys.stderr)
+            self._users_broken = False
         os.makedirs(os.path.dirname(p), exist_ok=True)
         tmp = p + '.tmp-%d' % os.getpid()
         fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
