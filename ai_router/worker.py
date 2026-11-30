@@ -2034,6 +2034,15 @@ def _finish_attempt(board_path, out_path, net, A, Bp, simp, victims, window):
     pcbnew.SaveBoard(out_path, b)
     return {'status': 'routed', 'net': net, 'from': A[0], 'to': Bp[0], 'displaced_nets': list(victims)}
 
+# #262 P-C (Phase 1 item 5): cutset self-verification budget --
+# the soft-grid cutset search may propose at most this many victim
+# sets per plan, each verified on the hard grid before the next is
+# generated; a tried set's victims are escalated by this phi so
+# the next proposal is a genuinely alternate set.
+CUTSET_MAX_TRIES = 3
+CUTSET_PHI_ESCALATION = 100000.0
+
+
 def _plan_attempts(board_path, net, diag=None):
     # Probe one board state and return (A, Bp, attempts): the closest
     # cross-cluster pad pair and the ordered victim tuples to try.
@@ -2130,10 +2139,34 @@ def _plan_attempts(board_path, net, diag=None):
         hb, hvb, owner, via_owner, cs_nets = grid0.build_owners({net}, target=net)
         grid0.free_disc(hb, hvb, *start_xy, layers=tuple(A[3]))
         grid0.free_disc(hb, hvb, *goal_xy, layers=tuple(Bp[3]))
-        _cs_simp, cs_victims = grid0.cutset_astar(hb, hvb, owner, via_owner, start_xy, goal_xy, tuple(A[3]), tuple(Bp[3]), {v: phi_of(v) for v in cs_nets}, nets=cs_nets)
-        if cs_victims and 1 <= len(cs_victims) <= 4 and tuple(cs_victims) not in attempts:
-            attempts.append(tuple(cs_victims))
-            if diag is not None: diag['cutset_victims'] = list(cs_victims)
+        # #262 P-C: the cutset is SELF-VERIFYING. The soft-grid
+        # search proposes a victim set, but pricing re-plans on the
+        # HARD grid -- and in the #262 census 16 of 23 cutset-only
+        # net-rounds (70%) died exactly there: the proposed set was
+        # not hard-sufficient, and the net, whose only candidate it
+        # was, ended no_candidate. Now each proposed set is first
+        # verified on the hard grid (route_plan ignoring exactly
+        # that set -- the same plan _plan_path runs for pricing;
+        # verified directly below that pricing honours the victim
+        # set it is given: _plan_path builds its grid with
+        # ignore = {net} | victims). A set that fails escalates
+        # its victims' phi and the search proposes the next set,
+        # up to CUTSET_MAX_TRIES sets; only a verified set is
+        # offered as an attempt. Every try is recorded in the diag.
+        cs_phi = {v: phi_of(v) for v in cs_nets}
+        cs_tries = []
+        for _try in range(CUTSET_MAX_TRIES):
+            _cs_simp, cs_victims = grid0.cutset_astar(hb, hvb, owner, via_owner, start_xy, goal_xy, tuple(A[3]), tuple(Bp[3]), cs_phi, nets=cs_nets)
+            if not cs_victims or not (1 <= len(cs_victims) <= 4): break
+            vt = tuple(cs_victims)
+            ok = route_plan({net} | set(vt))[0] is not None
+            cs_tries.append({'victims': list(vt), 'hard_plan': bool(ok)})
+            if ok:
+                if vt not in attempts: attempts.append(vt)
+                if diag is not None: diag['cutset_victims'] = list(vt)
+                break
+            for v in vt: cs_phi[v] = cs_phi.get(v, phi_of(v)) + CUTSET_PHI_ESCALATION
+        if diag is not None and cs_tries: diag['cutset_tries'] = cs_tries
     attempts += [(c,) for _, c in singles[:3]]
     if len(singles) >= 2: attempts.append((singles[0][1], singles[1][1]))
     if len(singles) >= 3: attempts.append((singles[0][1], singles[2][1]))
@@ -3790,7 +3823,8 @@ def _ilp_diag_totals(diag_rounds):
     t = {'generation_events': 0, 'plan_ok': 0, 'plan_none': {}, 'plan_exception': 0,
          'attempts_offered': 0, 'attempts_priced': 0, 'attempts_dropped': {},
          'candidates': 0, 'legs_executed': 0, 'legs_by_outcome': {},
-         'legs_no_result': {}, 'legs_error': {}, 'not_selected': {}}
+         'legs_no_result': {}, 'legs_error': {}, 'not_selected': {},
+         'cutset_tries': 0, 'cutset_hard_failures': 0}
     for rd in diag_rounds:
         for nd in rd['generation'].values():
             t['generation_events'] += 1
@@ -3802,6 +3836,9 @@ def _ilp_diag_totals(diag_rounds):
                 r = nd.get('plan_reason') or 'unknown'
                 t['plan_none'][r] = t['plan_none'].get(r, 0) + 1
             t['attempts_offered'] += nd.get('attempts', 0)
+            for ct in (nd.get('cutset_tries') or []):
+                t['cutset_tries'] += 1
+                if not ct.get('hard_plan'): t['cutset_hard_failures'] += 1
             t['attempts_priced'] += nd.get('priced', 0)
             for k, v in (nd.get('dropped') or {}).items():
                 t['attempts_dropped'][k] = t['attempts_dropped'].get(k, 0) + v
