@@ -824,8 +824,8 @@ class Handler(BaseHTTPRequestHandler):
         # (every success path goes through _json_body) are unaffected.
         if not getattr(self, '_body_taken', False):
             try: _unread = int(self.headers.get('Content-Length') or 0)
-            except (TypeError, ValueError): _unread = 0
-            if _unread > 0:
+            except (TypeError, ValueError): _unread = -1  # (#304): invalid framing -- the stream cannot be trusted
+            if _unread != 0:
                 self.close_connection = True
                 headers = dict(headers or {}); headers['Connection'] = 'close'
         if isinstance(body, (dict, list)): body = json.dumps(body).encode()
@@ -859,7 +859,6 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def _body(self):
-        self._body_taken = True
         # (#296): a negative Content-Length passed the old
         # "n > MAX_BODY" check and rfile.read(-1) then read to
         # EOF -- the handler thread hung until the client closed,
@@ -869,7 +868,14 @@ class Handler(BaseHTTPRequestHandler):
         except (TypeError, ValueError): raise _BodyError('invalid Content-Length')
         if n < 0: raise _BodyError('invalid Content-Length')
         if n > MAX_BODY: raise RuntimeError('body over the %d MB cap' % (MAX_BODY // 1048576))
-        return self.rfile.read(n) if n else b''
+        data = self.rfile.read(n) if n else b''
+        # (#304): the body counts as taken only once its framing
+        # validated and the bytes are consumed. An invalid
+        # Content-Length raises with the flag still clear, so
+        # _send's unread-body guard closes the connection rather
+        # than parsing trailing bytes as the next request.
+        self._body_taken = True
+        return data
 
     def _json_body(self):
         return json.loads(self._body() or b'{}')
