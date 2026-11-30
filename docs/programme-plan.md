@@ -120,6 +120,7 @@ Commit this table into `docs/pivot-inventory.md`. Every implemented feature is m
    - #269: a probe timeout ranks *behind* a completed verdict, and deterministic runs are labelled when any wall-clock timeout fires.
    - #266 (net roles by name) is deferred to Phase 2. Markings and intent supply the roles.
    - #164/#165/#166: rule them or close them as won't-do.
+   - **Status (2026-11-29): #265 and #269 DONE.** #265 fixed in c4e6e75, #269 fixed in cf38c69 (both subjects = issue titles verbatim; fail-before/pass-after regression tests for each); merged to main in 0d54c24; both issues closed. Branch suites pytest 400 / standalone 86; mapone AUTO byte-identical vs main. #164/#165/#166: recommendations delivered to the owner (rule in favour of each issue sketch); rulings pending. #266 deferred to Phase 2 as planned.
 5. **`ilp_repair` disposition (P2.2b).**
    - Child-process legs (P-D).
    - Self-verifying cutset (P-C).
