@@ -792,12 +792,17 @@ class Handler(BaseHTTPRequestHandler):
     def _authed(self):
         return self._identity() is not None
 
-    def _session_cookie_header(self, sid):
-        h = 'air_session=%s; Path=/; HttpOnly; SameSite=Strict' % sid
+    def _secure_attr(self):
+        # '; Secure' when the deployment rule says cookies travel
+        # over HTTPS only: the explicit auth.cookie_secure switch,
+        # or a trusted proxy reporting the outer scheme as https.
         acfg = self._auth_cfg()
         if acfg.get('cookie_secure') or (acfg.get('trust_proxy') and (self.headers.get('X-Forwarded-Proto') or '') == 'https'):
-            h += '; Secure'
-        return h
+            return '; Secure'
+        return ''
+
+    def _session_cookie_header(self, sid):
+        return 'air_session=%s; Path=/; HttpOnly; SameSite=Strict%s' % (sid, self._secure_attr())
 
     def _send(self, code, body, ctype='application/json', headers=None):
         # Keep-alive hygiene (Phase 4, found by the browser e2e): if
@@ -1082,7 +1087,11 @@ class Handler(BaseHTTPRequestHandler):
                 if _tok_eq(tok, self._cfg().get('auth_token', '')):
                     store.record_success_key(_lkey)
                     store.audit.write('token', ip, 'login', 'legacy', True)
-                    self._send(200, {'ok': True}, headers={'Set-Cookie': 'air_token=%s; Path=/; HttpOnly; SameSite=Strict' % tok})
+                    # (#300): the legacy cookie is admin-equivalent
+                    # -- it gets the same Secure rule as the session
+                    # cookie, or an HTTPS deployment leaks it to any
+                    # plain-http request to the same host.
+                    self._send(200, {'ok': True}, headers={'Set-Cookie': 'air_token=%s; Path=/; HttpOnly; SameSite=Strict%s' % (tok, self._secure_attr())})
                 else:
                     store.record_failure_key(_lkey)
                     store.audit.write('legacy', ip, 'login_failed', 'legacy', False)
@@ -1118,7 +1127,7 @@ class Handler(BaseHTTPRequestHandler):
                     auth_store().revoke_session(sid)
                     if s: auth_store().audit.write(s['username'], self._client_ip(), 'logout', '', True)
                 self._send(200, {'ok': True}, headers={'Set-Cookie': ['air_session=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0',
-                                                                      'air_token=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0']}); return
+                                                                      'air_token=; Path=/; HttpOnly; SameSite=Strict%s; Max-Age=0' % self._secure_attr()]}); return
             if path == '/auth/setup':
                 if not self._host_ok(): self._send(403, {'error': 'host not allowed'}); return
                 store = auth_store(); ip = self._client_ip()
