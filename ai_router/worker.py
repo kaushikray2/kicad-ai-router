@@ -3980,7 +3980,11 @@ def cmd_ilp_repair(board_path, out_path, nets):
                 rdiag['not_selected'][net] = 'compatible_available' if compat else 'all_conflicted'
         if not sel: break
         progressed = False
-        for i in sorted(sel, key=lambda k: all_cands[k]['cost']):
+        def _exec_leg(i, fallback=False):
+            # Execute candidate i's leg on the current board;
+            # record the leg in the round diag, update results/cur/
+            # progressed, tabu a failure. Returns the leg result.
+            nonlocal cur, progressed
             cand = all_cands[i]
             fd, rpath = tempfile.mkstemp(suffix='.json'); os.close(fd)
             # v1.8.2 (#14): unique leg output -- reusing one path made
@@ -3995,6 +3999,7 @@ def cmd_ilp_repair(board_path, out_path, nets):
             if SKELETON_ON: cmdline += ['--skeleton']
             leg = {'net': cand['net'], 'victims': list(cand['victims']),
                    'cost': cand['cost'], 'outcome': None, 'reason': None}
+            if fallback: leg['fallback'] = True
             leg_board = cur
             res, err = _worker_child(cmdline, rpath, timeout=600)
             if err is not None:
@@ -4024,6 +4029,33 @@ def cmd_ilp_repair(board_path, out_path, nets):
                 cur = tmp_out; progressed = True
             else:
                 _tabu_add(_board_sha(leg_board), cand['net'], cand['victims'])  # #262: failed triples are never re-executed
+            return res
+        executed = set()
+        routed_idx = set()
+        for i in sorted(sel, key=lambda k: all_cands[k]['cost']):
+            executed.add(i)
+            res = _exec_leg(i)
+            if res.get('status') == 'routed':
+                routed_idx.add(i); continue
+            # #262 (Phase 1 item 5): next-candidate fallback -- a
+            # failed selected leg no longer ends the net's round.
+            # Try the net's remaining candidates in cost order,
+            # skipping any that conflict (the #265 victim-net rule
+            # included, via the shared conflict graph) with a leg
+            # already routed this round or with a selected leg
+            # still pending, and any the tabu has recorded.
+            for j in sorted((j for j in range(len(all_cands))
+                             if all_cands[j]['net'] == all_cands[i]['net'] and j not in executed),
+                            key=lambda k: all_cands[k]['cost']):
+                if conflicts[j] & routed_idx: continue
+                if conflicts[j] & {s for s in sel if s not in executed}: continue
+                if _tabu_contains(_board_sha(cur), all_cands[j]['net'], all_cands[j]['victims']):
+                    rdiag['fallback_tabu_skips'] = rdiag.get('fallback_tabu_skips', 0) + 1
+                    continue
+                executed.add(j)
+                res2 = _exec_leg(j, fallback=True)
+                if res2.get('status') == 'routed':
+                    routed_idx.add(j); break
         if not progressed: break
     if cur != board_path:
         import shutil; shutil.copy(cur, out_path)
