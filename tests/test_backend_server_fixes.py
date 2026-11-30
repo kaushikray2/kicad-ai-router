@@ -95,7 +95,7 @@ def test_s2_log_tail_is_tail_not_whole_file():
     srv = _srv()
     jid = _mkjob('done')
     text = ''.join('line %05d xxxxxxxxxxxxxxxxxxxx\n' % i for i in range(5000))
-    with open(os.path.join(srv.job_dir(jid), 'job.log'), 'w') as f: f.write(text)
+    with open(os.path.join(srv.job_dir(jid), 'job.log'), 'w', newline='\n') as f: f.write(text)
     code, body = _req('GET', '/api/runs/' + jid)
     assert code == 200, (code, body)
     assert body['log_tail'] == text[-2000:], (len(body['log_tail']), body['log_tail'][:40])

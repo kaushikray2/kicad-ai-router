@@ -213,7 +213,7 @@ def test_job_log_endpoint_shape():
     srv = _srv()
     code, body, _r, _h = _submit(b'contract-log-board', 'cl.kicad_pcb')
     jid = body['job_id']
-    with open(os.path.join(srv.job_dir(jid), 'job.log'), 'w') as f: f.write('alpha\nbeta\ngamma\n')
+    with open(os.path.join(srv.job_dir(jid), 'job.log'), 'w', newline='\n') as f: f.write('alpha\nbeta\ngamma\n')
     code, body, _r, _h = _req('GET', '/api/runs/%s/log?offset=0&limit=6' % jid, token=TOKEN)
     assert code == 200 and body == {'data': 'alpha\n', 'next_offset': 6, 'size': 17, 'eof': False}, (code, body)
     code, body, _r, _h = _req('GET', '/api/runs/%s/log?offset=6' % jid, token=TOKEN)

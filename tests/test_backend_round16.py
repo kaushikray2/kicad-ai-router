@@ -551,6 +551,23 @@ def test_288_preview_locks_are_per_job():
         srv._render_board_svg = orig
         release.set()
 
+
+# ------------------------------------------------------------ #290
+def test_290_windows_portability_fixtures():
+    # job.log fixtures must be written with newline='\\n': in text
+    # mode on Windows, '\\n' becomes CRLF while the server reads
+    # the log in binary -- offsets and chunk assertions then fail.
+    for rel, want in (('tests/test_backend_api_contract.py', 1),
+                      ('tests/test_backend_job_endpoints.py', 3),
+                      ('tests/test_backend_server_fixes.py', 1)):
+        src = open(os.path.join(ROOT, rel)).read()
+        assert src.count("job.log'), 'w', newline='\\n'") == want, rel
+        assert "job.log'), 'w')" not in src, rel
+    auth_src = open(os.path.join(ROOT, 'tests', 'test_backend_auth.py')).read()
+    assert "os.name != 'nt'" in auth_src  # the 0o600 assertion is POSIX-only
+    ga = open(os.path.join(ROOT, '.gitattributes')).read()
+    assert 'docker/web/vendor/** -text' in ga  # autocrlf must not rewrite hashed vendored files
+
 if __name__ == '__main__':
     _fns = [(n, f) for n, f in sorted(globals().items()) if n.startswith('test_')]
     for _n, _f in _fns:

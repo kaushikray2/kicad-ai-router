@@ -81,7 +81,8 @@ def test_user_crud_persistence_and_perms():
     rec, err = a.create_user('bob', 'short', 'viewer')
     assert rec is None and err
     p = a.users_path()
-    assert stat.S_IMODE(os.stat(p).st_mode) == 0o600, oct(stat.S_IMODE(os.stat(p).st_mode))
+    if os.name != 'nt':  # (#290): POSIX mode bits have no Windows equivalent
+        assert stat.S_IMODE(os.stat(p).st_mode) == 0o600, oct(stat.S_IMODE(os.stat(p).st_mode))
     stored = json.load(open(p))
     assert stored['alice']['pw_hash'].startswith('scrypt$')
     # a fresh Auth over the same dir sees the users (persistence)

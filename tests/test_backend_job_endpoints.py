@@ -86,7 +86,7 @@ def test_log_multichunk_reconstruction():
     srv = _srv()
     jid = _submit(b'log-board', 'log.kicad_pcb')
     text = _log_text(200000)
-    with open(os.path.join(srv.job_dir(jid), 'job.log'), 'w') as f: f.write(text)
+    with open(os.path.join(srv.job_dir(jid), 'job.log'), 'w', newline='\n') as f: f.write(text)
     got = []
     off = 0
     for _guard in range(20):
@@ -105,7 +105,7 @@ def test_log_offset_past_eof_and_negative():
     srv = _srv()
     jid = _submit(b'log-board-2', 'log2.kicad_pcb')
     text = _log_text(5000)
-    with open(os.path.join(srv.job_dir(jid), 'job.log'), 'w') as f: f.write(text)
+    with open(os.path.join(srv.job_dir(jid), 'job.log'), 'w', newline='\n') as f: f.write(text)
     code, body, _r, _h = _req('GET', '/api/runs/%s/log?offset=999999' % jid, token=TOKEN)
     assert code == 200 and body['data'] == '' and body['eof'] is True and body['next_offset'] == len(text), (code, body)
     code, body, _r, _h = _req('GET', '/api/runs/%s/log?offset=-50&limit=100' % jid, token=TOKEN)
@@ -115,7 +115,7 @@ def test_log_limit_clamped():
     srv = _srv()
     jid = _submit(b'log-board-3', 'log3.kicad_pcb')
     text = _log_text(300000)
-    with open(os.path.join(srv.job_dir(jid), 'job.log'), 'w') as f: f.write(text)
+    with open(os.path.join(srv.job_dir(jid), 'job.log'), 'w', newline='\n') as f: f.write(text)
     code, body, _r, _h = _req('GET', '/api/runs/%s/log?offset=0&limit=999999999' % jid, token=TOKEN)
     assert code == 200 and len(body['data']) == 262144 and body['next_offset'] == 262144 and body['eof'] is False, (code, body and len(body['data']))
     code, body, _r, _h = _req('GET', '/api/runs/%s/log?offset=0&limit=0' % jid, token=TOKEN)
