@@ -173,6 +173,7 @@ class Auth:
         self.clock = clock
         self._lock = threading.RLock()
         self._users = None          # username -> record (incl. pw_hash)
+        self._users_file_stamp = None  # (mtime_ns, size) of users.json as loaded (#291)
         self._users_broken = False  # (#285): users.json exists but does not parse
         self._sessions = {}         # sid -> {username, role, csrf, created, last_seen}
         self._fail = {}             # ('u'|'ip', key) -> [failure epochs]
@@ -182,11 +183,28 @@ class Auth:
     # ---------------------------------------------------------- users
     def users_path(self): return os.path.join(self.data_dir, 'config', 'users.json')
 
+    def _file_stamp(self):
+        try:
+            st = os.stat(self.users_path())
+            return (st.st_mtime_ns, st.st_size)
+        except OSError:
+            return None
+
     def _load_users(self):
-        if self._users is None:
+        # (#291): the recovery CLI (server.py user ...) is a
+        # SEPARATE process writing this same file. Reload whenever
+        # the file's stamp changes, so a CLI add/passwd/disable
+        # takes effect on the running server immediately -- and a
+        # later _save_users() here can never write a stale cached
+        # copy back over the CLI's change. All callers hold _lock,
+        # and every mutation saves before releasing it, so a reload
+        # never drops an unsaved in-memory change.
+        stamp = self._file_stamp()
+        if self._users is None or stamp != self._users_file_stamp:
             self._users = {}
+            self._users_broken = False
             p = self.users_path()
-            if os.path.exists(p):
+            if stamp is not None:
                 try:
                     raw = json.load(open(p))
                     if not isinstance(raw, dict): raise ValueError('top level is not a JSON object')
@@ -201,6 +219,7 @@ class Auth:
                     # CLI is the repair path.
                     self._users_broken = True
                     print('ai-router: WARNING: %s exists but cannot be parsed (%s); treating accounts as configured -- setup and legacy sign-in stay closed. Repair or replace the file (recovery CLI: server.py user ...).' % (p, e), file=sys.stderr)
+            self._users_file_stamp = stamp
         return self._users
 
     def _save_users(self):
@@ -212,6 +231,7 @@ class Auth:
         os.replace(tmp, p)
         try: os.chmod(p, 0o600)
         except OSError: pass
+        self._users_file_stamp = self._file_stamp()  # (#291): our own write is not a foreign change
 
     @staticmethod
     def _public(rec):
