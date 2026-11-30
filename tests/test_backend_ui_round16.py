@@ -68,6 +68,14 @@ def test_283_bundle_jobs_template_security_toggles_prov_loadconfig():
     assert js.count('c.routing') == 1, js.count('c.routing')
     assert 'rt.layer_cost' in js and 'rt.deterministic' in js and 'rt.route_open_only' in js
 
+
+def test_289_secload_fetches_in_parallel():
+    import re
+    js = _read('docker/web/app.js')
+    m = re.search(r'async secLoad\(\) \{(.*?)\n    \},', js, re.S)
+    assert m, 'secLoad not found'
+    assert 'Promise.all' in m.group(1)  # the four independent fetches must not serialize
+
 if __name__ == '__main__':
     fns = [v for k, v in sorted(globals().items()) if k.startswith('test_')]
     for fn in fns:

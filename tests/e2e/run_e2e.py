@@ -428,6 +428,13 @@ def s_views_sweep(expect, page, srv):
         nav(page, label)
         sec = section(page, sec_label)
         expect(sec.get_by_text(marker).first).to_be_visible()
+        if label == 'Security':
+            # (#289): wait for secLoad to settle -- masked token
+            # populated and audit rows rendered -- so the shot
+            # does not catch the view mid-load.
+            page.wait_for_function(
+                "() => { const d = Alpine.$data(document.body); "
+                "return !!d.tokenMasked && d.auditEntries.length > 0; }")
         shot(page, label.lower().replace(' & ', '-').replace(' ', '-') + '-light')
     nav(page, 'Jobs')
     page.get_by_role('button', name='New job').click()
@@ -438,6 +445,10 @@ def s_views_sweep(expect, page, srv):
     for label, sec_label, _m in checks:
         nav(page, label)
         expect(section(page, sec_label)).to_be_visible()
+        if label == 'Security':
+            page.wait_for_function(
+                "() => { const d = Alpine.$data(document.body); "
+                "return !!d.tokenMasked && d.auditEntries.length > 0; }")
         shot(page, label.lower().replace(' & ', '-').replace(' ', '-') + '-dark')
     nav(page, 'Jobs')
     page.get_by_role('button', name='New job').click()

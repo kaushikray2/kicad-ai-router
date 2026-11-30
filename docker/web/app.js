@@ -467,10 +467,18 @@ document.addEventListener('alpine:init', () => {
     // ------------------------------------------------ Phase 3: security & account
     async secLoad() {
       if (!this.can('admin')) return;
-      const ru = await this.api('/api/users', {quiet: true}); if (ru.ok) this.secUsers = (await ru.json()).users || [];
-      const rs = await this.api('/api/sessions', {quiet: true}); if (rs.ok) this.secSessions = (await rs.json()).sessions || [];
-      const rt = await this.api('/api/token', {quiet: true}); if (rt.ok) this.tokenMasked = (await rt.json()).masked || '';
-      const rc = await this.api('/api/config', {quiet: true});
+      // (#289): the four independent fetches run in parallel --
+      // sequentially they stacked four round-trips before the
+      // view settled (and before its screenshot could be taken).
+      const [ru, rs, rt, rc] = await Promise.all([
+        this.api('/api/users', {quiet: true}),
+        this.api('/api/sessions', {quiet: true}),
+        this.api('/api/token', {quiet: true}),
+        this.api('/api/config', {quiet: true}),
+      ]);
+      if (ru.ok) this.secUsers = (await ru.json()).users || [];
+      if (rs.ok) this.secSessions = (await rs.json()).sessions || [];
+      if (rt.ok) this.tokenMasked = (await rt.json()).masked || '';
       if (rc.ok) {
         const c = await rc.json();
         this.hostsText = (c.allowed_hosts || []).join('\n');
