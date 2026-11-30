@@ -94,6 +94,8 @@ Commit this table into `docs/pivot-inventory.md`. Every implemented feature is m
 
 **Exit:** all tags pushed and verified with `git ls-remote --tags`, the bundle sha recorded, the inventory committed.
 
+**Status (2026-11-29): DONE.** 18 annotated tags pushed and ls-remote verified (pivot-2026-11-29, archive/* x4, release backfill v1.7.0-v1.12.5; every release commit version-checked in build_package.py + docker/server.py, zero mismatches). Inventory committed in 6fde731. Bundle `ai-router-pivot-2026-11-29.bundle` sha256 62c661544e7926fd559f5b30cf35f90dc1404be2dec20b8047dd5a9a0f95e5d4 (zorinbox agent-runs/pivot-2026-11-29/; owner copies off-host).
+
 ---
 
 ## Phase 1 — Baseline, consolidation & engine adoption (2 weeks)
@@ -107,6 +109,7 @@ Commit this table into `docs/pivot-inventory.md`. Every implemented feature is m
 2. **Merge `backend-ui` (PR #271).**
    - Its contract and compat tests prove the plugin's API is unchanged.
    - Owner pushes `678d88f`. CI is green.
+   - **Status (2026-11-29): DONE.** PR #271 merged as ae0fff8 (parents 6fde731 + 48f3cdf); PR CI green (tests + package, run 46330776457); round-16 issues #272-#290 closed on the merge. Still outstanding: the owner push of `678d88f` (.github/workflows/e2e.yml) from his own client.
 3. **Engine adoption: phase-3-end or phase-4-end, whichever TraceMaker tags first** (TraceMaker plan T1).
    - Scratch backend first, then production on the owner's word.
    - Recalibrate the work defaults for `work_accounting_version`.
@@ -124,6 +127,7 @@ Commit this table into `docs/pivot-inventory.md`. Every implemented feature is m
    - Next-candidate fallback on failure.
    - **Kill:** zero extra closures on the dev set means retiring it from AUTO; it stays as an LLM tool.
 6. **One plan.** This file becomes `docs/programme-plan.md`. `plan.md` gets a header pointing here.
+   - **Status (2026-11-29): DONE** in Phase 0, commit 6fde731.
 
 **Exit:** exam numbers published in this file; UI merged; new engine pinned in a scratch backend with an A/B record; #265 and #269 closed.
 
