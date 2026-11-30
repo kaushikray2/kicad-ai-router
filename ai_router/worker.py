@@ -2241,6 +2241,7 @@ def cmd_finish_leg(board_path, out_path, net, attempt_select=False):
                 res = {'status': 'failed'}
             try: os.unlink(rpath)
             except Exception: pass
+            if res.get('timeout_hit'): wc_hit = True  # #262 P-D: the attempt coordinator's per-rung wall clock fired inside the child
             if res.get('status') == 'routed':
                 routed_res = res; board_in = out_path; round_routed = True; break
             if res.get('status') != 'no_plan': attempted = True
@@ -2301,6 +2302,54 @@ def _plan_path(board_path, net, victims, bump=0.0):
     return (None, A, Bp, simp, window, cost)
 
 
+def _worker_child(cmdline, rpath, timeout):
+    # Run a worker child process; return (res, err). res is the
+    # child's result dict when one was written and parsed; otherwise
+    # res is None and err describes the failure ({'reason': ...,
+    # 'stderr_tail': ...}). #262 P-D: a child that dies (pcbnew
+    # degradation, crash, timeout) must never surface as a silent
+    # no-result -- callers record err in the diag/ledger.
+    import subprocess
+    try:
+        p = subprocess.run(cmdline, capture_output=True, text=True, timeout=timeout)
+    except subprocess.TimeoutExpired as e:
+        tail = e.stderr[-400:] if isinstance(e.stderr, str) else ''
+        return None, {'reason': 'timeout', 'stderr_tail': tail}
+    except Exception as e:
+        return None, {'reason': 'exception:' + type(e).__name__, 'stderr_tail': ''}
+    try:
+        with open(rpath) as f: return json.load(f), None
+    except Exception as e:
+        return None, {'reason': 'child_died:' + type(e).__name__,
+                      'returncode': p.returncode, 'stderr_tail': (p.stderr or '')[-400:]}
+
+
+def cmd_finish_attempt_once(board_path, out_path, net, victims, bump=0.0):
+    # One rung of the cmd_finish_attempt ladder, run in its OWN
+    # process (#262 P-D): the ladder's re-plans are load+mutate
+    # cycles, and this KiCad build's pcbnew degrades under repeated
+    # cycles in one process -- both ilp leg deaths sampled in the
+    # #262 census died at a bump re-plan inside a child that had
+    # already loaded the board several times, while a single-load
+    # fresh process planned the same bump cleanly. Returns a ladder
+    # verdict: {'ladder': 'early', 'result': ...} / {'ladder':
+    # 'routed', 'result': ...} / {'ladder': 'rollback'} /
+    # {'ladder': 'error', 'exception': ..., 'detail': ...}.
+    # Exceptions are reported in the verdict, never raised, so the
+    # parent always receives a structured result.
+    try:
+        early, A, Bp, simp, window, _cost = _plan_path(board_path, net, victims, bump=bump)
+    except Exception as e:
+        return {'ladder': 'error', 'exception': type(e).__name__, 'detail': str(e)[:300]}
+    if early is not None: return {'ladder': 'early', 'result': early}
+    try:
+        res = _finish_attempt(board_path, out_path, net, A, Bp, simp, tuple(victims), window)
+    except Exception as e:
+        return {'ladder': 'error', 'exception': type(e).__name__, 'detail': str(e)[:300]}
+    if res is None: return {'ladder': 'rollback'}
+    return {'ladder': 'routed', 'result': res}
+
+
 def cmd_finish_attempt(board_path, out_path, net, victims):
     # Single-attempt worker for cmd_finish_leg; runs in its own process.
     # v1.5: clearance-bump ladder, the long_finish lesson applied to
@@ -2309,16 +2358,42 @@ def cmd_finish_attempt(board_path, out_path, net, victims):
     # the 0.200 rule, post-rip), and re-planning at a larger planner
     # clearance is cheaper than discarding the victim set. A no_plan
     # at bump 0 ends the attempt (bumps only shrink the path set).
+    # #262 P-D: each rung now runs in a fresh child process
+    # (finish_attempt_once, one load+plan+attempt cycle each) --
+    # the pre-P-D ladder ran all three rungs in one child, and the
+    # bump re-plans were the measured pcbnew-degradation death
+    # site. A rung that dies returns an error-with-reason result
+    # instead of taking the whole attempt down silently.
+    import tempfile
     for bump in (0.0, 0.05, 0.10):
-        early, A, Bp, simp, window, _cost = _plan_path(board_path, net, victims, bump=bump)
-        if early is not None:
+        fd, rpath = tempfile.mkstemp(suffix='.json'); os.close(fd)
+        cmdline = [sys.executable, os.path.abspath(__file__), 'finish_attempt_once',
+                   '--board', board_path, '--out', out_path, '--net', net,
+                   '--victims', ','.join(victims), '--bump', str(bump), '--result', rpath]
+        if NO_TRACKS_ON_RAW is not None: cmdline += ['--no-tracks-on', NO_TRACKS_ON_RAW]  # v1.11.2 (#104): forward an explicit '' too
+        if LAYER_COST_RAW: cmdline += ['--layer-cost', LAYER_COST_RAW]
+        if SKELETON_ON: cmdline += ['--skeleton']
+        wrap, err = _worker_child(cmdline, rpath, timeout=600)
+        try: os.unlink(rpath)
+        except Exception: pass
+        if err is not None:
+            out = {'status': 'error', 'net': net, 'reason': err['reason']}
+            if err.get('stderr_tail'): out['stderr_tail'] = err['stderr_tail']
+            if err['reason'] == 'timeout': out['timeout_hit'] = True
+            return out
+        if wrap.get('ladder') == 'error':
+            return {'status': 'error', 'net': net,
+                    'exception': wrap.get('exception'), 'detail': wrap.get('detail')}
+        if wrap.get('ladder') == 'early':
+            early = wrap['result']
             if early.get('status') == 'no_plan' and bump == 0.0: return early
             if early.get('status') != 'no_plan': return early
             return {'status': 'failed', 'net': net}
-        res = _finish_attempt(board_path, out_path, net, A, Bp, simp, tuple(victims), window)
-        if res is not None:
+        if wrap.get('ladder') == 'routed':
+            res = wrap['result']
             if bump: res = dict(res); res['clr_bump'] = bump
             return res
+        # 'rollback' -> next rung
     return {'status': 'failed', 'net': net}
 
 
@@ -3715,7 +3790,7 @@ def _ilp_diag_totals(diag_rounds):
     t = {'generation_events': 0, 'plan_ok': 0, 'plan_none': {}, 'plan_exception': 0,
          'attempts_offered': 0, 'attempts_priced': 0, 'attempts_dropped': {},
          'candidates': 0, 'legs_executed': 0, 'legs_by_outcome': {},
-         'legs_no_result': {}, 'not_selected': {}}
+         'legs_no_result': {}, 'legs_error': {}, 'not_selected': {}}
     for rd in diag_rounds:
         for nd in rd['generation'].values():
             t['generation_events'] += 1
@@ -3740,6 +3815,9 @@ def _ilp_diag_totals(diag_rounds):
             if oc == 'no_result':
                 r = leg.get('reason') or 'unknown'
                 t['legs_no_result'][r] = t['legs_no_result'].get(r, 0) + 1
+            if oc == 'error':
+                r = leg.get('reason') or 'unspecified'
+                t['legs_error'][r] = t['legs_error'].get(r, 0) + 1
     return t
 
 
@@ -3811,17 +3889,26 @@ def cmd_ilp_repair(board_path, out_path, nets):
             if SKELETON_ON: cmdline += ['--skeleton']
             leg = {'net': cand['net'], 'victims': list(cand['victims']),
                    'cost': cand['cost'], 'outcome': None, 'reason': None}
-            try:
-                subprocess.run(cmdline, capture_output=True, text=True, timeout=600)
-                res = json.load(open(rpath))
+            res, err = _worker_child(cmdline, rpath, timeout=600)
+            if err is not None:
+                # #262 P-D: a dead leg child is an error WITH a
+                # reason and its stderr tail in the taxonomy, never
+                # a silent no_result.
+                res = {'status': 'error'}
+                leg['outcome'] = 'error'; leg['reason'] = err['reason']
+                if err.get('stderr_tail'): leg['stderr_tail'] = err['stderr_tail']
+            else:
                 leg['outcome'] = res.get('status')
                 if res.get('clr_bump'): leg['clr_bump'] = res['clr_bump']
-            except subprocess.TimeoutExpired:
-                res = {'status': 'failed'}
-                leg['outcome'] = 'no_result'; leg['reason'] = 'timeout'
-            except Exception as e:
-                res = {'status': 'failed'}
-                leg['outcome'] = 'no_result'; leg['reason'] = 'exception:' + type(e).__name__
+                if res.get('status') == 'error':
+                    # A structured error from the child itself
+                    # (finish_attempt reports reason/exception):
+                    # surface it in the taxonomy. A bare error
+                    # status (e.g. plan early-exit) keeps reason
+                    # None, as before.
+                    if res.get('reason'): leg['reason'] = res['reason']
+                    elif res.get('exception'): leg['reason'] = 'exception:' + res['exception']
+                    if res.get('stderr_tail'): leg['stderr_tail'] = res['stderr_tail']
             rdiag['legs'].append(leg)
             try: os.unlink(rpath)
             except Exception: pass
@@ -4212,6 +4299,7 @@ def main():
     ap.add_argument('--attempt-select', action='store_true')
     ap.add_argument('--fast', action='store_true')
     ap.add_argument('--margin', type=float, default=6.0)
+    ap.add_argument('--bump', type=float, default=0.0)  # #262 P-D: finish_attempt_once ladder rung
     ap.add_argument('--locks')
     ap.add_argument('--fx', type=float); ap.add_argument('--fy', type=float)
     ap.add_argument('--tx', type=float); ap.add_argument('--ty', type=float)
@@ -4242,7 +4330,14 @@ def main():
     elif a.cmd == 'strip': res = cmd_strip(a.board, a.out)
     elif a.cmd == 'finish_leg': res = _with_yield(lambda: cmd_finish_leg(a.board, a.out, a.net, attempt_select=bool(getattr(a, 'attempt_select', False))), lambda r: r.get('status') not in ('routed', 'already_connected'))
     elif a.cmd == 'finish_probe': res = cmd_finish_probe(a.board, a.net, tuple(v for v in (a.victims or '').split(',') if v))
-    elif a.cmd == 'finish_attempt': res = cmd_finish_attempt(a.board, a.out, a.net, [v for v in (a.victims or '').split(',') if v])
+    elif a.cmd == 'finish_attempt':
+        # #262 P-D: a dying leg child must still write a structured
+        # error result -- the parent's taxonomy reads the result file.
+        try: res = cmd_finish_attempt(a.board, a.out, a.net, [v for v in (a.victims or '').split(',') if v])
+        except Exception as e: res = {'status': 'error', 'exception': type(e).__name__, 'detail': str(e)[:300]}
+    elif a.cmd == 'finish_attempt_once':
+        try: res = cmd_finish_attempt_once(a.board, a.out, a.net, [v for v in (a.victims or '').split(',') if v], bump=a.bump)
+        except Exception as e: res = {'ladder': 'error', 'exception': type(e).__name__, 'detail': str(e)[:300]}
     elif a.cmd == 'long_leg': res = _with_yield(lambda: cmd_long_leg(a.board, a.out, a.net), lambda r: r.get('status') not in ('routed', 'already_connected'))
     elif a.cmd == 'long_attempt': res = cmd_long_attempt(a.board, a.out, a.net)
     elif a.cmd == 'ilp_repair': res = _with_yield(lambda: cmd_ilp_repair(a.board, a.out, [n for n in (a.nets or '').split(',') if n]), lambda r: not r.get('routed'))
