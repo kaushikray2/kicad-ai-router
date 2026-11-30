@@ -207,17 +207,29 @@ class Auth:
 
     def verify_login(self, username, password):
         """-> (public record, needs_rehash) or (None, False). Runs a
-        dummy scrypt for unknown users so timing does not enumerate."""
+        dummy scrypt for unknown AND disabled users so timing does
+        not enumerate (#277). The scrypt itself runs WITHOUT the
+        lock -- holding Auth._lock across it stalled every
+        concurrent get_session() on each login; the lock is taken
+        only to snapshot the record and, on success, to save the
+        bookkeeping."""
         with self._lock:
             rec = self._load_users().get(username)
-            if rec is None:
-                verify_password(password or '', _dummy_hash())
-                return (None, False)
-            if rec.get('disabled'): return (None, False)
-            ok, rehash = verify_password(password or '', rec['pw_hash'])
-            if not ok: return (None, False)
+            snap = dict(rec) if rec is not None else None
+        if snap is None or snap.get('disabled'):
+            verify_password(password or '', _dummy_hash())
+            return (None, False)
+        ok, rehash = verify_password(password or '', snap['pw_hash'])
+        if not ok: return (None, False)
+        new_hash = hash_password(password) if rehash else None
+        with self._lock:
+            rec = self._load_users().get(username)
+            if rec is None or rec.get('disabled'): return (None, False)
             rec['last_login'] = self.clock()
-            if rehash: rec['pw_hash'] = hash_password(password)
+            # a password set between snapshot and save wins over a
+            # stale-parameter rehash of the old one
+            if new_hash is not None and rec['pw_hash'] == snap['pw_hash']:
+                rec['pw_hash'] = new_hash
             self._save_users()
             return (self._public(rec), rehash)
 

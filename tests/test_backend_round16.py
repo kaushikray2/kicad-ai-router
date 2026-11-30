@@ -213,6 +213,48 @@ def test_276_ipv6_literal_host_accepted():
     assert raw_host('127.0.0.1:%d' % port) == 200  # IPv4 control
     assert raw_host('evil.example.com') == 403     # unknown host still refused
 
+
+# ------------------------------------------------------------ #277
+def test_277_verify_login_lock_and_dummy_hash():
+    auth = _auth_mod()
+    store = auth.Auth(tempfile.mkdtemp(prefix='air-r16-u277-'))
+    store.create_user('alice', 'alice password 1', 'admin')
+    store.create_user('bob', 'bob password 123', 'viewer')
+    store.update_user('bob', disabled=True)
+    calls = [0]
+    real_scrypt = auth.hashlib.scrypt
+    def counting(*a, **k):
+        calls[0] += 1; return real_scrypt(*a, **k)
+    auth.hashlib.scrypt = counting
+    try:
+        calls[0] = 0; store.verify_login('nosuchuser', 'x password 123'); unknown_calls = calls[0]
+        calls[0] = 0; store.verify_login('bob', 'bob password 123'); disabled_calls = calls[0]
+    finally:
+        auth.hashlib.scrypt = real_scrypt
+    assert unknown_calls >= 1, unknown_calls
+    assert disabled_calls >= 1, disabled_calls  # disabled users get the dummy hash too (no timing oracle)
+    held = {}
+    real_verify = auth.verify_password
+    def spy(pw, stored):
+        res = {}
+        def probe():
+            got = store._lock.acquire(timeout=5)
+            res['acquired'] = got
+            if got: store._lock.release()
+        t = threading.Thread(target=probe); t.start()
+        out = real_verify(pw, stored)
+        t.join(); held.update(res)
+        return out
+    auth.verify_password = spy
+    try:
+        rec, _rh = store.verify_login('alice', 'alice password 1')
+    finally:
+        auth.verify_password = real_verify
+    assert rec is not None and held.get('acquired') is True, held  # scrypt runs WITHOUT Auth._lock held
+    assert store.verify_login('alice', 'wrong password') == (None, False)
+    rec, _rh = store.verify_login('alice', 'alice password 1')
+    assert rec is not None and rec['last_login'] is not None
+
 if __name__ == '__main__':
     _fns = [(n, f) for n, f in sorted(globals().items()) if n.startswith('test_')]
     for _n, _f in _fns:
