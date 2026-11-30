@@ -329,6 +329,13 @@ class Auth:
             rec = self._load_users().get(username)
             if rec is None: return (None, 'no such user')
             if role is not None and role not in ROLES: return (None, 'unknown role %r' % (role,))
+            # (#295): 'disabled' must be a real boolean -- the
+            # string "false" is truthy, so bool() coercion here
+            # disabled (and signed out) exactly the account an
+            # admin meant to re-enable. Same style as the config
+            # validation: reject, never coerce.
+            if disabled is not None and not isinstance(disabled, bool):
+                return (None, 'disabled must be a boolean')
             old_role = rec['role']
             last_admin = rec['role'] == 'admin' and not rec.get('disabled') and self.enabled_admin_count() <= 1
             if last_admin and (disabled is True or (role is not None and role != 'admin')):
