@@ -276,13 +276,17 @@ def test_299_success_clears_username_bucket_only():
     a.record_success('self', ip)  # one valid account must not reset the IP bucket
     a.record_failure('victim-b', ip)  # 5th failure from this IP inside the window
     assert a.lock_remaining('victim-b', ip) > 0  # per-IP lock engaged: spraying stopped
-    # username behaviour unchanged: a success clears the username key
+    # username behaviour unchanged: a success clears the username
+    # key. Post-success failures come from a FRESH IP so only the
+    # username bucket is exercised: 4 + 4 failures would lock the
+    # username at the 5th cumulative failure if the success had
+    # not cleared it.
     b = auth.Auth(tempfile.mkdtemp(prefix='air-r17-299b-'), clock=_Clock())
     for _ in range(auth.THROTTLE_LIMIT - 1): b.record_failure('solo', '10.0.0.10')
     b.record_success('solo', '10.0.0.10')
     assert b.lock_remaining('solo', '10.0.0.10') == 0
-    for _ in range(auth.THROTTLE_LIMIT - 1): b.record_failure('solo', '10.0.0.10')
-    assert b.lock_remaining('solo', '10.0.0.10') == 0
+    for _ in range(auth.THROTTLE_LIMIT - 1): b.record_failure('solo', '10.0.0.11')
+    assert b.lock_remaining('solo', '10.0.0.11') == 0
 
 # ------------------------------------------------------------ #300
 def _set_auth_cfg(tag, **kw):

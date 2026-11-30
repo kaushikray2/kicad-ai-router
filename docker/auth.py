@@ -474,9 +474,14 @@ class Auth:
                 self._fail[k] = lst
 
     def record_success(self, username, ip):
+        # (#299): clear ONLY the username key. Clearing the IP key
+        # too let anyone holding one valid account reset their
+        # IP's failure count at will -- spray 4 guesses at user A,
+        # log in as yourself, spray user B, and the per-IP lock
+        # never engages. IP failures now decay with the window.
         with self._lock:
-            for k in self._keys(username, ip):
-                self._fail.pop(k, None); self._locked.pop(k, None)
+            k = ('u', username or '')
+            self._fail.pop(k, None); self._locked.pop(k, None)
 
     # (#279): single-key throttle for callers without a login
     # username -- the legacy token endpoint and first-run setup

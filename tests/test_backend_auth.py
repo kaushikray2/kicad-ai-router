@@ -166,9 +166,18 @@ def test_login_throttle_locks_and_expires():
     assert a.lock_remaining('gina', '10.0.0.1') == 0
     a.record_failure('gina', '10.0.0.1')
     a.record_success('gina', '10.0.0.1')
+    # (#299): success resets the USERNAME counter -- LIMIT-1 fresh
+    # failures from a new IP do not lock gina ...
     for _ in range(auth.THROTTLE_LIMIT - 1):
-        a.record_failure('gina', '10.0.0.1')
-    assert a.lock_remaining('gina', '10.0.0.1') == 0  # success reset the counter
+        a.record_failure('gina', '10.0.0.2')
+    assert a.lock_remaining('gina', '10.0.0.2') == 0
+    # ... but it no longer resets the IP counter: the pre-success
+    # failure from 10.0.0.1 still counts, and LIMIT-1 more from
+    # that IP (against any username) engage the per-IP lock --
+    # that reset was the password-spraying hole #299 closed.
+    for _ in range(auth.THROTTLE_LIMIT - 1):
+        a.record_failure('hank', '10.0.0.1')
+    assert a.lock_remaining('hank', '10.0.0.1') > 0
 
 def test_audit_log_write_read_and_no_crash_on_bad_lines():
     a = _mk()
