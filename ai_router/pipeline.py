@@ -2024,7 +2024,7 @@ class Pipeline:
             # run_auto returns and run_job maps to the job's
             # 'nondeterministic' status field).
             self.deadline_hit = True
-            self.log('finish_leg %s: subprocess timeout in a deterministic run -- run labelled non-deterministic (#269)' % net)
+            self.log('finish_leg %s: subprocess timeout (%s) in a deterministic run -- run labelled non-deterministic (#269)' % (net, ','.join(r.get('timeout_children') or ['finisher child'])))
         if r.get('status') in ('routed', 'already_connected') and os.path.exists(outp):
             prev = self.current
             self.current = outp
@@ -2048,6 +2048,13 @@ class Pipeline:
         before = self.last_gate if self.last_gate is not None else self.tool_gate()
         kb = _accept_key(before)
         r = self._worker('long_leg', '--board', self.current, '--out', outp, '--net', net, *self._leg_ban_args(), *self._leg_layer_args(), *self._leg_skeleton_args())
+        if r.get('timeout_hit') and self.cfg.get('deterministic'):
+            # #293 through the #61 channel, exactly as finish_leg
+            # (#269): a long_attempt child hit its 900 s wall-clock
+            # timeout, so this outcome depended on host timing --
+            # label the run non-deterministic.
+            self.deadline_hit = True
+            self.log('long_finish %s: subprocess timeout (%s) in a deterministic run -- run labelled non-deterministic (#293)' % (net, ','.join(r.get('timeout_children') or ['long_attempt'])))
         if r.get('status') in ('routed', 'already_connected') and os.path.exists(outp):
             prev = self.current
             self.current = outp
@@ -2081,7 +2088,7 @@ class Pipeline:
             # on host timing -- label the run non-deterministic
             # exactly as a deadline hit is labelled.
             self.deadline_hit = True
-            self.log('ilp_repair %s: subprocess timeout in a deterministic run -- run labelled non-deterministic (#269)' % ','.join(nets))
+            self.log('ilp_repair %s: subprocess timeout (%s) in a deterministic run -- run labelled non-deterministic (#269)' % (','.join(nets), ','.join(r.get('timeout_children') or ['finish_attempt'])))
         if r.get('routed') and os.path.exists(outp):
             prev = self.current
             self.current = outp

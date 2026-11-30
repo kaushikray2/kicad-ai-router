@@ -2171,6 +2171,7 @@ def cmd_finish_leg(board_path, out_path, net, attempt_select=False):
         return {'status': 'already_connected', 'net': net}
     attempted = False
     wc_hit = False  # #269: set when a child's wall-clock fate -- a subprocess timeout, or a probe dying verdict-less -- decided part of this leg; reported as 'timeout_hit' so the pipeline can label a deterministic run non-deterministic (#61 channel)
+    wc_kids = set()  # owner addendum on #269: WHICH child timed out ('finish_probe' / 'finish_attempt'), reported as 'timeout_children' so the ledger record distinguishes a timeout from a real deadline
     probed_all = []
     routed_res = None
     board_in = board_path
@@ -2209,6 +2210,7 @@ def cmd_finish_leg(board_path, out_path, net, attempt_select=False):
                         verdict = bool(pres.get('bridgeable'))
                     except subprocess.TimeoutExpired:
                         timed_out = True; wc_hit = True  # #269
+                        wc_kids.add('finish_probe')
                         verdict = None
                     except Exception:
                         verdict = None
@@ -2236,6 +2238,7 @@ def cmd_finish_leg(board_path, out_path, net, attempt_select=False):
                 res = json.load(open(rpath))
             except subprocess.TimeoutExpired:
                 wc_hit = True  # #269: the 300 s wall clock, not the board, failed this attempt
+                wc_kids.add('finish_attempt')
                 res = {'status': 'failed'}
             except Exception:
                 res = {'status': 'failed'}
@@ -2247,10 +2250,10 @@ def cmd_finish_leg(board_path, out_path, net, attempt_select=False):
         if not round_routed: break
     if routed_res is not None:
         routed_res = dict(routed_res); routed_res['attempts_probed'] = probed_all
-        if wc_hit: routed_res['timeout_hit'] = True
+        if wc_hit: routed_res['timeout_hit'] = True; routed_res['timeout_children'] = sorted(wc_kids)
         return routed_res
     out_res = {'status': 'rolled_back' if attempted else 'no_path', 'net': net, 'from': last_pair[0], 'to': last_pair[1], 'attempts_probed': probed_all}
-    if wc_hit: out_res['timeout_hit'] = True
+    if wc_hit: out_res['timeout_hit'] = True; out_res['timeout_children'] = sorted(wc_kids)
     return out_res
 
 def _plan_path(board_path, net, victims, bump=0.0):
@@ -2565,6 +2568,7 @@ def cmd_long_leg(board_path, out_path, net):
     if len(pclusters) <= 1:
         return {'status': 'already_connected', 'net': net}
     board_in = board_path; routed_res = None
+    timeout_hit = False  # #293: set when a long_attempt child hits its 900 s wall clock; reported as 'timeout_hit' so the pipeline labels a deterministic run non-deterministic (#269 channel)
     for _round in range(3):
         fd, rpath = tempfile.mkstemp(suffix='.json'); os.close(fd)
         cmdline = [sys.executable, os.path.abspath(__file__), 'long_attempt',
@@ -2575,6 +2579,9 @@ def cmd_long_leg(board_path, out_path, net):
         try:
             subprocess.run(cmdline, capture_output=True, text=True, timeout=900)
             res = json.load(open(rpath))
+        except subprocess.TimeoutExpired:
+            timeout_hit = True  # #293: the 900 s wall clock, not the board, failed this attempt
+            res = {'status': 'failed'}
         except Exception:
             res = {'status': 'failed'}
         try: os.unlink(rpath)
@@ -2582,8 +2589,13 @@ def cmd_long_leg(board_path, out_path, net):
         if res.get('status') == 'routed':
             routed_res = res; board_in = out_path; continue
         break
-    if routed_res is not None: return routed_res
-    return {'status': 'no_path', 'net': net}
+    if routed_res is not None:
+        if timeout_hit:
+            routed_res = dict(routed_res); routed_res['timeout_hit'] = True; routed_res['timeout_children'] = ['long_attempt']
+        return routed_res
+    out_res = {'status': 'no_path', 'net': net}
+    if timeout_hit: out_res['timeout_hit'] = True; out_res['timeout_children'] = ['long_attempt']
+    return out_res
 
 
 # ---------------------------------------------------------------- heal
@@ -3840,6 +3852,7 @@ def cmd_ilp_repair(board_path, out_path, nets):
     # non-deterministic through the #61 channel.
     if any(leg.get('reason') == 'timeout' for rd in diag_rounds for leg in rd['legs']):
         out_res['timeout_hit'] = True
+        out_res['timeout_children'] = ['finish_attempt']  # ilp legs ARE finish_attempt children; the addendum asks which child timed out
     return out_res
 
 
