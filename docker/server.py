@@ -406,9 +406,18 @@ def _worker_loop():
     while True:
         jid = _job_queue.get()
         rec = _jobs.get(jid)
-        if not rec or rec.get('status') == 'cancelled':
+        if not rec:
             _job_queue.task_done(); continue
+        # (#297 residual): the cancelled check lives INSIDE the
+        # same critical section that marks the job running. An
+        # outside check raced the cancel handler: the handler
+        # flipped a queued job to 'cancelled' (no process to kill
+        # yet, 200 returned), the worker then overwrote it with
+        # 'running', the post-Popen re-check saw 'running' and
+        # killed nothing, and the run finished 'done'.
         with _jobs_lock:
+            if rec.get('status') == 'cancelled':
+                _job_queue.task_done(); continue
             rec['status'] = 'running'; rec['started'] = time.strftime('%Y-%m-%d %H:%M:%S')
         _write_status(jid)
         jd = job_dir(jid)
@@ -815,8 +824,8 @@ class Handler(BaseHTTPRequestHandler):
         # (every success path goes through _json_body) are unaffected.
         if not getattr(self, '_body_taken', False):
             try: _unread = int(self.headers.get('Content-Length') or 0)
-            except (TypeError, ValueError): _unread = 0
-            if _unread > 0:
+            except (TypeError, ValueError): _unread = -1  # (#304): invalid framing -- the stream cannot be trusted
+            if _unread != 0:
                 self.close_connection = True
                 headers = dict(headers or {}); headers['Connection'] = 'close'
         if isinstance(body, (dict, list)): body = json.dumps(body).encode()
@@ -850,7 +859,6 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def _body(self):
-        self._body_taken = True
         # (#296): a negative Content-Length passed the old
         # "n > MAX_BODY" check and rfile.read(-1) then read to
         # EOF -- the handler thread hung until the client closed,
@@ -860,7 +868,14 @@ class Handler(BaseHTTPRequestHandler):
         except (TypeError, ValueError): raise _BodyError('invalid Content-Length')
         if n < 0: raise _BodyError('invalid Content-Length')
         if n > MAX_BODY: raise RuntimeError('body over the %d MB cap' % (MAX_BODY // 1048576))
-        return self.rfile.read(n) if n else b''
+        data = self.rfile.read(n) if n else b''
+        # (#304): the body counts as taken only once its framing
+        # validated and the bytes are consumed. An invalid
+        # Content-Length raises with the flag still clear, so
+        # _send's unread-body guard closes the connection rather
+        # than parsing trailing bytes as the next request.
+        self._body_taken = True
+        return data
 
     def _json_body(self):
         return json.loads(self._body() or b'{}')
