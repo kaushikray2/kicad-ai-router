@@ -362,6 +362,29 @@ def test_279_password_throttle_rotation_and_setup_revoke():
     code, body, _h = _req('s279c', 'GET', '/auth/me', cookie='air_session=' + sidNew)
     assert code == 401, (code, body)  # the presented session was revoked by setup
 
+
+# ------------------------------------------------------------ #284
+def test_284_runs_rejects_bad_input_with_400():
+    _srv('s284')
+    def raw(payload):
+        return _req('s284', 'POST', '/api/runs', token=TOKEN, raw=payload, headers={'Content-Type': 'application/json'})[0]
+    assert raw('{bad json') == 400            # malformed JSON
+    assert raw('[1,2]') == 400                # valid JSON, not an object
+    assert raw('"just a string"') == 400
+    code, body, _h = _req('s284', 'POST', '/api/runs', {'board_b64': 'abc'}, token=TOKEN)
+    assert code == 400, (code, body)          # invalid base64 padding
+    code, body, _h = _req('s284', 'POST', '/api/runs', {'board_b64': 42}, token=TOKEN)
+    assert code == 400, (code, body)          # non-string board_b64
+    code, body, _h = _req('s284', 'POST', '/api/runs', {'board_b64': ''}, token=TOKEN)
+    assert code == 400, (code, body)          # empty board: the pre-existing 400 stands
+    import base64 as _b64
+    good = {'board_b64': _b64.b64encode(b'badinput-board').decode(), 'board_name': 'b.kicad_pcb', 'overrides': {}}
+    code, body, _h = _req('s284', 'POST', '/api/runs', good, token=TOKEN)
+    assert code == 200 and body['job_id'], (code, body)  # valid submissions unchanged
+    bad_ov = dict(good); bad_ov['overrides'] = 'nope'
+    code, body, _h = _req('s284', 'POST', '/api/runs', bad_ov, token=TOKEN)
+    assert code == 400, (code, body)          # the Phase 3 overrides 400 stands
+
 if __name__ == '__main__':
     _fns = [(n, f) for n, f in sorted(globals().items()) if n.startswith('test_')]
     for _n, _f in _fns:

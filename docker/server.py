@@ -22,7 +22,7 @@
 Stdlib only. Data dir (env AIR_DATA_DIR, default /data):
   config/config.json  tracemaker/<ver>/...  runs/<jobid>/  selftest/baselines.json
 """
-import base64, hashlib, io, ipaddress, json, os, re, secrets, shutil, socket, subprocess
+import base64, binascii, hashlib, io, ipaddress, json, os, re, secrets, shutil, socket, subprocess
 import sys, tarfile, threading, time, urllib.request, uuid, zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs, unquote
@@ -1181,11 +1181,20 @@ class Handler(BaseHTTPRequestHandler):
                 auth_store().audit.write(self._ident['username'], self._client_ip(), 'tracemaker_update', str(res.get('version', '')), True)
                 self._send(200, res); return
             if path == '/api/runs':
-                req = self._json_body()
-                board = base64.b64decode(req.get('board_b64') or '')
+                # (#284): client input errors are 400, not 500 --
+                # malformed JSON, a non-object body, and undecodable
+                # base64 used to fall into the catch-all below.
+                try: req = self._json_body()
+                except Exception: self._send(400, {'error': 'request body must be valid JSON'}); return
+                if not isinstance(req, dict):
+                    self._send(400, {'error': 'request body must be a JSON object'}); return
+                try:
+                    board = base64.b64decode(req.get('board_b64') or '')
+                    pro = base64.b64decode(req['pro_b64']) if req.get('pro_b64') else None
+                    dru = base64.b64decode(req['dru_b64']) if req.get('dru_b64') else None
+                except (ValueError, TypeError, binascii.Error):
+                    self._send(400, {'error': 'board_b64/pro_b64/dru_b64 must be valid base64'}); return
                 if not board: self._send(400, {'error': 'board_b64 required'}); return
-                pro = base64.b64decode(req['pro_b64']) if req.get('pro_b64') else None
-                dru = base64.b64decode(req['dru_b64']) if req.get('dru_b64') else None
                 _ov = req.get('overrides') or {}
                 if not isinstance(_ov, dict):
                     self._send(400, {'error': 'overrides must be a JSON object'}); return
