@@ -657,6 +657,12 @@ ROUTE_ROLES = [
     ('POST', re.compile(r'^/auth/password$'), 'viewer'),
 ]
 
+def _path_parts(path):
+    # (#278): exact segment shapes for the user/session routes --
+    # split, unquote, and count; a startswith()+split() match used
+    # to accept (and act on) paths with junk extra segments.
+    return [unquote(x) for x in path.split('/') if x != '']
+
 def _required_role(method, path):
     for m, rx, role in ROUTE_ROLES:
         if m == method and rx.match(path): return role
@@ -1091,8 +1097,9 @@ class Handler(BaseHTTPRequestHandler):
                 if err: self._send(400, {'error': err}); return
                 auth_store().audit.write(self._ident['username'], self._client_ip(), 'user_add', rec['username'], True)
                 self._send(200, {'ok': True, 'user': rec}); return
-            if path.startswith('/api/users/') and path.endswith('/reset-password'):
-                name = path.split('/')[3]
+            _uparts = _path_parts(path)
+            if len(_uparts) == 4 and _uparts[:2] == ['api', 'users'] and _uparts[3] == 'reset-password':
+                name = _uparts[2]
                 req = self._json_body() or {}
                 err = auth_store().set_password(name, req.get('password', ''), must_change_pw=True)
                 if err: self._send(404 if err == 'no such user' else 400, {'error': err}); return
@@ -1198,8 +1205,9 @@ class Handler(BaseHTTPRequestHandler):
         path = urlparse(self.path).path
         try:
             if not self._guard(): return
-            if path.startswith('/api/users/'):
-                name = path.split('/')[3]
+            _uparts = _path_parts(path)
+            if len(_uparts) == 3 and _uparts[:2] == ['api', 'users']:
+                name = _uparts[2]
                 req = self._json_body() or {}
                 rec, err = auth_store().update_user(name, role=req.get('role'), disabled=req.get('disabled'))
                 if err: self._send(400, {'error': err}); return
@@ -1214,8 +1222,9 @@ class Handler(BaseHTTPRequestHandler):
         path = urlparse(self.path).path
         try:
             if not self._guard(): return
-            if path.startswith('/api/users/'):
-                name = path.split('/')[3]
+            _uparts = _path_parts(path)
+            if len(_uparts) == 3 and _uparts[:2] == ['api', 'users']:
+                name = _uparts[2]
                 err = auth_store().delete_user(name)
                 if err: self._send(400, {'error': err}); return
                 auth_store().audit.write(self._ident['username'], self._client_ip(), 'user_delete', name, True)
@@ -1224,13 +1233,13 @@ class Handler(BaseHTTPRequestHandler):
                 auth_store().revoke_all()
                 auth_store().audit.write(self._ident['username'], self._client_ip(), 'session_revoke', 'all', True)
                 self._send(200, {'ok': True}); return
-            if path.startswith('/api/sessions/user/'):
-                name = path.split('/')[4]
+            if len(_uparts) == 4 and _uparts[:3] == ['api', 'sessions', 'user']:
+                name = _uparts[3]
                 auth_store().revoke_user(name)
                 auth_store().audit.write(self._ident['username'], self._client_ip(), 'session_revoke', name, True)
                 self._send(200, {'ok': True}); return
-            if path.startswith('/api/sessions/'):
-                pub = path.split('/')[3]
+            if len(_uparts) == 3 and _uparts[:2] == ['api', 'sessions']:
+                pub = _uparts[2]
                 auth_store().revoke_session_public(pub)  # (#273): public id, never the raw sid
                 auth_store().audit.write(self._ident['username'], self._client_ip(), 'session_revoke', pub[:8], True)
                 self._send(200, {'ok': True}); return

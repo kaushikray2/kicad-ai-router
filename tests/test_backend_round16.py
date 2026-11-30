@@ -255,6 +255,35 @@ def test_277_verify_login_lock_and_dummy_hash():
     rec, _rh = store.verify_login('alice', 'alice password 1')
     assert rec is not None and rec['last_login'] is not None
 
+
+# ------------------------------------------------------------ #278
+def test_278_user_session_routes_require_exact_segments():
+    ck1, csrf1 = _setup_admin('s278')
+    code, body, _h = _req('s278', 'POST', '/api/users', {'username': 'a.b-c_d', 'password': 'ab password 123', 'role': 'viewer'}, cookie=ck1, csrf=csrf1)
+    assert code == 200, (code, body)
+    def _u():
+        c, b, _h = _req('s278', 'GET', '/api/users', cookie=ck1)
+        return [u for u in b['users'] if u['username'] == 'a.b-c_d'][0]
+    code, body, _h = _req('s278', 'PATCH', '/api/users/a.b-c_d/extra/junk', {'disabled': True}, cookie=ck1, csrf=csrf1)
+    assert code == 404 and _u()['disabled'] is False, (code, body)  # junk segments: no match, no effect
+    code, body, _h = _req('s278', 'POST', '/api/users/a.b-c_d/extra/reset-password', {'password': 'new password 123'}, cookie=ck1, csrf=csrf1)
+    assert code == 404, (code, body)
+    code, body, _h = _req('s278', 'DELETE', '/api/users/a.b-c_d/extra', cookie=ck1, csrf=csrf1)
+    assert code == 404 and _u(), (code, body)
+    code, body, sid = _login('s278', 'a.b-c_d', 'ab password 123')
+    assert code == 200, (code, body)  # password untouched by the junk reset attempt
+    code, body, _h = _req('s278', 'GET', '/api/sessions', cookie=ck1)
+    pub = [s for s in body['sessions'] if s['username'] == 'a.b-c_d'][0]['id']
+    code, body, _h = _req('s278', 'DELETE', '/api/sessions/%s/junk' % pub, cookie=ck1, csrf=csrf1)
+    assert code == 404, (code, body)
+    code, body, _h = _req('s278', 'GET', '/auth/me', cookie='air_session=' + sid)
+    assert code == 200, (code, body)  # session survived the junk delete
+    # the exact shapes still work, and segments are unquoted (%2E = '.')
+    code, body, _h = _req('s278', 'PATCH', '/api/users/a%2Eb-c_d', {'role': 'operator'}, cookie=ck1, csrf=csrf1)
+    assert code == 200 and _u()['role'] == 'operator', (code, body)
+    code, body, _h = _req('s278', 'POST', '/api/users/a.b-c_d/reset-password', {'password': 'ab password 456'}, cookie=ck1, csrf=csrf1)
+    assert code == 200, (code, body)
+
 if __name__ == '__main__':
     _fns = [(n, f) for n, f in sorted(globals().items()) if n.startswith('test_')]
     for _n, _f in _fns:
