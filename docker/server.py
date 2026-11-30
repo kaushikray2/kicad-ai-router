@@ -699,6 +699,12 @@ def _config_change_names(upd):
             if sec in upd: names.append(sec)
     return ','.join(sorted(names))
 
+class _BodyError(ValueError):
+    # (#296): a malformed Content-Length is a client error (400),
+    # not a server fault -- the do_POST/do_PATCH catch-alls map it
+    # separately from their generic 500.
+    pass
+
 class Handler(BaseHTTPRequestHandler):
     protocol_version = 'HTTP/1.1'
     def log_message(self, *a): pass
@@ -825,7 +831,14 @@ class Handler(BaseHTTPRequestHandler):
 
     def _body(self):
         self._body_taken = True
-        n = int(self.headers.get('Content-Length') or 0)
+        # (#296): a negative Content-Length passed the old
+        # "n > MAX_BODY" check and rfile.read(-1) then read to
+        # EOF -- the handler thread hung until the client closed,
+        # on unauthenticated endpoints too. A non-integer header
+        # raised ValueError into the catch-all 500. Both are 400s.
+        try: n = int(self.headers.get('Content-Length') or 0)
+        except (TypeError, ValueError): raise _BodyError('invalid Content-Length')
+        if n < 0: raise _BodyError('invalid Content-Length')
         if n > MAX_BODY: raise RuntimeError('body over the %d MB cap' % (MAX_BODY // 1048576))
         return self.rfile.read(n) if n else b''
 
@@ -1264,6 +1277,8 @@ class Handler(BaseHTTPRequestHandler):
                 auth_store().audit.write(self._ident['username'], self._client_ip(), 'baseline_record', '', True)
                 self._send(200, {'ok': True, 'baselines': base}); return
             self._send(404, {'error': 'not found'})
+        except _BodyError as e:
+            self._send(400, {'error': str(e)})
         except Exception as e:
             self._send(500, {'error': str(e)[:400]})
 
@@ -1281,6 +1296,8 @@ class Handler(BaseHTTPRequestHandler):
                 auth_store().audit.write(self._ident['username'], self._client_ip(), 'user_update', name, True)
                 self._send(200, {'ok': True, 'user': rec}); return
             self._send(404, {'error': 'not found'})
+        except _BodyError as e:
+            self._send(400, {'error': str(e)})
         except Exception as e:
             self._send(500, {'error': str(e)[:400]})
 
