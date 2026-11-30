@@ -406,9 +406,18 @@ def _worker_loop():
     while True:
         jid = _job_queue.get()
         rec = _jobs.get(jid)
-        if not rec or rec.get('status') == 'cancelled':
+        if not rec:
             _job_queue.task_done(); continue
+        # (#297 residual): the cancelled check lives INSIDE the
+        # same critical section that marks the job running. An
+        # outside check raced the cancel handler: the handler
+        # flipped a queued job to 'cancelled' (no process to kill
+        # yet, 200 returned), the worker then overwrote it with
+        # 'running', the post-Popen re-check saw 'running' and
+        # killed nothing, and the run finished 'done'.
         with _jobs_lock:
+            if rec.get('status') == 'cancelled':
+                _job_queue.task_done(); continue
             rec['status'] = 'running'; rec['started'] = time.strftime('%Y-%m-%d %H:%M:%S')
         _write_status(jid)
         jd = job_dir(jid)
