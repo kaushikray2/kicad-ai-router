@@ -408,18 +408,33 @@ def _worker_loop():
         rec = _jobs.get(jid)
         if not rec or rec.get('status') == 'cancelled':
             _job_queue.task_done(); continue
-        rec['status'] = 'running'; rec['started'] = time.strftime('%Y-%m-%d %H:%M:%S'); _write_status(jid)
+        with _jobs_lock:
+            rec['status'] = 'running'; rec['started'] = time.strftime('%Y-%m-%d %H:%M:%S')
+        _write_status(jid)
         jd = job_dir(jid)
         logf = open(os.path.join(jd, 'job.log'), 'ab')
         proc = subprocess.Popen(['python3', os.path.join(HERE, 'run_job.py'), '--data', DATA, '--job-dir', jd],
                                 stdout=logf, stderr=subprocess.STDOUT, start_new_session=True)
-        _procs[jid] = proc
+        # (#297): process registration and the cancel flag move
+        # under the same lock the cancel handler takes. A cancel
+        # that landed while Popen was starting found no process to
+        # kill and was then overwritten by the run's own status
+        # writes; re-check for it here and kill the process now.
+        with _jobs_lock:
+            _procs[jid] = proc
+            _pending_cancel = rec.get('status') == 'cancelled'
+        if _pending_cancel:
+            try: os.killpg(os.getpgid(proc.pid), 15)
+            except Exception: pass
         proc.wait(); logf.close()
-        _procs.pop(jid, None)
+        with _jobs_lock: _procs.pop(jid, None)
         # run_job.py writes the terminal status into status.json; adopt it
         try:
             final = json.load(open(os.path.join(jd, 'status.json')))
-            if final.get('status') in ('done', 'error'): rec.update(final)
+            # (#297): a finished job never overwrites a 'cancelled'
+            # status -- the runner's 'done' is adopted only when no
+            # cancel is on record.
+            if final.get('status') in ('done', 'error') and rec.get('status') != 'cancelled': rec.update(final)
             elif rec.get('status') != 'cancelled': rec['status'] = 'error'; rec['error'] = 'runner exited %d without a result' % proc.returncode
         except Exception:
             if rec.get('status') != 'cancelled': rec['status'] = 'error'; rec['error'] = 'runner produced no status'
@@ -699,6 +714,12 @@ def _config_change_names(upd):
             if sec in upd: names.append(sec)
     return ','.join(sorted(names))
 
+class _BodyError(ValueError):
+    # (#296): a malformed Content-Length is a client error (400),
+    # not a server fault -- the do_POST/do_PATCH catch-alls map it
+    # separately from their generic 500.
+    pass
+
 class Handler(BaseHTTPRequestHandler):
     protocol_version = 'HTTP/1.1'
     def log_message(self, *a): pass
@@ -771,12 +792,17 @@ class Handler(BaseHTTPRequestHandler):
     def _authed(self):
         return self._identity() is not None
 
-    def _session_cookie_header(self, sid):
-        h = 'air_session=%s; Path=/; HttpOnly; SameSite=Strict' % sid
+    def _secure_attr(self):
+        # '; Secure' when the deployment rule says cookies travel
+        # over HTTPS only: the explicit auth.cookie_secure switch,
+        # or a trusted proxy reporting the outer scheme as https.
         acfg = self._auth_cfg()
         if acfg.get('cookie_secure') or (acfg.get('trust_proxy') and (self.headers.get('X-Forwarded-Proto') or '') == 'https'):
-            h += '; Secure'
-        return h
+            return '; Secure'
+        return ''
+
+    def _session_cookie_header(self, sid):
+        return 'air_session=%s; Path=/; HttpOnly; SameSite=Strict%s' % (sid, self._secure_attr())
 
     def _send(self, code, body, ctype='application/json', headers=None):
         # Keep-alive hygiene (Phase 4, found by the browser e2e): if
@@ -825,7 +851,14 @@ class Handler(BaseHTTPRequestHandler):
 
     def _body(self):
         self._body_taken = True
-        n = int(self.headers.get('Content-Length') or 0)
+        # (#296): a negative Content-Length passed the old
+        # "n > MAX_BODY" check and rfile.read(-1) then read to
+        # EOF -- the handler thread hung until the client closed,
+        # on unauthenticated endpoints too. A non-integer header
+        # raised ValueError into the catch-all 500. Both are 400s.
+        try: n = int(self.headers.get('Content-Length') or 0)
+        except (TypeError, ValueError): raise _BodyError('invalid Content-Length')
+        if n < 0: raise _BodyError('invalid Content-Length')
         if n > MAX_BODY: raise RuntimeError('body over the %d MB cap' % (MAX_BODY // 1048576))
         return self.rfile.read(n) if n else b''
 
@@ -1054,7 +1087,11 @@ class Handler(BaseHTTPRequestHandler):
                 if _tok_eq(tok, self._cfg().get('auth_token', '')):
                     store.record_success_key(_lkey)
                     store.audit.write('token', ip, 'login', 'legacy', True)
-                    self._send(200, {'ok': True}, headers={'Set-Cookie': 'air_token=%s; Path=/; HttpOnly; SameSite=Strict' % tok})
+                    # (#300): the legacy cookie is admin-equivalent
+                    # -- it gets the same Secure rule as the session
+                    # cookie, or an HTTPS deployment leaks it to any
+                    # plain-http request to the same host.
+                    self._send(200, {'ok': True}, headers={'Set-Cookie': 'air_token=%s; Path=/; HttpOnly; SameSite=Strict%s' % (tok, self._secure_attr())})
                 else:
                     store.record_failure_key(_lkey)
                     store.audit.write('legacy', ip, 'login_failed', 'legacy', False)
@@ -1090,7 +1127,7 @@ class Handler(BaseHTTPRequestHandler):
                     auth_store().revoke_session(sid)
                     if s: auth_store().audit.write(s['username'], self._client_ip(), 'logout', '', True)
                 self._send(200, {'ok': True}, headers={'Set-Cookie': ['air_session=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0',
-                                                                      'air_token=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0']}); return
+                                                                      'air_token=; Path=/; HttpOnly; SameSite=Strict%s; Max-Age=0' % self._secure_attr()]}); return
             if path == '/auth/setup':
                 if not self._host_ok(): self._send(403, {'error': 'host not allowed'}); return
                 store = auth_store(); ip = self._client_ip()
@@ -1105,7 +1142,13 @@ class Handler(BaseHTTPRequestHandler):
                     store.record_failure_key(_skey)
                     store.audit.write('', ip, 'setup_failed', '', False)  # (#279): failures are audited
                     self._send(401, {'error': 'invalid setup token'}); return
-                rec, err = store.create_user(req.get('username', ''), req.get('password', ''), 'admin')
+                # (#298): the first-admin create is atomic in Auth
+                # -- the users_exist() fast path above is only a
+                # shortcut; a concurrent setup that won the race
+                # turns this into a 403, never a second admin.
+                rec, err = store.create_first_admin(req.get('username', ''), req.get('password', ''))
+                if err == 'setup is not available':
+                    self._send(403, {'error': 'setup is not available'}); return
                 if err: self._send(400, {'error': err}); return
                 _old_sid = self._cookies().get('air_session')
                 if _old_sid: store.revoke_session(_old_sid)  # (#279): setup signs out any pre-existing session
@@ -1230,10 +1273,19 @@ class Handler(BaseHTTPRequestHandler):
                 # be cancelled -- the old code overwrote a finished
                 # job's terminal status with 'cancelled' (only the UI
                 # hiding the link masked it).
-                if rec.get('status') not in ('queued', 'running'):
-                    self._send(409, {'error': 'job is not cancellable', 'status': rec.get('status')}); return
-                rec['status'] = 'cancelled'; _write_status(jid)
-                proc = _procs.get(jid)
+                # (#297): the status flip and the process lookup
+                # are one atomic step against the worker's
+                # registration (same lock) -- a cancel can no
+                # longer slip between 'running' and _procs[jid].
+                with _jobs_lock:
+                    _st = rec.get('status')
+                    if _st in ('queued', 'running'):
+                        rec['status'] = 'cancelled'; proc = _procs.get(jid)
+                    else:
+                        proc = None
+                if _st not in ('queued', 'running'):
+                    self._send(409, {'error': 'job is not cancellable', 'status': _st}); return
+                _write_status(jid)
                 if proc:
                     try: os.killpg(os.getpgid(proc.pid), 15)
                     except Exception: pass
@@ -1258,6 +1310,8 @@ class Handler(BaseHTTPRequestHandler):
                 auth_store().audit.write(self._ident['username'], self._client_ip(), 'baseline_record', '', True)
                 self._send(200, {'ok': True, 'baselines': base}); return
             self._send(404, {'error': 'not found'})
+        except _BodyError as e:
+            self._send(400, {'error': str(e)})
         except Exception as e:
             self._send(500, {'error': str(e)[:400]})
 
@@ -1275,6 +1329,8 @@ class Handler(BaseHTTPRequestHandler):
                 auth_store().audit.write(self._ident['username'], self._client_ip(), 'user_update', name, True)
                 self._send(200, {'ok': True, 'user': rec}); return
             self._send(404, {'error': 'not found'})
+        except _BodyError as e:
+            self._send(400, {'error': str(e)})
         except Exception as e:
             self._send(500, {'error': str(e)[:400]})
 

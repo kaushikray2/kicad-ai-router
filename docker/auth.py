@@ -173,6 +173,7 @@ class Auth:
         self.clock = clock
         self._lock = threading.RLock()
         self._users = None          # username -> record (incl. pw_hash)
+        self._users_file_stamp = None  # (mtime_ns, size) of users.json as loaded (#291)
         self._users_broken = False  # (#285): users.json exists but does not parse
         self._sessions = {}         # sid -> {username, role, csrf, created, last_seen}
         self._fail = {}             # ('u'|'ip', key) -> [failure epochs]
@@ -182,11 +183,28 @@ class Auth:
     # ---------------------------------------------------------- users
     def users_path(self): return os.path.join(self.data_dir, 'config', 'users.json')
 
+    def _file_stamp(self):
+        try:
+            st = os.stat(self.users_path())
+            return (st.st_mtime_ns, st.st_size)
+        except OSError:
+            return None
+
     def _load_users(self):
-        if self._users is None:
+        # (#291): the recovery CLI (server.py user ...) is a
+        # SEPARATE process writing this same file. Reload whenever
+        # the file's stamp changes, so a CLI add/passwd/disable
+        # takes effect on the running server immediately -- and a
+        # later _save_users() here can never write a stale cached
+        # copy back over the CLI's change. All callers hold _lock,
+        # and every mutation saves before releasing it, so a reload
+        # never drops an unsaved in-memory change.
+        stamp = self._file_stamp()
+        if self._users is None or stamp != self._users_file_stamp:
             self._users = {}
+            self._users_broken = False
             p = self.users_path()
-            if os.path.exists(p):
+            if stamp is not None:
                 try:
                     raw = json.load(open(p))
                     if not isinstance(raw, dict): raise ValueError('top level is not a JSON object')
@@ -201,10 +219,23 @@ class Auth:
                     # CLI is the repair path.
                     self._users_broken = True
                     print('ai-router: WARNING: %s exists but cannot be parsed (%s); treating accounts as configured -- setup and legacy sign-in stay closed. Repair or replace the file (recovery CLI: server.py user ...).' % (p, e), file=sys.stderr)
+            self._users_file_stamp = stamp
         return self._users
 
     def _save_users(self):
         p = self.users_path()
+        if self._users_broken and os.path.exists(p):
+            # (#292): while the on-disk file is unparseable, never
+            # overwrite it in place -- `server.py user add` on a
+            # corrupt users.json replaced every account with the
+            # one new user, no backup. Move the broken original
+            # aside first (recoverable) and say so; if the move
+            # itself fails, refuse the write rather than destroy
+            # the only copy of the account records.
+            aside = '%s.broken-%s-%d' % (p, time.strftime('%Y%m%d-%H%M%S'), os.getpid())
+            os.replace(p, aside)
+            print('ai-router: WARNING: unparseable %s moved aside to %s before writing accounts; repair it by hand to recover the old accounts' % (p, aside), file=sys.stderr)
+            self._users_broken = False
         os.makedirs(os.path.dirname(p), exist_ok=True)
         tmp = p + '.tmp-%d' % os.getpid()
         fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
@@ -212,6 +243,7 @@ class Auth:
         os.replace(tmp, p)
         try: os.chmod(p, 0o600)
         except OSError: pass
+        self._users_file_stamp = self._file_stamp()  # (#291): our own write is not a foreign change
 
     @staticmethod
     def _public(rec):
@@ -246,6 +278,26 @@ class Auth:
             rec = {'username': username, 'role': role, 'pw_hash': hash_password(password),
                    'disabled': False, 'created': self.clock(), 'last_login': None,
                    'must_change_pw': bool(must_change_pw)}
+            users[username] = rec
+            self._save_users()
+            return (self._public(rec), None)
+
+    def create_first_admin(self, username, password):
+        """-> (public record, error). Atomically create the first
+        user (role admin) only if no users exist (#298): the
+        no-users check and the insert happen under one _lock
+        acquisition. /auth/setup used to check users_exist() and
+        call create_user() under separate acquisitions, so two
+        concurrent setup requests with different usernames could
+        both pass the check and mint two admins."""
+        err = validate_username(username) or validate_password(password, username)
+        if err: return (None, err)
+        with self._lock:
+            users = self._load_users()
+            if users or self._users_broken: return (None, 'setup is not available')
+            rec = {'username': username, 'role': 'admin', 'pw_hash': hash_password(password),
+                   'disabled': False, 'created': self.clock(), 'last_login': None,
+                   'must_change_pw': False}
             users[username] = rec
             self._save_users()
             return (self._public(rec), None)
@@ -297,6 +349,13 @@ class Auth:
             rec = self._load_users().get(username)
             if rec is None: return (None, 'no such user')
             if role is not None and role not in ROLES: return (None, 'unknown role %r' % (role,))
+            # (#295): 'disabled' must be a real boolean -- the
+            # string "false" is truthy, so bool() coercion here
+            # disabled (and signed out) exactly the account an
+            # admin meant to re-enable. Same style as the config
+            # validation: reject, never coerce.
+            if disabled is not None and not isinstance(disabled, bool):
+                return (None, 'disabled must be a boolean')
             old_role = rec['role']
             last_admin = rec['role'] == 'admin' and not rec.get('disabled') and self.enabled_admin_count() <= 1
             if last_admin and (disabled is True or (role is not None and role != 'admin')):
@@ -415,9 +474,14 @@ class Auth:
                 self._fail[k] = lst
 
     def record_success(self, username, ip):
+        # (#299): clear ONLY the username key. Clearing the IP key
+        # too let anyone holding one valid account reset their
+        # IP's failure count at will -- spray 4 guesses at user A,
+        # log in as yourself, spray user B, and the per-IP lock
+        # never engages. IP failures now decay with the window.
         with self._lock:
-            for k in self._keys(username, ip):
-                self._fail.pop(k, None); self._locked.pop(k, None)
+            k = ('u', username or '')
+            self._fail.pop(k, None); self._locked.pop(k, None)
 
     # (#279): single-key throttle for callers without a login
     # username -- the legacy token endpoint and first-run setup
