@@ -41,7 +41,10 @@ Scenario 2 drives cmd_finish_attempt directly with a 2 s budget:
 the rung timeout must surface as timeout_hit (the #269 channel,
 previously unreachable on this path), out_path must stay untouched,
 and no rung process may survive.
-Run: python3 tests/test_finish_attempt_orphan.py  (needs pcbnew)"""
+Run: python3 tests/test_finish_attempt_orphan.py  (needs pcbnew)
+Under pytest the checks are one collected test and nothing executes
+at import (refs #320). The timing behaviour of the scenarios is
+unchanged."""
 import importlib.machinery, importlib.util, os, sys, tempfile, time
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', 'ai_router'))
 try:
@@ -129,46 +132,52 @@ def live_rungs(tmpdir):
             out.append(int(pid))
     return out
 
-tmp = tempfile.mkdtemp(prefix='air306-')
-stub_path = build_stub(tmp)
-w = load_stub(stub_path)
-board = os.path.join(tmp, 'in.kicad_pcb'); mk_board(board)
-out = os.path.join(tmp, 'out.kicad_pcb')
+def _run_checks():
+    tmp = tempfile.mkdtemp(prefix='air306-')
+    stub_path = build_stub(tmp)
+    w = load_stub(stub_path)
+    board = os.path.join(tmp, 'in.kicad_pcb'); mk_board(board)
+    out = os.path.join(tmp, 'out.kicad_pcb')
 
-plan_calls = [0]
-def fake_plan(board_in, net):
-    plan_calls[0] += 1
-    if plan_calls[0] > 1: return None
-    return (('U20.1',), ('U60.1',), [['V1'], ['V2']])
-w._plan_attempts = fake_plan
-w._TABU = None  # in-process tabu state starts empty
+    plan_calls = [0]
+    def fake_plan(board_in, net):
+        plan_calls[0] += 1
+        if plan_calls[0] > 1: return None
+        return (('U20.1',), ('U60.1',), [['V1'], ['V2']])
+    w._plan_attempts = fake_plan
+    w._TABU = None  # in-process tabu state starts empty
 
-os.environ['AIR306_RUNG_STUB'] = '1'
-try:
-    # --- scenario 1: the finish_leg outer timeout -------------------
-    t0 = time.time()
-    res = w.cmd_finish_leg(board, out, 'N')
-    check('leg routed via attempt 2', res.get('status') == 'routed')
-    check('out holds attempt 2 board at return',
-          os.path.exists(out) and open(out).read() == 'ATTEMPT-2-BOARD')
-    check('no live rung grandchild after the outer timeout', live_rungs(tmp) == [])
-    while time.time() - t0 < 8.5: time.sleep(0.25)  # the V1 rung would write at ~6 s
-    check('out unchanged after the rung would have finished',
-          open(out).read() == 'ATTEMPT-2-BOARD')
-    check('no live rung grandchild at the end', live_rungs(tmp) == [])
-    # --- scenario 2: coordinator budget -> timeout_hit --------------
-    out2 = os.path.join(tmp, 'out2.kicad_pcb')
-    with open(out2, 'w') as f: f.write('SENTINEL')
+    os.environ['AIR306_RUNG_STUB'] = '1'
     try:
-        res2 = w.cmd_finish_attempt(board, out2, 'N', ['V1'], budget=2)
-        check('rung timeout surfaces as timeout_hit', res2.get('timeout_hit') is True and res2.get('reason') == 'timeout')
-    except TypeError:
-        check('rung timeout surfaces as timeout_hit (no budget parameter pre-fix)', False)
-    check('coordinator left out_path untouched', open(out2).read() == 'SENTINEL')
-    check('no live rung after the coordinator timeout', live_rungs(tmp) == [])
-finally:
-    os.environ.pop('AIR306_RUNG_STUB', None)
+        # --- scenario 1: the finish_leg outer timeout -------------------
+        t0 = time.time()
+        res = w.cmd_finish_leg(board, out, 'N')
+        check('leg routed via attempt 2', res.get('status') == 'routed')
+        check('out holds attempt 2 board at return',
+              os.path.exists(out) and open(out).read() == 'ATTEMPT-2-BOARD')
+        check('no live rung grandchild after the outer timeout', live_rungs(tmp) == [])
+        while time.time() - t0 < 8.5: time.sleep(0.25)  # the V1 rung would write at ~6 s
+        check('out unchanged after the rung would have finished',
+              open(out).read() == 'ATTEMPT-2-BOARD')
+        check('no live rung grandchild at the end', live_rungs(tmp) == [])
+        # --- scenario 2: coordinator budget -> timeout_hit --------------
+        out2 = os.path.join(tmp, 'out2.kicad_pcb')
+        with open(out2, 'w') as f: f.write('SENTINEL')
+        try:
+            res2 = w.cmd_finish_attempt(board, out2, 'N', ['V1'], budget=2)
+            check('rung timeout surfaces as timeout_hit', res2.get('timeout_hit') is True and res2.get('reason') == 'timeout')
+        except TypeError:
+            check('rung timeout surfaces as timeout_hit (no budget parameter pre-fix)', False)
+        check('coordinator left out_path untouched', open(out2).read() == 'SENTINEL')
+        check('no live rung after the coordinator timeout', live_rungs(tmp) == [])
+    finally:
+        os.environ.pop('AIR306_RUNG_STUB', None)
+    return fails
 
-if fails:
-    print('FAILED:', fails); sys.exit(1)
-print('all #306 orphan checks passed')
+def test_finish_attempt_orphan():
+    assert not _run_checks()
+
+if __name__ == '__main__':
+    if _run_checks():
+        print('FAILED:', fails); sys.exit(1)
+    print('all #306 orphan checks passed')
