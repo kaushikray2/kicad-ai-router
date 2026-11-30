@@ -30,6 +30,11 @@ Run: python3 tests/test_cands_conflict_victim_net.py  (pure unit
 test; loads worker.py, which needs pcbnew importable)"""
 import importlib.machinery, importlib.util, os, sys
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', 'ai_router'))
+try:
+    import pcbnew
+except ImportError:
+    import pytest
+    pcbnew = pytest.importorskip('pcbnew')
 ld = importlib.machinery.SourceFileLoader('w', os.path.join(os.path.dirname(__file__), '..', 'ai_router', 'worker.py'))
 sp = importlib.util.spec_from_loader('w', ld); w = importlib.util.module_from_spec(sp); sp.loader.exec_module(w)
 
