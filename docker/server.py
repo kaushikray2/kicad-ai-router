@@ -680,7 +680,13 @@ class Handler(BaseHTTPRequestHandler):
     def _cfg(self): return load_config()
 
     def _host_ok(self):
-        host = (self.headers.get('Host') or '').split(':')[0].strip('[]')
+        raw = (self.headers.get('Host') or '').strip()
+        if raw.startswith('['):
+            host = raw[1:].split(']', 1)[0] if ']' in raw else raw  # (#276): IPv6 literal [::1]:8731 -> ::1
+        elif raw.count(':') == 1:
+            host = raw.split(':')[0]
+        else:
+            host = raw
         return host in local_ips() or host in (self._cfg().get('allowed_hosts') or [])
 
     def _client_ip(self):
