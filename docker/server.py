@@ -1056,9 +1056,7 @@ class Handler(BaseHTTPRequestHandler):
                 if rec is None: self._send(401, {'error': 'current password is incorrect'}); return
                 err = auth_store().set_password(ident['username'], req.get('new', ''))
                 if err: self._send(400, {'error': err}); return
-                for row in auth_store().list_sessions():
-                    if row['username'] == ident['username'] and row['id'] != ident.get('sid'):
-                        auth_store().revoke_session(row['id'])
+                auth_store().revoke_other_sessions(ident['username'], ident.get('sid'))
                 auth_store().audit.write(ident['username'], self._client_ip(), 'password_change', '', True)
                 self._send(200, {'ok': True}); return
             if path == '/api/users':
@@ -1206,9 +1204,9 @@ class Handler(BaseHTTPRequestHandler):
                 auth_store().audit.write(self._ident['username'], self._client_ip(), 'session_revoke', name, True)
                 self._send(200, {'ok': True}); return
             if path.startswith('/api/sessions/'):
-                sid = path.split('/')[3]
-                auth_store().revoke_session(sid)
-                auth_store().audit.write(self._ident['username'], self._client_ip(), 'session_revoke', sid[:8], True)
+                pub = path.split('/')[3]
+                auth_store().revoke_session_public(pub)  # (#273): public id, never the raw sid
+                auth_store().audit.write(self._ident['username'], self._client_ip(), 'session_revoke', pub[:8], True)
                 self._send(200, {'ok': True}); return
             self._send(404, {'error': 'not found'})
         except Exception as e:

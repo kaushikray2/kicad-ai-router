@@ -125,6 +125,31 @@ def test_272_get_session_follows_the_user_record():
     store._users['u1']['disabled'] = True
     assert store.get_session(sid) is None  # disabled user's session is dead
 
+# ------------------------------------------------------------ #273
+def test_273_sessions_list_uses_public_ids_only():
+    ck1, csrf1 = _setup_admin('s273')
+    code, body, _h = _req('s273', 'POST', '/api/users', {'username': 'u2', 'password': 'u2 password 123', 'role': 'viewer'}, cookie=ck1, csrf=csrf1)
+    assert code == 200, (code, body)
+    code, body, sid2 = _login('s273', 'u2', 'u2 password 123')
+    assert code == 200, (code, body)
+    ck2 = 'air_session=' + sid2
+    code, body, _h = _req('s273', 'GET', '/api/sessions', cookie=ck1)
+    assert code == 200, (code, body)
+    rows = {s['username']: s for s in body['sessions']}
+    assert sid2 not in [s['id'] for s in body['sessions']], body  # raw cookie token must never be listed
+    pub = rows['u2']['id']
+    assert pub and pub != sid2, rows['u2']
+    # revoking by the RAW sid must not work
+    code, body, _h = _req('s273', 'DELETE', '/api/sessions/' + sid2, cookie=ck1, csrf=csrf1)
+    assert code == 200, (code, body)
+    code, body, _h = _req('s273', 'GET', '/auth/me', cookie=ck2)
+    assert code == 200, (code, body)
+    # revoking by the public id works
+    code, body, _h = _req('s273', 'DELETE', '/api/sessions/' + pub, cookie=ck1, csrf=csrf1)
+    assert code == 200, (code, body)
+    code, body, _h = _req('s273', 'GET', '/auth/me', cookie=ck2)
+    assert code == 401, (code, body)
+
 if __name__ == '__main__':
     _fns = [(n, f) for n, f in sorted(globals().items()) if n.startswith('test_')]
     for _n, _f in _fns:

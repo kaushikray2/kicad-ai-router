@@ -273,8 +273,12 @@ class Auth:
         csrf = secrets.token_urlsafe(32)
         now = self.clock()
         with self._lock:
+            # (#273): every session also gets a NON-secret public id;
+            # it is the only identifier the API ever exposes (the sid
+            # itself is the HttpOnly cookie's bearer value).
             self._sessions[sid] = {'username': username, 'role': role, 'csrf': csrf,
-                                   'created': now, 'last_seen': now}
+                                   'created': now, 'last_seen': now,
+                                   'public_id': secrets.token_hex(8)}
         return (sid, csrf)
 
     def get_session(self, sid):
@@ -303,6 +307,21 @@ class Auth:
     def revoke_session(self, sid):
         with self._lock: self._sessions.pop(sid, None)
 
+    def revoke_session_public(self, public_id):
+        """Revoke by the session's public id (#273) -> True when a
+        session matched. A raw sid never matches."""
+        with self._lock:
+            for sid, s in list(self._sessions.items()):
+                if s.get('public_id') and s['public_id'] == public_id:
+                    del self._sessions[sid]
+                    return True
+            return False
+
+    def revoke_other_sessions(self, username, keep_sid):
+        with self._lock:
+            for sid in [k for k, v in self._sessions.items() if v['username'] == username and k != keep_sid]:
+                del self._sessions[sid]
+
     def revoke_user(self, username):
         with self._lock:
             for sid in [k for k, v in self._sessions.items() if v['username'] == username]:
@@ -314,7 +333,7 @@ class Auth:
     def list_sessions(self):
         now = self.clock()
         with self._lock:
-            return [{'id': sid, 'username': s['username'], 'role': s['role'],
+            return [{'id': s.get('public_id', ''), 'username': s['username'], 'role': s['role'],
                      'created': s['created'], 'last_seen': s['last_seen'],
                      'idle_s': max(0, int(now - s['last_seen']))} for sid, s in self._sessions.items()]
 

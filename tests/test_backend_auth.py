@@ -144,7 +144,8 @@ def test_session_revocation():
     a.revoke_user('erin')
     assert a.get_session(s2) is None and a.get_session(s3) is not None
     rows = a.list_sessions()
-    assert len(rows) == 1 and rows[0]['username'] == 'fred' and rows[0]['id'] == s3
+    # (#273): the listed id is the session's public id, never the raw sid
+    assert len(rows) == 1 and rows[0]['username'] == 'fred' and rows[0]['id'] == a._sessions[s3]['public_id'] and rows[0]['id'] != s3
     a.revoke_all()
     assert a.list_sessions() == []
 
