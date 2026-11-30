@@ -494,6 +494,25 @@ def _pour_stranded(b, nets, layer_names):
     return stranded[:50], len(stranded)
 
 
+def _report_only_census(name, fn, *args):
+    # F1 part 2 (owner review on PR #328, refs #301): defence in
+    # depth for cmd_summary's REPORT-ONLY censuses. The #301 crash
+    # proved a reporting path can abort the whole summary; these
+    # censuses feed no gate count, so a failure must degrade to a
+    # recorded error, never an abort. Returns (value, None) on
+    # success and (None, {'error': '<Type>: <message>'}) on
+    # failure, logging the failure exactly once (stderr).
+    # Gate-critical counts (net components/splits, the layer
+    # census, DRC faults) are never computed through here -- they
+    # still fail loudly.
+    try:
+        return fn(*args), None
+    except Exception as e:
+        err = {'error': '%s: %s' % (type(e).__name__, e)}
+        print('cmd_summary: report-only census %s failed: %s' % (name, err['error']), file=sys.stderr)
+        return None, err
+
+
 def cmd_summary(board_path, fast=False):
     b = pcbnew.LoadBoard(board_path)
     refill(b)
@@ -591,9 +610,19 @@ def cmd_summary(board_path, fast=False):
             if _zl in _lidx:
                 pour_layers.setdefault(_zn, set()).add(copper_layers[_lidx[_zl]])
     pour_layers = {k: sorted(v) for k, v in pour_layers.items()}
-    via_on_pad = _via_on_pad_census(b, tracks)
-    _ps = _pour_stranded(b, nets, {lid: copper_layers[k] for lid, k in _lidx.items()})  # Section B (#246): report-only stranded-pad census
-    _sd = _split_details(b, conn, nets, _clusters, tracks, {lid: copper_layers[k] for lid, k in _lidx.items()})  # Section B (#247): report-only split endpoints
+    # F1 part 2 (owner review on PR #328, refs #301): the three
+    # report-only censuses run guarded -- a failure records
+    # {'error': ...} and the summary still completes. via_on_pad's
+    # own slot carries the error dict; pour_stranded/split_details
+    # record theirs under pour_stranded_error/split_details_error
+    # below (their value slots are list/per-net shaped and are
+    # consumed as such by the gate). Gate-critical counts above
+    # and below stay unwrapped.
+    via_on_pad, _vop_err = _report_only_census('via_on_pad', _via_on_pad_census, b, tracks)
+    if _vop_err is not None: via_on_pad = _vop_err
+    _ps, _ps_err = _report_only_census('pour_stranded', _pour_stranded, b, nets, {lid: copper_layers[k] for lid, k in _lidx.items()})  # Section B (#246): report-only stranded-pad census
+    _sd, _sd_err = _report_only_census('split_details', _split_details, b, conn, nets, _clusters, tracks, {lid: copper_layers[k] for lid, k in _lidx.items()})  # Section B (#247): report-only split endpoints
+    if _sd is None: _sd = {}
     for _entry in result:
         _d = _sd.get(_entry['net'])
         if _d:
@@ -618,6 +647,8 @@ def cmd_summary(board_path, fast=False):
                 'footprints': len(list(b.GetFootprints())), 'locked_items': locked_items, 'free_vias': free_vias, 'via_on_pad': via_on_pad}
         if _sk_items is not None: _res['skeleton_intrusions'] = _sk_items; _res['skeleton_intrusion_mm'] = _sk_mm
         if _ps is not None: _res['pour_stranded'] = _ps[0]; _res['pour_stranded_total'] = _ps[1]
+        if _ps_err is not None: _res['pour_stranded_error'] = _ps_err
+        if _sd_err is not None: _res['split_details_error'] = _sd_err
         return _res
     # v1.2.2 congestion features (for the strategy dataset): ratsnest
     # MST crossings between different nets + RUDY peak/p95 of net
@@ -672,6 +703,8 @@ def cmd_summary(board_path, fast=False):
             'footprints': len(list(b.GetFootprints())), 'locked_items': locked_items, 'free_vias': free_vias, 'via_on_pad': via_on_pad}
     if _sk_items is not None: _res['skeleton_intrusions'] = _sk_items; _res['skeleton_intrusion_mm'] = _sk_mm
     if _ps is not None: _res['pour_stranded'] = _ps[0]; _res['pour_stranded_total'] = _ps[1]
+    if _ps_err is not None: _res['pour_stranded_error'] = _ps_err
+    if _sd_err is not None: _res['split_details_error'] = _sd_err
     return _res
 
 # ---------------------------------------------------------------- fix_violations (#155)
