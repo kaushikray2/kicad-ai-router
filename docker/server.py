@@ -803,6 +803,16 @@ class Handler(BaseHTTPRequestHandler):
             need = _required_role(self.command, path)
             if _auth_mod.ROLE_RANK[ident['role']] < _auth_mod.ROLE_RANK[need]:
                 self._send(403, {'error': 'forbidden: requires %s' % need}); return False
+            # (#274): must_change_pw is enforced HERE, not just by
+            # the browser's forced-change screen -- a session whose
+            # password was set by an admin can do nothing but read
+            # /auth/me, change the password, or log out until it
+            # has chosen its own. Bearer and legacy identities are
+            # not user sessions and are unaffected.
+            if ident['kind'] == 'session' and path not in ('/auth/me', '/auth/password', '/auth/logout'):
+                u = auth_store().get_user(ident['username'])
+                if u and u['must_change_pw']:
+                    self._send(403, {'error': 'password change required', 'must_change_pw': True}); return False
             # CSRF: cookie-session state changes must carry the
             # session's token. Bearer (plugin) and the legacy cookie
             # are exempt -- the legacy cookie keeps today's exact

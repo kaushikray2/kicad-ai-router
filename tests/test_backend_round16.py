@@ -150,6 +150,31 @@ def test_273_sessions_list_uses_public_ids_only():
     code, body, _h = _req('s273', 'GET', '/auth/me', cookie=ck2)
     assert code == 401, (code, body)
 
+
+# ------------------------------------------------------------ #274
+def test_274_must_change_pw_enforced_server_side():
+    ck1, csrf1 = _setup_admin('s274')
+    code, body, _h = _req('s274', 'POST', '/api/users', {'username': 'admin2', 'password': 'admin2 password 1', 'role': 'admin'}, cookie=ck1, csrf=csrf1)
+    assert code == 200, (code, body)
+    code, body, sid2 = _login('s274', 'admin2', 'admin2 password 1')
+    assert code == 200 and body['must_change_pw'] is True, (code, body)
+    ck2, csrf2 = 'air_session=' + sid2, body['csrf']
+    code, body, _h = _req('s274', 'GET', '/api/users', cookie=ck2)
+    assert code == 403 and body.get('must_change_pw') is True, (code, body)
+    code, body, _h = _req('s274', 'GET', '/api/system', cookie=ck2)
+    assert code == 403, (code, body)  # reads are gated too, not just writes
+    code, body, _h = _req('s274', 'GET', '/auth/me', cookie=ck2)
+    assert code == 200 and body['must_change_pw'] is True, (code, body)  # me stays open
+    code, body, _h = _req('s274', 'GET', '/api/users', token=TOKEN)
+    assert code == 200, (code, body)  # Bearer (plugin) is not a user session
+    code, body, _h = _req('s274', 'POST', '/auth/password', {'current': 'admin2 password 1', 'new': 'admin2 password 2'}, cookie=ck2, csrf=csrf2)
+    assert code == 200, (code, body)  # the change itself stays open
+    sc = _h.get('Set-Cookie', '')
+    if sc.startswith('air_session='):
+        ck2 = 'air_session=' + sc.split(';')[0].split('=', 1)[1]
+    code, body, _h = _req('s274', 'GET', '/api/users', cookie=ck2)
+    assert code == 200, (code, body)  # flag cleared: full access restored
+
 if __name__ == '__main__':
     _fns = [(n, f) for n, f in sorted(globals().items()) if n.startswith('test_')]
     for _n, _f in _fns:

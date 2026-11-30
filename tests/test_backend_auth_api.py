@@ -147,6 +147,19 @@ def test_04_login_and_fixation():
     code, body, sid3 = _login('op1', 'operator password 1')
     assert code == 200 and body['must_change_pw'] is True, (code, body)  # admin-created users must change
     _save_session('op1', sid3, body['csrf'])
+    # (#274): the API now enforces must_change_pw server-side, so
+    # both admin-created users complete the forced change here --
+    # the flow every real first sign-in takes -- before later tests
+    # use their sessions. Passwords: view1 -> 'viewer password 2',
+    # op1 -> 'operator password 2'.
+    for uname, cur, new in (('view1', 'viewer password 1', 'viewer password 2'),
+                            ('op1', 'operator password 1', 'operator password 2')):
+        cku, csrfu = _sess(uname)
+        code, body, hdrs = _req('POST', '/auth/password', {'current': cur, 'new': new}, cookie=cku, csrf=csrfu)
+        assert code == 200, (uname, code, body)
+        sc = hdrs.get('Set-Cookie', '')
+        if sc.startswith('air_session='):  # (#279): the change rotates the session
+            _save_session(uname, sc.split(';')[0].split('=', 1)[1], body.get('csrf', csrfu))
 
 def test_05_csrf_enforced_for_session_posts():
     import base64 as _b64
@@ -214,15 +227,15 @@ def test_07_config_section_roles():
 
 def test_08_password_change():
     cookie, csrf = _sess('view1')
-    code, body, _h = _req('POST', '/auth/password', {'current': 'wrong password 1', 'new': 'viewer password 2'}, cookie=cookie, csrf=csrf)
+    code, body, _h = _req('POST', '/auth/password', {'current': 'wrong password 1', 'new': 'viewer password 3'}, cookie=cookie, csrf=csrf)
     assert code == 401, (code, body)
-    code, body, _h = _req('POST', '/auth/password', {'current': 'viewer password 1', 'new': 'short'}, cookie=cookie, csrf=csrf)
+    code, body, _h = _req('POST', '/auth/password', {'current': 'viewer password 2', 'new': 'short'}, cookie=cookie, csrf=csrf)
     assert code == 400, (code, body)
-    code, body, _h = _req('POST', '/auth/password', {'current': 'viewer password 1', 'new': 'viewer password 2'}, cookie=cookie, csrf=csrf)
+    code, body, _h = _req('POST', '/auth/password', {'current': 'viewer password 2', 'new': 'viewer password 3'}, cookie=cookie, csrf=csrf)
     assert code == 200, (code, body)
     code, body, _h = _req('GET', '/auth/me', cookie=cookie)
     assert code == 200, (code, body)  # the current session survives
-    code, body, sid = _login('view1', 'viewer password 2')
+    code, body, sid = _login('view1', 'viewer password 3')
     assert code == 200, (code, body)
     _save_session('view1', sid, body['csrf'])
     # bearer cannot change a password (no user password behind the token)
@@ -232,11 +245,11 @@ def test_08_password_change():
 def test_09_admin_reset_password_revokes_sessions():
     cookie, _csrf = _sess('view1')
     rcookie, rcsrf = _sess('root')
-    code, body, _h = _req('POST', '/api/users/view1/reset-password', {'password': 'viewer password 3'}, cookie=rcookie, csrf=rcsrf)
+    code, body, _h = _req('POST', '/api/users/view1/reset-password', {'password': 'viewer password 4'}, cookie=rcookie, csrf=rcsrf)
     assert code == 200, (code, body)
     code, body, _h = _req('GET', '/auth/me', cookie=cookie)
     assert code == 401, (code, body)  # old session revoked by the reset
-    code, body, sid = _login('view1', 'viewer password 3')
+    code, body, sid = _login('view1', 'viewer password 4')
     assert code == 200 and body['must_change_pw'] is True, (code, body)
     _save_session('view1', sid, body['csrf'])
     code, body, _h = _req('POST', '/api/users/ghost/reset-password', {'password': 'ghost password 1'}, cookie=rcookie, csrf=rcsrf)
@@ -251,7 +264,7 @@ def test_10_admin_session_management():
     assert code == 200, (code, body)
     code, body, _h = _req('GET', '/auth/me', cookie=vcookie)
     assert code == 401, (code, body)
-    code, body, sid = _login('view1', 'viewer password 3')
+    code, body, sid = _login('view1', 'viewer password 4')
     assert code == 200
     _save_session('view1', sid, body['csrf'])
 
@@ -286,7 +299,7 @@ def test_12_token_rotate():
     _state['token'] = new_tok
 
 def test_13_logout():
-    code, body, sid = _login('op1', 'operator password 1')
+    code, body, sid = _login('op1', 'operator password 2')  # (#274): op1 changed it in test_04
     assert code == 200 and sid
     code, body, _h = _req('POST', '/auth/logout', {}, cookie='air_session=' + sid)
     assert code == 200, (code, body)
@@ -345,6 +358,15 @@ def test_17_phase3_endpoints_roles():
     # input board persist in the temp data dir).
     srv = _srv()
     jid = _state['csrf_job']
+    # (#274): view1 carries must_change_pw again after the test_09
+    # reset and the API enforces it -- complete the forced change
+    # (password 4 -> 5) before exercising the viewer-class reads.
+    _vck, _vcsrf = _sess('view1')
+    code, body, hdrs = _req('POST', '/auth/password', {'current': 'viewer password 4', 'new': 'viewer password 5'}, cookie=_vck, csrf=_vcsrf)
+    assert code == 200, (code, body)
+    _sc = hdrs.get('Set-Cookie', '')
+    if _sc.startswith('air_session='):  # (#279): the change rotates the session
+        _save_session('view1', _sc.split(';')[0].split('=', 1)[1], body.get('csrf', _vcsrf))
     orig = srv._render_board_svg
     def fake(board_path, out_path):
         with open(out_path, 'wb') as f: f.write(b'<svg xmlns="http://www.w3.org/2000/svg"/>')
