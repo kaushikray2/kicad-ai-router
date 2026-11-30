@@ -112,7 +112,7 @@ def test_once_early_exit_for_unknown_net():
 
 def test_coordinator_dead_rung_is_error_with_reason():
     orig = w._worker_child
-    w._worker_child = lambda cmdline, rpath, timeout: (None, {'reason': 'child_died:JSONDecodeError', 'stderr_tail': 'swig boom'})
+    w._worker_child = lambda cmdline, rpath, timeout, **kw: (None, {'reason': 'child_died:JSONDecodeError', 'stderr_tail': 'swig boom'})
     try:
         res = w.cmd_finish_attempt('x.kicad_pcb', 'y.kicad_pcb', 'SIGA', [])
     finally:
@@ -126,13 +126,14 @@ def test_coordinator_ladder_semantics():
     # each rung must be its own child invocation with its own bump.
     orig = w._worker_child
     calls = []
-    def fake(cmdline, rpath, timeout):
+    def fake(cmdline, rpath, timeout, **kw):
         bump = float(cmdline[cmdline.index('--bump') + 1]); calls.append(bump)
         if bump == 0.0: return {'ladder': 'rollback'}, None
         return {'ladder': 'routed', 'result': {'status': 'routed', 'net': 'SIGA'}}, None
     w._worker_child = fake
+    td = tempfile.mkdtemp(); out = os.path.join(td, 'y.kicad_pcb')
     try:
-        res = w.cmd_finish_attempt('x.kicad_pcb', 'y.kicad_pcb', 'SIGA', [])
+        res = w.cmd_finish_attempt('x.kicad_pcb', out, 'SIGA', [])
     finally:
         w._worker_child = orig
     assert calls == [0.0, 0.05], calls
@@ -142,7 +143,7 @@ def test_coordinator_ladder_semantics():
 def test_coordinator_no_plan_at_bump0_ends_attempt():
     orig = w._worker_child
     calls = []
-    def fake(cmdline, rpath, timeout):
+    def fake(cmdline, rpath, timeout, **kw):
         calls.append(cmdline[cmdline.index('--bump') + 1])
         return {'ladder': 'early', 'result': {'status': 'no_plan', 'net': 'SIGA'}}, None
     w._worker_child = fake
@@ -159,7 +160,7 @@ def test_ilp_dead_leg_is_error_with_reason_and_stderr():
     table = {'SIGA': [_cand('SIGA', 1.0, [(0, 30.0, 20.0, 70.0, 20.0)])]}
     orig_gen, orig_child = w._ilp_candidates, w._worker_child
     w._ilp_candidates = _FakeGen(table)
-    w._worker_child = lambda cmdline, rpath, timeout: (None, {'reason': 'child_died:ValueError', 'stderr_tail': 'Zones gone'})
+    w._worker_child = lambda cmdline, rpath, timeout, **kw: (None, {'reason': 'child_died:ValueError', 'stderr_tail': 'Zones gone'})
     try:
         res = w.cmd_ilp_repair(path, out, ['SIGA'])
     finally:
