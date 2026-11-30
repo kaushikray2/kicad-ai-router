@@ -1,0 +1,132 @@
+# Copyright (C) 2026 SiliconBrane Inc.
+#
+# This file is part of KiCad AI Router.
+#
+# KiCad AI Router is free software: you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# (at your option) any later version.
+#
+# KiCad AI Router is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+# GNU General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License
+# along with KiCad AI Router. If not, see <https://www.gnu.org/licenses/>.
+#
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+"""Audit round 16 (external audit of PR #271): regression tests,
+one function group per filed issue (#272-#290). HTTP tests run
+against live in-process servers on temp AIR_DATA_DIRs, one per
+tag, in the style of tests/test_backend_auth_api.py; unit tests
+load docker/auth.py fresh per test. Run standalone or under
+pytest: python3 tests/test_backend_round16.py"""
+import http.client, importlib.machinery, importlib.util, json, os
+import tempfile, threading
+from http.server import ThreadingHTTPServer
+
+ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), '..'))
+TOKEN = 'round16-token-0123456789abcdef0123456789abcdef'
+_servers = {}
+_auth_n = [0]
+
+def _srv(tag):
+    if tag in _servers: return _servers[tag]
+    data = tempfile.mkdtemp(prefix='air-r16-%s-' % tag)
+    os.environ['AIR_DATA_DIR'] = data
+    name = 'air_server_r16_%s' % tag
+    ld = importlib.machinery.SourceFileLoader(name, os.path.join(ROOT, 'docker', 'server.py'))
+    sp = importlib.util.spec_from_loader(name, ld)
+    srv = importlib.util.module_from_spec(sp); ld.exec_module(srv)
+    for d in ('config', 'selftest', 'runs', 'tracemaker'):
+        os.makedirs(os.path.join(data, d), exist_ok=True)
+    cfg = srv.default_config(); cfg['auth_token'] = TOKEN; srv.save_config(cfg)
+    httpd = ThreadingHTTPServer(('127.0.0.1', 0), srv.Handler)
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    _servers[tag] = (srv, httpd.server_address[1], data)
+    return _servers[tag]
+
+def _auth_mod():
+    _auth_n[0] += 1
+    name = 'air_auth_r16_%d' % _auth_n[0]
+    ld = importlib.machinery.SourceFileLoader(name, os.path.join(ROOT, 'docker', 'auth.py'))
+    sp = importlib.util.spec_from_loader(name, ld)
+    m = importlib.util.module_from_spec(sp); ld.exec_module(m)
+    return m
+
+def _req(tag, method, path, body=None, cookie=None, csrf=None, token=None, headers=None, raw=None):
+    _srv_mod, port, _data = _srv(tag)
+    conn = http.client.HTTPConnection('127.0.0.1', port, timeout=60)
+    h = {}
+    payload = raw
+    if body is not None:
+        payload = json.dumps(body); h['Content-Type'] = 'application/json'
+    if cookie: h['Cookie'] = cookie
+    if csrf: h['X-AIR-CSRF'] = csrf
+    if token: h['Authorization'] = 'Bearer ' + token
+    if headers: h.update(headers)
+    conn.request(method, path, body=payload, headers=h)
+    resp = conn.getresponse(); data = resp.read(); hdrs = dict(resp.getheaders())
+    conn.close()
+    try: parsed = json.loads(data)
+    except Exception: parsed = None
+    return resp.status, parsed, hdrs
+
+def _login(tag, username, password, headers=None):
+    code, body, hdrs = _req(tag, 'POST', '/auth/login', {'username': username, 'password': password}, headers=headers)
+    sc = hdrs.get('Set-Cookie', '')
+    sid = sc.split(';')[0].split('=', 1)[1] if sc.startswith('air_session=') else None
+    return code, body, sid
+
+def _setup_admin(tag, username='admin1', password='admin password 1'):
+    code, body, hdrs = _req(tag, 'POST', '/auth/setup', {'token': TOKEN, 'username': username, 'password': password})
+    assert code == 200, (code, body)
+    sid = hdrs['Set-Cookie'].split(';')[0].split('=', 1)[1]
+    return 'air_session=' + sid, body['csrf']
+
+# ------------------------------------------------------------ #272
+def test_272_demote_then_disable_kills_live_session():
+    ck1, csrf1 = _setup_admin('s272')
+    code, body, _h = _req('s272', 'POST', '/api/users', {'username': 'admin2', 'password': 'admin2 password 1', 'role': 'admin'}, cookie=ck1, csrf=csrf1)
+    assert code == 200, (code, body)
+    code, body, sid2 = _login('s272', 'admin2', 'admin2 password 1')
+    assert code == 200, (code, body)
+    ck2, csrf2 = 'air_session=' + sid2, body['csrf']
+    code, body, _h = _req('s272', 'POST', '/auth/password', {'current': 'admin2 password 1', 'new': 'admin2 password 2'}, cookie=ck2, csrf=csrf2)
+    assert code == 200, (code, body)
+    sc = _h.get('Set-Cookie', '')
+    if sc.startswith('air_session='):  # session rotation (#279) may re-issue
+        ck2 = 'air_session=' + sc.split(';')[0].split('=', 1)[1]
+        if body.get('csrf'): csrf2 = body['csrf']
+    code, body, _h = _req('s272', 'GET', '/api/users', cookie=ck2)
+    assert code == 200, (code, body)  # sanity: admin2 is a working admin
+    code, body, _h = _req('s272', 'PATCH', '/api/users/admin2', {'role': 'viewer'}, cookie=ck1, csrf=csrf1)
+    assert code == 200, (code, body)
+    code, body, _h = _req('s272', 'GET', '/api/users', cookie=ck2)
+    assert code == 401, (code, body)  # demotion revoked the admin session
+    code, body, sid2 = _login('s272', 'admin2', 'admin2 password 2')
+    assert code == 200 and body['role'] == 'viewer', (code, body)
+    ck2 = 'air_session=' + sid2
+    code, body, _h = _req('s272', 'PATCH', '/api/users/admin2', {'disabled': True}, cookie=ck1, csrf=csrf1)
+    assert code == 200, (code, body)
+    code, body, _h = _req('s272', 'GET', '/auth/me', cookie=ck2)
+    assert code == 401, (code, body)  # disable revoked the viewer session
+
+def test_272_get_session_follows_the_user_record():
+    auth = _auth_mod()
+    store = auth.Auth(tempfile.mkdtemp(prefix='air-r16-u272-'))
+    store.create_user('u1', 'u1 password 123', 'operator')
+    sid, _csrf = store.create_session('u1', 'operator')
+    store._users['u1']['role'] = 'viewer'  # out-of-band change (CLI / file repair)
+    s = store.get_session(sid)
+    assert s is not None and s['role'] == 'viewer', s  # not the login-time cache
+    store._users['u1']['disabled'] = True
+    assert store.get_session(sid) is None  # disabled user's session is dead
+
+if __name__ == '__main__':
+    _fns = [(n, f) for n, f in sorted(globals().items()) if n.startswith('test_')]
+    for _n, _f in _fns:
+        _f(); print('ok', _n)
+    print('PASS test_backend_round16 (%d tests)' % len(_fns))

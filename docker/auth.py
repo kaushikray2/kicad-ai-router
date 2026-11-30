@@ -240,12 +240,19 @@ class Auth:
             rec = self._load_users().get(username)
             if rec is None: return (None, 'no such user')
             if role is not None and role not in ROLES: return (None, 'unknown role %r' % (role,))
+            old_role = rec['role']
             last_admin = rec['role'] == 'admin' and not rec.get('disabled') and self.enabled_admin_count() <= 1
             if last_admin and (disabled is True or (role is not None and role != 'admin')):
                 return (None, 'cannot disable or demote the last enabled admin')
             if role is not None: rec['role'] = role
             if disabled is not None: rec['disabled'] = bool(disabled)
             self._save_users()
+            # (#272): a user who ends up disabled, or whose role
+            # changed, must not keep sessions minted under the old
+            # state -- delete_user already revokes; update_user
+            # must too.
+            if rec['disabled'] or (role is not None and role != old_role):
+                self.revoke_user(username)
             return (self._public(rec), None)
 
     def delete_user(self, username):
@@ -281,6 +288,15 @@ class Auth:
             if now - s['created'] > SESSION_ABS_S or now - s['last_seen'] > SESSION_IDLE_S:
                 del self._sessions[sid]
                 return None
+            # (#272, defense in depth): the session follows the
+            # CURRENT user record -- a user deleted or disabled
+            # out-of-band loses the session, and the role is the
+            # record's role, not the login-time cache.
+            rec = self._load_users().get(s['username'])
+            if rec is None or rec.get('disabled'):
+                del self._sessions[sid]
+                return None
+            s['role'] = rec['role']
             s['last_seen'] = now
             return dict(s)
 

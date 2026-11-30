@@ -117,6 +117,7 @@ def test_last_admin_guards():
 def test_sessions_idle_and_absolute_expiry():
     clock = _Clock()
     a = _mk(clock)
+    a.create_user('dave', 'dave password 1', 'operator')  # (#272): sessions belong to real users now
     sid, csrf = a.create_session('dave', 'operator')
     s = a.get_session(sid)
     assert s and s['username'] == 'dave' and s['csrf'] == csrf
@@ -133,6 +134,8 @@ def test_sessions_idle_and_absolute_expiry():
 
 def test_session_revocation():
     a = _mk()
+    a.create_user('erin', 'erin password 1', 'viewer')  # (#272): sessions belong to real users now
+    a.create_user('fred', 'fred password 1', 'viewer')
     s1, _ = a.create_session('erin', 'viewer')
     s2, _ = a.create_session('erin', 'viewer')
     s3, _ = a.create_session('fred', 'viewer')
