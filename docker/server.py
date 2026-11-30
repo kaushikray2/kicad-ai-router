@@ -408,18 +408,33 @@ def _worker_loop():
         rec = _jobs.get(jid)
         if not rec or rec.get('status') == 'cancelled':
             _job_queue.task_done(); continue
-        rec['status'] = 'running'; rec['started'] = time.strftime('%Y-%m-%d %H:%M:%S'); _write_status(jid)
+        with _jobs_lock:
+            rec['status'] = 'running'; rec['started'] = time.strftime('%Y-%m-%d %H:%M:%S')
+        _write_status(jid)
         jd = job_dir(jid)
         logf = open(os.path.join(jd, 'job.log'), 'ab')
         proc = subprocess.Popen(['python3', os.path.join(HERE, 'run_job.py'), '--data', DATA, '--job-dir', jd],
                                 stdout=logf, stderr=subprocess.STDOUT, start_new_session=True)
-        _procs[jid] = proc
+        # (#297): process registration and the cancel flag move
+        # under the same lock the cancel handler takes. A cancel
+        # that landed while Popen was starting found no process to
+        # kill and was then overwritten by the run's own status
+        # writes; re-check for it here and kill the process now.
+        with _jobs_lock:
+            _procs[jid] = proc
+            _pending_cancel = rec.get('status') == 'cancelled'
+        if _pending_cancel:
+            try: os.killpg(os.getpgid(proc.pid), 15)
+            except Exception: pass
         proc.wait(); logf.close()
-        _procs.pop(jid, None)
+        with _jobs_lock: _procs.pop(jid, None)
         # run_job.py writes the terminal status into status.json; adopt it
         try:
             final = json.load(open(os.path.join(jd, 'status.json')))
-            if final.get('status') in ('done', 'error'): rec.update(final)
+            # (#297): a finished job never overwrites a 'cancelled'
+            # status -- the runner's 'done' is adopted only when no
+            # cancel is on record.
+            if final.get('status') in ('done', 'error') and rec.get('status') != 'cancelled': rec.update(final)
             elif rec.get('status') != 'cancelled': rec['status'] = 'error'; rec['error'] = 'runner exited %d without a result' % proc.returncode
         except Exception:
             if rec.get('status') != 'cancelled': rec['status'] = 'error'; rec['error'] = 'runner produced no status'
@@ -1249,10 +1264,19 @@ class Handler(BaseHTTPRequestHandler):
                 # be cancelled -- the old code overwrote a finished
                 # job's terminal status with 'cancelled' (only the UI
                 # hiding the link masked it).
-                if rec.get('status') not in ('queued', 'running'):
-                    self._send(409, {'error': 'job is not cancellable', 'status': rec.get('status')}); return
-                rec['status'] = 'cancelled'; _write_status(jid)
-                proc = _procs.get(jid)
+                # (#297): the status flip and the process lookup
+                # are one atomic step against the worker's
+                # registration (same lock) -- a cancel can no
+                # longer slip between 'running' and _procs[jid].
+                with _jobs_lock:
+                    _st = rec.get('status')
+                    if _st in ('queued', 'running'):
+                        rec['status'] = 'cancelled'; proc = _procs.get(jid)
+                    else:
+                        proc = None
+                if _st not in ('queued', 'running'):
+                    self._send(409, {'error': 'job is not cancellable', 'status': _st}); return
+                _write_status(jid)
                 if proc:
                     try: os.killpg(os.getpgid(proc.pid), 15)
                     except Exception: pass
