@@ -60,6 +60,16 @@ FIXTURE_PRO = os.path.join(ROOT, 'docker', 'selftest', 'mapone.kicad_pro')
 
 RESULTS = []
 PAGE_ERRORS = []
+# (#281): console errors that report a Content Security Policy
+# violation. The final gate fails the run on any of them except
+# the explicit allowlist below (library-caused only, each with a
+# reason; our own markup must never appear here).
+CSP_ERRORS = []
+CSP_ALLOWLIST = []
+
+def _console(msg):
+    if msg.type == 'error' and 'Content Security Policy' in msg.text:
+        CSP_ERRORS.append(msg.text)
 FAIL_SHOTS = tempfile.mkdtemp(prefix='air-e2e-failshots-')
 
 
@@ -256,6 +266,10 @@ def s_dashboard_chart(expect, page, srv, ext_reqs):
     # without the flag (Bootstrap .d-flex used to defeat its x-show
     # and show it to everyone).
     expect(page.get_by_text('Your password must be changed')).to_be_hidden()
+    # (#281): the disk bar is a native <progress> now; its value
+    # must be live (the CSP-blocked inline-style bar read 0/empty).
+    pval = page.evaluate("() => { const p = document.querySelector('progress'); return p ? p.value : -1; }")
+    assert pval > 0, 'disk progress value %r' % (pval,)
     # Hide + re-show the dashboard section: the chart must recover.
     nav(page, 'Jobs'); nav(page, 'Dashboard')
     page.wait_for_function(
@@ -554,6 +568,7 @@ def main():
                                       accept_downloads=True)
             page = ctx.new_page()
             page.on('pageerror', lambda e: PAGE_ERRORS.append(str(e)))
+            page.on('console', _console)
             ext_reqs = []
             def _track(r):
                 if not (r.url.startswith(srvA.base) or r.url.startswith('data:')
@@ -586,6 +601,7 @@ def main():
             ctxB = browser.new_context(viewport={'width': 1440, 'height': 950})
             pageB = ctxB.new_page()
             pageB.on('pageerror', lambda e: PAGE_ERRORS.append(str(e)))
+            pageB.on('console', _console)
             run_scenario('viewer-restrictions', lambda: s_viewer(expect, pageB, srvB), pageB)
             run_scenario('operator-access', lambda: s_operator(expect, pageB, srvB), pageB)
             ctxB.close()
@@ -599,11 +615,15 @@ def main():
             ctxC = browser.new_context(viewport={'width': 1440, 'height': 950})
             pageC = ctxC.new_page()
             pageC.on('pageerror', lambda e: PAGE_ERRORS.append(str(e)))
+            pageC.on('console', _console)
             run_scenario('login-lockout', lambda: s_lockout(expect, pageC, srvC), pageC)
             ctxC.close()
             browser.close()
     finally:
         for s in servers: s.stop()
+    _csp_bad = [t for t in CSP_ERRORS if not any(a in t for a in CSP_ALLOWLIST)]
+    record('no-csp-violations', not _csp_bad,
+           ('%d CSP violations, first: %s' % (len(_csp_bad), _csp_bad[0][:200])) if _csp_bad else 'no CSP violations in console (%d allowlisted)' % (len(CSP_ERRORS) - len(_csp_bad)))
     record('no-page-errors', not PAGE_ERRORS,
            ('%d page errors, first: %s' % (len(PAGE_ERRORS), PAGE_ERRORS[0][:160])) if PAGE_ERRORS else 'no uncaught page errors in any instance')
     bad = [r for r in RESULTS if not r[1]]

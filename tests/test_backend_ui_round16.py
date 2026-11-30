@@ -28,6 +28,19 @@ def test_280_no_element_combines_d_flex_and_x_show():
     for tag in re.findall(r'<[^>]+>', html):
         assert not ('d-flex' in tag and 'x-show' in tag), tag
 
+
+def test_281_no_inline_styles_anywhere_in_index_html():
+    # The page's own CSP is style-src 'self': inline style
+    # attributes and Alpine :style bindings are refused by the
+    # browser, so the elements they target render unstyled.
+    import re
+    html = re.sub(r'<!--.*?-->', '', _read('docker/web/index.html'), flags=re.S)
+    assert 'style="' not in html
+    assert ':style' not in html
+    css = _read('docker/web/app.css')
+    assert '.air-auth-card' in css  # the forced-change card width lives in the stylesheet now
+    assert '<progress' in html and 'diskPct()' in html  # the disk bar is a native progress element
+
 if __name__ == '__main__':
     fns = [v for k, v in sorted(globals().items()) if k.startswith('test_')]
     for fn in fns:

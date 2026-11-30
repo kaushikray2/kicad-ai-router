@@ -33,6 +33,9 @@ body { font-family: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neu
 @media (max-width: 767.98px) {
   .air-sidebar { min-height: 0; }
 }
+/* Round 16 (#281): the sign-in/setup/forced-change card width;
+   inline styles are refused by the page's style-src 'self' CSP. */
+.air-auth-card { max-width: 30rem; }
 /* Phase 3 additions: job log + raw blocks, the new-job drop zone,
    the dashboard chart box. */
 .air-log { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: .78rem; white-space: pre-wrap; word-break: break-all; max-height: 26rem; overflow: auto; }

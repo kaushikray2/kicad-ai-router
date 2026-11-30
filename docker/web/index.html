@@ -142,7 +142,7 @@ SPDX-License-Identifier: GPL-3.0-or-later
 <!-- Forced password change (Phase 3): an account whose password was
      set by an admin must choose its own before entering the app. -->
 <div x-cloak x-show="view === 'forcepw'" class="container py-5">
-  <div class="card mx-auto" style="max-width: 30rem;"><div class="card-body">
+  <div class="card mx-auto air-auth-card"><div class="card-body">
     <h1 class="h5 mb-2">Change your password</h1>
     <p class="text-body-secondary">An administrator set a temporary password for <strong x-text="me ? me.username : ''"></strong>. Choose a new one to continue.</p>
     <form @submit.prevent="doPassword()">
@@ -229,8 +229,8 @@ SPDX-License-Identifier: GPL-3.0-or-later
           <div class="col-sm-6 col-xl-3"><div class="card h-100"><div class="card-body">
             <h3 class="h6 card-title text-body-secondary">Data disk</h3>
             <p class="mb-1"><strong x-text="fmtBytes(sysinfo.disk_used)"></strong> used of <strong x-text="fmtBytes(sysinfo.disk_total)"></strong></p>
-            <div class="progress" role="progressbar" aria-label="Disk used" :aria-valuenow="diskPct()" aria-valuemin="0" aria-valuemax="100">
-              <div class="progress-bar" :style="'width:' + diskPct() + '%'"></div></div>
+            <!-- (#281): a native progress element -- the inline :style width on a progress-bar div is refused by the page's own style-src 'self' CSP and rendered empty. -->
+            <progress class="w-100" max="100" :value="diskPct()" aria-label="Disk used"></progress>
             <p class="mb-0 mt-1 small">Free <span x-text="fmtBytes(sysinfo.disk_free)"></span> · workers <span x-text="nn(sysinfo.workers)"></span> · uptime <span x-text="fmtUptime(sysinfo.uptime_s)"></span></p>
           </div></div></div>
         </div>
