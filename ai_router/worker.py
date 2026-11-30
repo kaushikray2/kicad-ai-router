@@ -3627,6 +3627,11 @@ def _ilp_candidates(board_path, net, diag=None):
 
 def _cands_conflict(c1, c2, clr):
     if set(c1['victims']) & set(c2['victims']): return True
+    # #265: a candidate whose victim set contains the OTHER
+    # candidate's own net rips the copper that leg stands on --
+    # the two legs conflict by construction, however far apart
+    # they are geometrically.
+    if c2['net'] in c1['victims'] or c1['net'] in c2['victims']: return True
     rr = c1['tw'] / 2 + c2['tw'] / 2 + clr
     for (l1, x1, y1, x2, y2) in c1['segs']:
         for (l2, x3, y3, x4, y4) in c2['segs']:
