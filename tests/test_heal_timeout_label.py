@@ -89,6 +89,7 @@ def _shell(cfg):
                       'pour_nets': ['GND'], 'split_pour_nets': ['GND']}
     pipe.last_route = None
     pipe.deadline_hit = False
+    pipe.nondeterministic = False
     pipe.log = lambda m: None
     pipe._leg_ban_args = lambda: []
     pipe._leg_layer_args = lambda: []
@@ -103,7 +104,8 @@ def test_pipeline_labels_heal_on_timeout_hit():
     pipe = _shell({'deterministic': True})
     pipe._worker = lambda *a, **k: dict(_HEAL_TIMEOUT_RES)
     agg = pipe.tool_heal()
-    assert pipe.deadline_hit is True  # the #61 channel flag
+    assert pipe.nondeterministic is True  # the #61 channel flag
+    assert pipe.deadline_hit is False  # #302: a child timeout is not a run deadline
     assert agg.get('timeout_hit') is True, agg
 
 def test_pipeline_heal_no_label_controls():
@@ -111,10 +113,12 @@ def test_pipeline_heal_no_label_controls():
     pipe._worker = lambda *a, **k: dict(_HEAL_TIMEOUT_RES)
     pipe.tool_heal()
     assert pipe.deadline_hit is False
+    assert pipe.nondeterministic is False
     pipe2 = _shell({'deterministic': True})  # no timeout: no label
     pipe2._worker = lambda *a, **k: {'status': 'no_path', 'bridges': 0, 'healed': [], 'failed': []}
     pipe2.tool_heal()
     assert pipe2.deadline_hit is False
+    assert pipe2.nondeterministic is False
 
 if __name__ == '__main__':
     test_heal_attempt_timeout_marks_result()

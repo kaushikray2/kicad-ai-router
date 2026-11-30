@@ -25,7 +25,7 @@ outcome was decided by host timing was never labelled. The fix
 catches TimeoutExpired in cmd_long_leg and adds the #269 labelling
 block to Pipeline.tool_long_finish.
 
-Addendum (owner, on #269): when a timeout sets deadline_hit, the
+Addendum (owner, on #269): when a timeout labels the run, the
 record must say WHICH child timed out. Worker results now carry
 'timeout_children' (e.g. ['long_attempt'], ['finish_attempt'],
 ['finish_probe']) alongside 'timeout_hit', for the finish_leg,
@@ -118,6 +118,7 @@ def _shell(cfg):
                       'banned_layer_tracks': 0, 'split_nets': [], 'classes': {}}
     pipe.last_route = None
     pipe.deadline_hit = False
+    pipe.nondeterministic = False
     pipe.log = lambda m: None
     pipe._leg_ban_args = lambda: []
     pipe._leg_layer_args = lambda: []
@@ -128,17 +129,20 @@ def test_pipeline_labels_long_finish_on_timeout_hit():
     pipe = _shell({'deterministic': True})
     pipe._worker = lambda *a, **k: {'status': 'failed', 'timeout_hit': True, 'timeout_children': ['long_attempt']}
     pipe.tool_long_finish('NET')
-    assert pipe.deadline_hit is True  # the #61 channel flag
+    assert pipe.nondeterministic is True  # the #61 channel flag
+    assert pipe.deadline_hit is False  # #302: a child timeout is not a run deadline
 
 def test_pipeline_long_finish_no_label_controls():
     pipe = _shell({})  # deterministic not set: no label
     pipe._worker = lambda *a, **k: {'status': 'failed', 'timeout_hit': True, 'timeout_children': ['long_attempt']}
     pipe.tool_long_finish('NET')
     assert pipe.deadline_hit is False
+    assert pipe.nondeterministic is False
     pipe2 = _shell({'deterministic': True})  # no timeout: no label
     pipe2._worker = lambda *a, **k: {'status': 'failed'}
     pipe2.tool_long_finish('NET')
     assert pipe2.deadline_hit is False
+    assert pipe2.nondeterministic is False
 
 if __name__ == '__main__':
     test_long_leg_timeout_marks_result()
