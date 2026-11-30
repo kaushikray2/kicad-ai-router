@@ -227,11 +227,25 @@ def _copper_endpoint(items, pads, layer_names):
     # lowest endpoint; anchored to the nearest pad of the net.
     pts = {}
     for t in items:
-        if t.Type() == pcbnew.PCB_VIA_T:
+        tt = t.Type()
+        if tt == pcbnew.PCB_VIA_T:
             cand = [(mm(t.GetPosition().x), mm(t.GetPosition().y), None)]
-        else:
+        elif tt in (pcbnew.PCB_TRACE_T, pcbnew.PCB_ARC_T):
             cand = [(mm(t.GetStart().x), mm(t.GetStart().y), layer_names.get(t.GetLayer())),
                     (mm(t.GetEnd().x), mm(t.GetEnd().y), layer_names.get(t.GetLayer()))]
+        else:
+            # #301: GetConnectedItems also returns the fragment's
+            # ZONE (PCB_ZONE_T) when the fragment touches a pour
+            # fill (cmd_prune keys on zones in connected items
+            # explicitly). A zone is an area, not a linear item:
+            # it has no GetStart/GetEnd and contributes no segment
+            # ends, so it adds no points here. The old else-branch
+            # called GetStart() on every non-via item and the
+            # AttributeError killed cmd_summary outright (the
+            # worker died, the pipeline saw no result line). Any
+            # other endpoint-less type lands here too. Every
+            # fragment is seeded by a track, so pts is never empty.
+            continue
         for (x, y, lay) in cand:
             # #251: keyed by layer too -- same-XY ends on different
             # layers are distinct ends, not one degree-2 point.
