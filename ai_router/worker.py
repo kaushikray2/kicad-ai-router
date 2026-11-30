@@ -2141,6 +2141,17 @@ def _plan_attempts(board_path, net, diag=None):
         diag['plan_reason'] = 'ok'; diag['attempts'] = len(attempts); diag['singles'] = len(singles)
     return (A, Bp, attempts)
 
+def _probe_rank(entry):
+    # #269: ordering key for bridge-probe verdicts in cmd_finish_leg.
+    # bridgeable (0) < unknown -- the probe died verdict-less (1) <
+    # not-bridgeable (2) < timed out (3). Before #269 a timed-out
+    # probe came back as verdict None and sorted as "unknown" (1),
+    # AHEAD of a completed not-bridgeable verdict, so host load
+    # alone reordered the attempt list in deterministic AUTO.
+    if entry.get('timed_out'): return 3
+    return {True: 0, None: 1, False: 2}[entry.get('bridgeable')]
+
+
 def cmd_finish_leg(board_path, out_path, net, attempt_select=False):
     # A net can sit in 3+ fragments (a plane cut by signal tracks is the
     # usual case): one routed leg merges only two, so iterate rounds,
@@ -2159,6 +2170,7 @@ def cmd_finish_leg(board_path, out_path, net, attempt_select=False):
     if len(pclusters) <= 1:
         return {'status': 'already_connected', 'net': net}
     attempted = False
+    wc_hit = False  # #269: set when a child's wall-clock fate -- a subprocess timeout, or a probe dying verdict-less -- decided part of this leg; reported as 'timeout_hit' so the pipeline can label a deterministic run non-deterministic (#61 channel)
     probed_all = []
     routed_res = None
     board_in = board_path
@@ -2182,6 +2194,7 @@ def cmd_finish_leg(board_path, out_path, net, attempt_select=False):
             probed = []
             for victims in attempts:
                 verdict = None
+                timed_out = False
                 for _try in range(2):
                     fd, ppath = tempfile.mkstemp(suffix='.json'); os.close(fd)
                     pline = [sys.executable, os.path.abspath(__file__), 'finish_probe',
@@ -2194,14 +2207,20 @@ def cmd_finish_leg(board_path, out_path, net, attempt_select=False):
                         subprocess.run(pline, capture_output=True, text=True, timeout=600)
                         pres = json.load(open(ppath))
                         verdict = bool(pres.get('bridgeable'))
+                    except subprocess.TimeoutExpired:
+                        timed_out = True; wc_hit = True  # #269
+                        verdict = None
                     except Exception:
                         verdict = None
                     try: os.unlink(ppath)
                     except Exception: pass
                     if verdict is not None: break
-                probed.append({'victims': list(victims), 'bridgeable': verdict})
-            rank = {True: 0, None: 1, False: 2}
-            attempts = sorted(attempts, key=lambda vs: rank[next(p['bridgeable'] for p in probed if p['victims'] == list(vs))])
+                entry = {'victims': list(victims), 'bridgeable': verdict}
+                if verdict is None:
+                    wc_hit = True  # #269: no verdict came back -- a timeout or a dead probe process, not the board, decided this attempt's place
+                    if timed_out: entry['timed_out'] = True
+                probed.append(entry)
+            attempts = sorted(attempts, key=lambda vs: _probe_rank(next(p for p in probed if p['victims'] == list(vs))))
             probed_all.extend(probed)
         round_routed = False
         for victims in attempts:
@@ -2215,6 +2234,9 @@ def cmd_finish_leg(board_path, out_path, net, attempt_select=False):
             try:
                 subprocess.run(cmdline, capture_output=True, text=True, timeout=300)
                 res = json.load(open(rpath))
+            except subprocess.TimeoutExpired:
+                wc_hit = True  # #269: the 300 s wall clock, not the board, failed this attempt
+                res = {'status': 'failed'}
             except Exception:
                 res = {'status': 'failed'}
             try: os.unlink(rpath)
@@ -2225,8 +2247,11 @@ def cmd_finish_leg(board_path, out_path, net, attempt_select=False):
         if not round_routed: break
     if routed_res is not None:
         routed_res = dict(routed_res); routed_res['attempts_probed'] = probed_all
+        if wc_hit: routed_res['timeout_hit'] = True
         return routed_res
-    return {'status': 'rolled_back' if attempted else 'no_path', 'net': net, 'from': last_pair[0], 'to': last_pair[1], 'attempts_probed': probed_all}
+    out_res = {'status': 'rolled_back' if attempted else 'no_path', 'net': net, 'from': last_pair[0], 'to': last_pair[1], 'attempts_probed': probed_all}
+    if wc_hit: out_res['timeout_hit'] = True
+    return out_res
 
 def _plan_path(board_path, net, victims, bump=0.0):
     # Planning half of cmd_finish_attempt, extracted (v1.5 Stage B) so
@@ -3627,6 +3652,11 @@ def _ilp_candidates(board_path, net, diag=None):
 
 def _cands_conflict(c1, c2, clr):
     if set(c1['victims']) & set(c2['victims']): return True
+    # #265: a candidate whose victim set contains the OTHER
+    # candidate's own net rips the copper that leg stands on --
+    # the two legs conflict by construction, however far apart
+    # they are geometrically.
+    if c2['net'] in c1['victims'] or c1['net'] in c2['victims']: return True
     rr = c1['tw'] / 2 + c2['tw'] / 2 + clr
     for (l1, x1, y1, x2, y2) in c1['segs']:
         for (l2, x3, y3, x4, y4) in c2['segs']:
@@ -3801,9 +3831,16 @@ def cmd_ilp_repair(board_path, out_path, nets):
         if not progressed: break
     if cur != board_path:
         import shutil; shutil.copy(cur, out_path)
-    return {'status': 'done', 'solver': solver, 'rounds': rounds,
-            'routed': [n for n, s in results.items() if s == 'routed'], 'nets': results,
-            'diag': {'rounds': diag_rounds, 'totals': _ilp_diag_totals(diag_rounds)}}
+    out_res = {'status': 'done', 'solver': solver, 'rounds': rounds,
+               'routed': [n for n, s in results.items() if s == 'routed'], 'nets': results,
+               'diag': {'rounds': diag_rounds, 'totals': _ilp_diag_totals(diag_rounds)}}
+    # #269: a leg that hit its 600 s wall-clock timeout is a plain
+    # 'failed' in the per-net results above; flag it at the top
+    # level so the pipeline can label a deterministic run
+    # non-deterministic through the #61 channel.
+    if any(leg.get('reason') == 'timeout' for rd in diag_rounds for leg in rd['legs']):
+        out_res['timeout_hit'] = True
+    return out_res
 
 
 

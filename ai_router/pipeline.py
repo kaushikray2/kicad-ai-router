@@ -2015,6 +2015,16 @@ class Pipeline:
         kb = _accept_key(before)
         extra = ['--attempt-select'] if self.cfg.get('attempt_select') else []
         r = self._worker('finish_leg', '--board', self.current, '--out', outp, '--net', net, *self._leg_ban_args(), *extra, *self._leg_layer_args(), *self._leg_skeleton_args())
+        if r.get('timeout_hit') and self.cfg.get('deterministic'):
+            # #269 through the #61 channel: a finisher child hit
+            # its wall-clock timeout (or a probe died verdict-
+            # less), so this outcome depended on host timing --
+            # label the run non-deterministic exactly as a
+            # deadline hit is labelled (deadline_hit is what
+            # run_auto returns and run_job maps to the job's
+            # 'nondeterministic' status field).
+            self.deadline_hit = True
+            self.log('finish_leg %s: subprocess timeout in a deterministic run -- run labelled non-deterministic (#269)' % net)
         if r.get('status') in ('routed', 'already_connected') and os.path.exists(outp):
             prev = self.current
             self.current = outp
@@ -2065,6 +2075,13 @@ class Pipeline:
         before = self.last_gate if self.last_gate is not None else self.tool_gate()
         kb = _accept_key(before)
         r = self._worker('ilp_repair', '--board', self.current, '--out', outp, '--nets', ','.join(nets), *self._leg_ban_args(), *self._leg_layer_args(), *self._leg_skeleton_args())
+        if r.get('timeout_hit') and self.cfg.get('deterministic'):
+            # #269 through the #61 channel: an ilp leg hit its
+            # 600 s wall-clock timeout, so this outcome depended
+            # on host timing -- label the run non-deterministic
+            # exactly as a deadline hit is labelled.
+            self.deadline_hit = True
+            self.log('ilp_repair %s: subprocess timeout in a deterministic run -- run labelled non-deterministic (#269)' % ','.join(nets))
         if r.get('routed') and os.path.exists(outp):
             prev = self.current
             self.current = outp
