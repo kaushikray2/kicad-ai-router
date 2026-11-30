@@ -773,23 +773,117 @@ def _fix_one_violation(b, net, x, y, radius=3.0):
         return False
     return True
 
-def cmd_fix_violations(board_path, out_path, faults):
+# (#165): the DRC classes the pipeline gate counts as faults.
+# Mirrors pipeline.FAULT_CLASSES -- keep in step; the worker cannot
+# import the pipeline (the pipeline imports the worker).
+FAULT_CLASSES = ('shorting_items', 'clearance', 'items_not_allowed',
+                 'tracks_crossing', 'hole_clearance', 'hole_to_hole',
+                 'copper_edge_clearance', 'annular_width', 'via_diameter',
+                 'drill_out_of_range', 'track_width', 'solder_mask_bridge',
+                 'track_dangling', 'via_dangling', 'copper_sliver')
+
+def _drc_fault_census(board_file, kicad_cli):
+    # (#165): the stage's own fault detection, run per fault attempt
+    # so a fix is only allowed to stand when the recount does not
+    # regress. Same detector and classes as the pipeline's
+    # _drc_fault_items (kicad-cli DRC on the refilled board, item-
+    # level FAULT_CLASSES violations): returns the whole-board count.
+    import subprocess
+    jp = board_file + '.drc.json'
+    p = subprocess.run([kicad_cli, 'pcb', 'drc', '--refill-zones',
+                        '--format', 'json', '--output', jp, board_file],
+                       capture_output=True, text=True, timeout=900)
+    if p.returncode != 0 or not os.path.exists(jp):
+        raise RuntimeError('kicad-cli DRC (fault census) failed (rc=%s) on %s: %s' % (p.returncode, os.path.basename(board_file), (p.stderr or '')[-300:]))
+    doc = json.load(open(jp))
+    n = 0
+    for v in doc.get('violations') or []:
+        if (v.get('type') or '') in FAULT_CLASSES and (v.get('items') or []): n += 1
+    return n
+
+def _snapshot_tracks(b):
+    # (#165): whole-board track/via state as a _track_key multiset --
+    # the per-fault snapshot. pcbnew exposes no BOARD copy, and the
+    # key multiset is the codebase's own rollback identity (#187 made
+    # the keys bit-exact for exactly this). A fault attempt mutates
+    # only tracks/vias (rip + bridge draws) plus zone fills, which
+    # are derived geometry the refill regenerates.
+    counts = {}
+    for t in b.GetTracks():
+        k = _track_key(t); counts[k] = counts.get(k, 0) + 1
+    return counts
+
+def _rollback_to_snapshot(b, snap):
+    # (#165): undo one fault attempt: remove items the attempt added
+    # (keys in surplus over the snapshot), restore items it removed
+    # (keys in deficit), then refill so zone fills match the restored
+    # copper again.
+    want = dict(snap)
+    for t in list(b.GetTracks()):
+        k = _track_key(t)
+        if want.get(k): want[k] -= 1
+        else: b.RemoveNative(t)
+    have = {}
+    for t in b.GetTracks():
+        k = _track_key(t); have[k] = have.get(k, 0) + 1
+    for k, n in snap.items():
+        for _i in range(n - have.get(k, 0)): _restore_key(b, k)
+    if list(b.Zones()): refill(b)
+
+def cmd_fix_violations(board_path, out_path, faults, kicad_cli='kicad-cli'):
     # faults: [{type, x, y, nets: [candidate offender nets, in
     # order]}] -- the router-added faults from the pipeline's base
     # diff (#155). Each fault is attempted per candidate net until
     # one rip+reclose stands.
+    # #165 (Option B, owner ruling 2026-11-29): a standing fix used
+    # to be believed unconditionally, so one fault's regression hid
+    # inside the batch's net-negative gate pass (masking) or sank
+    # every good fix with it (all-or-nothing). Now each fault is
+    # transactional: snapshot the board's track state before the
+    # fault, recount the board's DRC faults after a standing
+    # attempt, and roll back just that fault when the recount
+    # regresses. The per-fault outcomes (with before/after counts)
+    # ride the result into the run ledger; the pipeline's aggregate
+    # gate stays as the backstop.
+    import shutil, tempfile
     b = pcbnew.LoadBoard(board_path); refill(b)
-    fixed, failed = [], []
-    for f in faults:
-        ok = None
-        for net in (f.get('nets') or []):
-            if _fix_one_violation(b, net, float(f['x']), float(f['y'])):
-                ok = net; break
-        rec = {'type': f.get('type'), 'x': f.get('x'), 'y': f.get('y'), 'net': ok or (f.get('nets') or [None])[0]}
-        (fixed if ok else failed).append(rec)
+    fixed, failed, outcomes = [], [], []
+    tmpd = tempfile.mkdtemp(prefix='fix165-')
+    try:
+        for fi, f in enumerate(faults):
+            x, y = float(f['x']), float(f['y'])
+            snap = _snapshot_tracks(b)
+            before_file = os.path.join(tmpd, 'fault-%03d-before.kicad_pcb' % fi)
+            after_file = os.path.join(tmpd, 'fault-%03d-after.kicad_pcb' % fi)
+            pcbnew.SaveBoard(before_file, b)  # the pre-fault state, for the census if an attempt stands
+            faults_before = None  # lazy: the census DRC runs only when an attempt stands
+            attempts = []
+            ok = None
+            for net in (f.get('nets') or []):
+                if not _fix_one_violation(b, net, x, y):
+                    attempts.append({'net': net, 'outcome': 'failed', 'faults_before': None, 'faults_after': None})
+                    continue
+                if faults_before is None:
+                    faults_before = _drc_fault_census(before_file, kicad_cli)
+                pcbnew.SaveBoard(after_file, b)
+                faults_after = _drc_fault_census(after_file, kicad_cli)
+                if faults_after <= faults_before:
+                    attempts.append({'net': net, 'outcome': 'fixed', 'faults_before': faults_before, 'faults_after': faults_after})
+                    ok = net; break
+                _rollback_to_snapshot(b, snap)
+                attempts.append({'net': net, 'outcome': 'rolled_back', 'faults_before': faults_before, 'faults_after': faults_after})
+            for a in attempts:
+                if a['faults_before'] is None: a['faults_before'] = faults_before
+            rec = {'type': f.get('type'), 'x': f.get('x'), 'y': f.get('y'), 'net': ok or (f.get('nets') or [None])[0]}
+            (fixed if ok else failed).append(rec)
+            outcomes.append({'type': f.get('type'), 'x': f.get('x'), 'y': f.get('y'), 'net': rec['net'],
+                             'outcome': 'fixed' if ok else ('rolled_back' if any(a['outcome'] == 'rolled_back' for a in attempts) else 'failed'),
+                             'attempts': attempts})
+    finally:
+        shutil.rmtree(tmpd, ignore_errors=True)
     if fixed:
         refill(b); pcbnew.SaveBoard(out_path, b)
-    return {'status': 'ok' if fixed else 'none', 'fixed': fixed, 'failed': failed}
+    return {'status': 'ok' if fixed else 'none', 'fixed': fixed, 'failed': failed, 'fault_outcomes': outcomes}
 
 # ---------------------------------------------------------------- skeleton
 def cmd_skeleton(board_path):
@@ -4471,6 +4565,7 @@ def main():
     ap.add_argument('--layer-cost')
     ap.add_argument('--skeleton', action='store_true')  # v1.12 (#63)
     ap.add_argument('--faults')  # v1.12 (#155): JSON fault list for fix_violations
+    ap.add_argument('--kicad-cli', default='kicad-cli')  # (#165): the pipeline's DRC binary, for the per-fault recount
     ap.add_argument('--passes', type=int, default=50)
     a = ap.parse_args()
     if a.no_tracks_on is not None:  # v1.11.2 (#104): '' is an explicit empty ban set, not 'unset' -- the truthiness test silently restored the Grid default {In1_Cu} ban
@@ -4490,7 +4585,7 @@ def main():
     if a.cmd == 'summary': res = cmd_summary(a.board, fast=getattr(a, 'fast', False))
     elif a.cmd == 'scorecard': res = cmd_scorecard(a.board)
     elif a.cmd == 'skeleton': res = cmd_skeleton(a.board)
-    elif a.cmd == 'fix_violations': res = _with_yield(lambda: cmd_fix_violations(a.board, a.out, json.load(open(a.faults))), lambda r: not r.get('fixed'))
+    elif a.cmd == 'fix_violations': res = _with_yield(lambda: cmd_fix_violations(a.board, a.out, json.load(open(a.faults)), kicad_cli=a.kicad_cli), lambda r: not r.get('fixed'))
     elif a.cmd == 'strip': res = cmd_strip(a.board, a.out)
     elif a.cmd == 'finish_leg': res = _with_yield(lambda: cmd_finish_leg(a.board, a.out, a.net, attempt_select=bool(getattr(a, 'attempt_select', False))), lambda r: r.get('status') not in ('routed', 'already_connected'))
     elif a.cmd == 'finish_probe': res = cmd_finish_probe(a.board, a.net, tuple(v for v in (a.victims or '').split(',') if v))

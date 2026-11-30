@@ -1884,6 +1884,7 @@ class Pipeline:
         json.dump(added, open(fp, 'w'))
         outp = self._out('fixed')
         r = self._worker('fix_violations', '--board', self.current, '--out', outp, '--faults', fp,
+                         '--kicad-cli', self.cfg.get('kicad_cli', 'kicad-cli'),  # #165: the per-fault recount uses the same DRC binary as the gate
                          *self._leg_ban_args(), *self._leg_layer_args(), *self._leg_skeleton_args())
         if r.get('fixed') and os.path.exists(outp):
             prev = self.current; self.current = outp
