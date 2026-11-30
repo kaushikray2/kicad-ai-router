@@ -2121,6 +2121,16 @@ class Pipeline:
             args += self._leg_skeleton_args()  # v1.12 (#63)
             if net: args += ['--nets', net]
             r = self._worker('heal', *args)
+            if r.get('timeout_hit'):
+                agg['timeout_hit'] = True
+                if self.cfg.get('deterministic'):
+                    # #294 through the #61 channel, exactly as
+                    # finish_leg (#269): a heal_attempt child hit
+                    # its 300 s wall-clock timeout, so this heal
+                    # outcome depended on host timing -- label the
+                    # run non-deterministic.
+                    self.deadline_hit = True
+                    self.log('heal[%s]: subprocess timeout (%s) in a deterministic run -- run labelled non-deterministic (#294)' % (net, ','.join(r.get('timeout_children') or ['heal_attempt'])))
             agg['per_net'][net or '*'] = r.get('status')
             if r.get('bridges') and os.path.exists(outp):
                 prev = self.current

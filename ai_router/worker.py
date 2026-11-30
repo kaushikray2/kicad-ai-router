@@ -3036,6 +3036,7 @@ def cmd_heal(board_path, out_path, only=None):
         if n and n not in pour: pour.append(n)
     if only: pour = [n for n in pour if n in only]
     healed, failed, bridges = [], [], 0
+    timeout_hit = False  # #294: set when a heal_attempt child hits its 300 s wall clock; reported as 'timeout_hit' so the pipeline labels a deterministic run non-deterministic (#269 channel)
     board_in = board_path
     for net in pour:
         was_split = False; net_failed = False
@@ -3059,7 +3060,7 @@ def cmd_heal(board_path, out_path, only=None):
             if not pairs:
                 failed.append({'net': net, 'reason': 'too_far'})
                 net_failed = True; break
-            routed_one = False; last_status = 'failed'
+            routed_one = False; last_status = 'failed'; net_timeout = False
             for _d, (fl, fx, fy), (dl, dx, dy) in pairs[:8]:
                 fd, rpath = tempfile.mkstemp(suffix='.json'); os.close(fd)
                 cmdline = [sys.executable, os.path.abspath(__file__), 'heal_attempt',
@@ -3073,6 +3074,9 @@ def cmd_heal(board_path, out_path, only=None):
                 try:
                     subprocess.run(cmdline, capture_output=True, text=True, timeout=300)
                     res = json.load(open(rpath))
+                except subprocess.TimeoutExpired:
+                    timeout_hit = True; net_timeout = True  # #294: the 300 s wall clock, not the board, failed this bridge
+                    res = {'status': 'failed'}
                 except Exception:
                     res = {'status': 'failed'}
                 try: os.unlink(rpath)
@@ -3081,11 +3085,13 @@ def cmd_heal(board_path, out_path, only=None):
                 if last_status == 'routed':
                     board_in = out_path; bridges += 1; routed_one = True; break
             if routed_one: continue
-            failed.append({'net': net, 'reason': last_status})
+            failed.append({'net': net, 'reason': 'timeout' if net_timeout else last_status})
             net_failed = True; break
         if was_split and not net_failed: healed.append(net)
     status = 'healed' if healed and not failed else ('partial' if bridges else 'no_path')
-    return {'status': status, 'healed': healed, 'failed': failed, 'bridges': bridges}
+    out_res = {'status': status, 'healed': healed, 'failed': failed, 'bridges': bridges}
+    if timeout_hit: out_res['timeout_hit'] = True; out_res['timeout_children'] = ['heal_attempt']
+    return out_res
 
 # ---------------------------------------------------------------- stitch
 def _bridge_island(b, conn, netname, pad):
