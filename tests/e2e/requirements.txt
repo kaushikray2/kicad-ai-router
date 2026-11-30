@@ -1,0 +1,3 @@
+# Dev-only e2e dependency (Apache-2.0). Never shipped in the
+# backend image; the backend itself stays standard-library only.
+playwright==1.65.2

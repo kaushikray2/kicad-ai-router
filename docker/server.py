@@ -22,18 +22,43 @@
 Stdlib only. Data dir (env AIR_DATA_DIR, default /data):
   config/config.json  tracemaker/<ver>/...  runs/<jobid>/  selftest/baselines.json
 """
-import base64, hashlib, io, json, os, re, secrets, shutil, socket, subprocess
-import tarfile, threading, time, urllib.request, uuid, zipfile
+import base64, binascii, hashlib, io, ipaddress, json, os, re, secrets, shutil, socket, subprocess
+import sys, tarfile, threading, time, urllib.request, uuid, zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import urlparse, parse_qs
+from urllib.parse import urlparse, parse_qs, unquote
 
 BACKEND_VERSION = '1.12.5'
 SCHEMA_VERSION = 1
 DATA = os.environ.get('AIR_DATA_DIR', '/data')
 PORT = int(os.environ.get('AIR_PORT', '8731'))
 HERE = os.path.dirname(os.path.abspath(__file__))
+WEB_DIR = os.path.join(HERE, 'web')  # Phase 2 (backend-ui): the new UI's static tree
+_STATIC_MIME = {'.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8',
+                '.js': 'text/javascript; charset=utf-8', '.svg': 'image/svg+xml',
+                '.md': 'text/plain; charset=utf-8', '.txt': 'text/plain; charset=utf-8',
+                '.json': 'application/json', '.png': 'image/png', '.ico': 'image/x-icon'}
 MAX_BODY = 200 * 1024 * 1024  # stated cap: whole-board uploads, LAN v1
 _lock = threading.Lock()
+_STARTED_AT = time.time()
+_WORKERS = 0
+
+# Phase 1 (backend-ui): user accounts / sessions / audit live in
+# docker/auth.py (stdlib only). Load it as a sibling module; the
+# path-based fallback covers test loaders that exec this file with
+# docker/ off sys.path.
+try:
+    import auth as _auth_mod
+except ImportError:
+    import importlib.machinery as _ilm, importlib.util as _ilu
+    _ld = _ilm.SourceFileLoader('air_auth', os.path.join(HERE, 'auth.py'))
+    _sp = _ilu.spec_from_loader('air_auth', _ld)
+    _auth_mod = _ilu.module_from_spec(_sp); _ld.exec_module(_auth_mod)
+
+_auth = None
+def auth_store():
+    global _auth
+    if _auth is None: _auth = _auth_mod.Auth(DATA)
+    return _auth
 
 _KC_VERSION = None
 def _kicad_cli_version():
@@ -53,6 +78,24 @@ def _atomic_write(path, data_bytes):
 
 def cfg_path(): return os.path.join(DATA, 'config', 'config.json')
 
+# (#286): the cache is a single (key, cfg) pair stored with ONE
+# assignment -- writing key and cfg in two statements let a
+# concurrent load_config() observe the new key with the old cfg
+# and serve stale config as current.
+_cfg_cache = {'pair': None}
+
+def _cache_store(cfg):
+    try:
+        st = os.stat(cfg_path()); key = (st.st_mtime_ns, st.st_size)
+    except OSError:
+        key = None
+    _cfg_cache['pair'] = (key, json.loads(json.dumps(cfg)))
+
+# (#286): one lock for every config read-modify-write sequence
+# (POST /api/config, /api/token/rotate, /api/tracemaker/select)
+# so two concurrent saves cannot clobber each other.
+_cfg_rmw_lock = threading.Lock()
+
 def default_config():
     return {'schema_version': SCHEMA_VERSION,
             'auth_token': secrets.token_hex(24),
@@ -64,9 +107,38 @@ def default_config():
             'max_concurrent_jobs': 1,
             'selftest_tolerance': {'unconnected': 2, 'split_nets': 0},
             'tracemaker': {'url': os.environ.get('TRACEMAKER_URL', ''), 'selected_version': '', 'sha256': {}},
-            'retention': {'keep_runs': 200}}
+            'retention': {'keep_runs': 200},
+            # Phase 1 (backend-ui): legacy_token_login None = auto
+            # (on while no users exist, off once the first user is
+            # created); cookie_secure/trust_proxy drive the session
+            # cookie's Secure flag.
+            'auth': {'legacy_token_login': None, 'cookie_secure': False, 'trust_proxy': False},
+            # Phase 2 (backend-ui): the legacy single-file page stays
+            # reachable at /legacy while this is true (the default
+            # for this release); the new UI is served at /.
+            'ui': {'legacy_page': True}}
 
 def load_config():
+    # S5 (backend-ui P0): _host_ok/_authed call this on EVERY request
+    # and used to re-read + re-parse config.json from disk each time.
+    # Cache keyed on the file's (mtime_ns, size): save_config refreshes
+    # it, an external write changes the key and is picked up on the
+    # next call. Callers get a private copy (json round-trip), the old
+    # fresh-parse semantics -- mutating a result never corrupts the
+    # cached config.
+    p = cfg_path()
+    try:
+        st = os.stat(p); key = (st.st_mtime_ns, st.st_size)
+    except OSError:
+        key = None
+    pair = _cfg_cache.get('pair')
+    if key is not None and pair is not None and pair[0] == key:
+        return json.loads(json.dumps(pair[1]))
+    cfg = _load_config_uncached()
+    _cache_store(cfg)
+    return cfg
+
+def _load_config_uncached():
     p = cfg_path()
     if not os.path.exists(p):
         cfg = default_config()
@@ -96,6 +168,14 @@ def load_config():
 
 def save_config(cfg):
     _atomic_write(cfg_path(), json.dumps(cfg, indent=1).encode())
+    _cache_store(cfg)
+
+def _tok_eq(given, expected):
+    # S4 (backend-ui P0): compare as BYTES -- secrets.compare_digest
+    # on str raises TypeError for non-ASCII input, which turned a bad
+    # /login token into a 500 instead of a 401.
+    if not isinstance(given, str) or not isinstance(expected, str): return False
+    return secrets.compare_digest(given.encode('utf-8'), expected.encode('utf-8'))
 
 def local_ips():
     ips = {'127.0.0.1', '::1', 'localhost'}
@@ -368,6 +448,62 @@ def submit_job(board_bytes, pro_bytes, board_name, overrides, kind='route', dru_
     _job_queue.put(jid)
     return jid, False
 
+# ------------------------------------------------------------- job preview (Phase 3)
+# (#288): preview renders serialize PER JOB, not globally -- one
+# 60 s kicad-cli render used to block every other board's preview
+# behind a single lock.
+_preview_locks = {}
+_preview_locks_guard = threading.Lock()
+
+def _preview_lock_for(jd):
+    with _preview_locks_guard:
+        lk = _preview_locks.get(jd)
+        if lk is None:
+            lk = threading.Lock(); _preview_locks[jd] = lk
+        return lk
+_PREVIEW_LAYERS = 'F.Cu,In1.Cu,In2.Cu,In3.Cu,In4.Cu,In5.Cu,In6.Cu,B.Cu,F.SilkS,B.SilkS,Edge.Cuts'
+
+def _render_board_svg(board_path, out_path):
+    # Phase 3 (backend-ui): the board preview is rendered by
+    # kicad-cli (a separate program, already in the image) -- the
+    # board file is never parsed in-process. Raises on failure;
+    # the caller answers 500 and caches nothing.
+    r = subprocess.run(['kicad-cli', 'pcb', 'export', 'svg', '--mode-single',
+                        '--page-size-mode', '2', '--layers', _PREVIEW_LAYERS,
+                        '--output', out_path, board_path],
+                       capture_output=True, text=True, timeout=60)
+    if r.returncode != 0 or not os.path.isfile(out_path):
+        raise RuntimeError('kicad-cli svg export failed: %s' % ((r.stderr or r.stdout or 'rc=%d' % r.returncode).strip()[:200]))
+
+def _preview_svg_bytes(jd):
+    # -> (svg_bytes, None) or (None, (status, error)). The result
+    # board wins over the input board; the render is cached in the
+    # job dir, invalidated by the source's (name, mtime, size).
+    src = None
+    for name in ('result.kicad_pcb', 'input.kicad_pcb'):
+        p = os.path.join(jd, name)
+        if os.path.isfile(p): src = p; break
+    if src is None: return None, (404, 'no board to preview')
+    st = os.stat(src)
+    key = {'src': os.path.basename(src), 'mtime_ns': st.st_mtime_ns, 'size': st.st_size}
+    cache = os.path.join(jd, 'preview.svg'); meta_p = os.path.join(jd, 'preview.meta.json')
+    with _preview_lock_for(jd):
+        fresh = False
+        if os.path.isfile(cache):
+            try: fresh = json.load(open(meta_p)) == key
+            except Exception: fresh = False
+        if not fresh:
+            tmp = cache + '.tmp-%d' % os.getpid()
+            try:
+                _render_board_svg(src, tmp)
+                os.replace(tmp, cache)
+                _atomic_write(meta_p, json.dumps(key).encode())
+            except Exception as e:
+                try: os.unlink(tmp)
+                except OSError: pass
+                return None, (500, 'preview render failed: %s' % str(e)[:200])
+    with open(cache, 'rb') as f: return f.read(), None
+
 # ------------------------------------------------------------- self-test
 def selftest_dir():
     d = os.path.join(HERE, 'selftest')
@@ -430,7 +566,139 @@ def selftest_status():
         out.append(row)
     return out
 
+# ------------------------------------------------------------- config validation
+def _layer_cost_spec_ok(spec):
+    # Mirror of ai_router.pipeline.parse_layer_cost's acceptance
+    # grammar (comma-separated LAYER=FACTOR pairs, factor 1..1000
+    # with up to two decimal places, no layer priced twice),
+    # duplicated because the backend stays stdlib-only and cannot
+    # import the plugin package.
+    if not isinstance(spec, str): return False
+    spec = spec.strip()
+    if not spec: return True
+    seen = set()
+    for tok in spec.split(','):
+        tok = tok.strip()
+        if not tok: continue
+        if '=' not in tok: return False
+        name, _eq, fac = tok.partition('=')
+        name = name.strip(); fac = fac.strip()
+        if not name or fac.count('.') > 1: return False
+        whole, dot, frac = fac.partition('.')
+        if not whole.isdigit(): return False
+        if dot and (not frac.isdigit() or len(frac) > 2): return False
+        f = float(fac)
+        if f < 1 or f > 1000: return False
+        if name.lower() in seen: return False
+        seen.add(name.lower())
+    return bool(seen)
+
+def _is_int(v): return isinstance(v, int) and not isinstance(v, bool)
+
+_HOSTNAME_RE = re.compile(r'^(?=.{1,253}$)[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?)*$')
+
+def _host_entry_ok(h):
+    if not isinstance(h, str) or not h or len(h) > 253: return False
+    try:
+        ipaddress.ip_address(h); return True
+    except ValueError:
+        return bool(_HOSTNAME_RE.match(h))
+
+def _validate_config_update(upd):
+    # S3 (backend-ui P0): POST /api/config stored values unvalidated
+    # (max_passes could be "abc", allowed_hosts any JSON at all).
+    # Returns (field, message) for the first problem, or None. Only
+    # the plan-named keys are range-checked; the rest of the routing
+    # whitelist keeps its historical free-form behaviour.
+    if not isinstance(upd, dict): return ('body', 'config update must be a JSON object')
+    llm = upd.get('llm')
+    if llm is not None:
+        if not isinstance(llm, dict): return ('llm', 'llm must be an object')
+        for name in ('endpoint', 'model', 'api_key'):
+            if name in llm and not isinstance(llm[name], str): return ('llm.' + name, 'llm.%s must be a string' % name)
+        if 'clear_api_key' in llm and not isinstance(llm['clear_api_key'], bool): return ('llm.clear_api_key', 'llm.clear_api_key must be a boolean')
+    rt = upd.get('routing')
+    if rt is not None:
+        if not isinstance(rt, dict): return ('routing', 'routing must be an object')
+        if 'mode' in rt and rt['mode'] not in ('auto', 'llm'): return ('routing.mode', "routing.mode must be 'auto' or 'llm'")
+        if 'max_passes' in rt and not (_is_int(rt['max_passes']) and 1 <= rt['max_passes'] <= 8): return ('routing.max_passes', 'routing.max_passes must be an integer 1..8')
+        if 'work' in rt and not (_is_int(rt['work']) and rt['work'] > 0): return ('routing.work', 'routing.work must be a positive integer')
+        if 'time_limit_s' in rt and not (_is_int(rt['time_limit_s']) and rt['time_limit_s'] >= 0): return ('routing.time_limit_s', 'routing.time_limit_s must be an integer >= 0')
+        for name in ('strip_existing', 'deterministic', 'route_open_only'):
+            if name in rt and not isinstance(rt[name], bool): return ('routing.' + name, 'routing.%s must be a boolean' % name)
+        if 'no_tracks_on' in rt and not isinstance(rt['no_tracks_on'], str): return ('routing.no_tracks_on', 'routing.no_tracks_on must be a string')
+        if 'layer_cost' in rt and not _layer_cost_spec_ok(rt['layer_cost']): return ('routing.layer_cost', 'routing.layer_cost is not a valid LAYER=FACTOR spec')
+    if 'allowed_hosts' in upd:
+        ah = upd['allowed_hosts']
+        if not isinstance(ah, list) or any(not _host_entry_ok(h) for h in ah): return ('allowed_hosts', 'allowed_hosts must be a list of hostnames or IP addresses')
+    if 'retention' in upd:
+        ret = upd['retention']
+        if not isinstance(ret, dict): return ('retention', 'retention must be an object')
+        if 'keep_runs' in ret and not (_is_int(ret['keep_runs']) and ret['keep_runs'] >= 1): return ('retention.keep_runs', 'retention.keep_runs must be an integer >= 1')
+    if 'auth' in upd:
+        ac = upd['auth']
+        if not isinstance(ac, dict): return ('auth', 'auth must be an object')
+        if 'legacy_token_login' in ac and ac['legacy_token_login'] is not None and not isinstance(ac['legacy_token_login'], bool): return ('auth.legacy_token_login', 'auth.legacy_token_login must be a boolean or null')
+        for name in ('cookie_secure', 'trust_proxy'):
+            if name in ac and not isinstance(ac[name], bool): return ('auth.' + name, 'auth.%s must be a boolean' % name)
+    return None
+
 # ------------------------------------------------------------- HTTP
+# Phase 1 (backend-ui): the role matrix, enforced server-side in
+# _guard for every /api/* and /auth/* route. Bearer auth_token and
+# the legacy air_token cookie are admin-equivalent (exactly the
+# power they have always had); session users carry their role.
+ROUTE_ROLES = [
+    ('GET', re.compile(r'^/api/config$'), 'viewer'),
+    ('POST', re.compile(r'^/api/config$'), 'operator'),
+    ('GET', re.compile(r'^/api/tracemaker$'), 'viewer'),
+    ('POST', re.compile(r'^/api/tracemaker/(select|update)$'), 'admin'),
+    ('GET', re.compile(r'^/api/runs$'), 'viewer'),
+    ('POST', re.compile(r'^/api/runs$'), 'operator'),
+    ('GET', re.compile(r'^/api/runs/[^/]+(/result(\.pro|\.dru)?)?$'), 'viewer'),
+    ('POST', re.compile(r'^/api/runs/[^/]+/cancel$'), 'operator'),
+    ('GET', re.compile(r'^/api/runs/[^/]+/log$'), 'viewer'),
+    ('GET', re.compile(r'^/api/runs/[^/]+/preview\.svg$'), 'viewer'),
+    ('GET', re.compile(r'^/api/selftest$'), 'viewer'),
+    ('POST', re.compile(r'^/api/selftest/run$'), 'operator'),
+    ('POST', re.compile(r'^/api/selftest/record$'), 'admin'),
+    ('GET', re.compile(r'^/api/users$'), 'admin'),
+    ('POST', re.compile(r'^/api/users$'), 'admin'),
+    ('PATCH', re.compile(r'^/api/users/[^/]+$'), 'admin'),
+    ('DELETE', re.compile(r'^/api/users/[^/]+$'), 'admin'),
+    ('POST', re.compile(r'^/api/users/[^/]+/reset-password$'), 'admin'),
+    ('GET', re.compile(r'^/api/sessions$'), 'admin'),
+    ('DELETE', re.compile(r'^/api/sessions(/.*)?$'), 'admin'),
+    ('POST', re.compile(r'^/api/token/rotate$'), 'admin'),
+    ('GET', re.compile(r'^/api/audit$'), 'admin'),
+    ('GET', re.compile(r'^/api/system$'), 'viewer'),
+    ('GET', re.compile(r'^/api/token$'), 'admin'),
+    ('GET', re.compile(r'^/auth/me$'), 'viewer'),
+    ('POST', re.compile(r'^/auth/password$'), 'viewer'),
+]
+
+def _path_parts(path):
+    # (#278): exact segment shapes for the user/session routes --
+    # split, unquote, and count; a startswith()+split() match used
+    # to accept (and act on) paths with junk extra segments.
+    return [unquote(x) for x in path.split('/') if x != '']
+
+def _required_role(method, path):
+    for m, rx, role in ROUTE_ROLES:
+        if m == method and rx.match(path): return role
+    return 'admin'  # fail closed: an unlisted route needs admin
+
+def _config_change_names(upd):
+    # Audit records key NAMES only, never values (Phase 1).
+    names = []
+    if isinstance(upd, dict):
+        for sec in ('llm', 'routing'):
+            sub = upd.get(sec)
+            if isinstance(sub, dict): names += ['%s.%s' % (sec, k) for k in sub]
+        for sec in ('allowed_hosts', 'retention', 'auth', 'max_concurrent_jobs'):
+            if sec in upd: names.append(sec)
+    return ','.join(sorted(names))
+
 class Handler(BaseHTTPRequestHandler):
     protocol_version = 'HTTP/1.1'
     def log_message(self, *a): pass
@@ -438,33 +706,125 @@ class Handler(BaseHTTPRequestHandler):
     def _cfg(self): return load_config()
 
     def _host_ok(self):
-        host = (self.headers.get('Host') or '').split(':')[0].strip('[]')
+        raw = (self.headers.get('Host') or '').strip()
+        if raw.startswith('['):
+            host = raw[1:].split(']', 1)[0] if ']' in raw else raw  # (#276): IPv6 literal [::1]:8731 -> ::1
+        elif raw.count(':') == 1:
+            host = raw.split(':')[0]
+        else:
+            host = raw
         return host in local_ips() or host in (self._cfg().get('allowed_hosts') or [])
 
-    def _authed(self):
-        # v1.9 (S5): constant-time compares, exact cookie-pair match,
-        # fail closed when no token is configured (the old substring
-        # test degenerated to accepting any 'air_token=' cookie when
-        # the configured token was empty).
-        tok = self._cfg().get('auth_token', '')
-        if not tok: return False
-        auth = self.headers.get('Authorization') or ''
-        if auth.startswith('Bearer ') and secrets.compare_digest(auth[7:], tok): return True
+    def _client_ip(self):
+        # (#275): behind a trusted proxy (the Caddy HTTPS profile)
+        # every request arrives from the proxy's own address, so
+        # throttling and audit would share ONE identity for the
+        # whole LAN. When auth.trust_proxy is set, the client is
+        # the right-most X-Forwarded-For entry -- the one the
+        # closest proxy appended. Without trust_proxy the header
+        # is ignored, exactly as before.
+        if self._auth_cfg().get('trust_proxy'):
+            parts = [x.strip() for x in (self.headers.get('X-Forwarded-For') or '').split(',') if x.strip()]
+            if parts: return parts[-1]
+        return self.client_address[0] if self.client_address else ''
+
+    def _auth_cfg(self):
+        a = self._cfg().get('auth') or {}
+        return a if isinstance(a, dict) else {}
+
+    def _legacy_enabled(self):
+        # auth.legacy_token_login: True/False is the admin's explicit
+        # setting; None (auto) = on while no users exist, off once
+        # the first user is created.
+        v = self._auth_cfg().get('legacy_token_login')
+        if v is not None: return bool(v)
+        return not auth_store().users_exist()
+
+    def _cookies(self):
+        out = {}
         for part in (self.headers.get('Cookie') or '').split(';'):
             part = part.strip()
-            if part.startswith('air_token=') and secrets.compare_digest(part[10:], tok): return True
-        return False
+            if '=' in part:
+                k, _e, v = part.partition('=')
+                out[k] = v
+        return out
 
-    def _send(self, code, body, ctype='application/json'):
+    def _identity(self):
+        # -> {'username', 'role', 'kind', 'csrf', 'sid'} or None.
+        # kind: 'bearer' (plugin), 'session' (user login), 'legacy'
+        # (air_token cookie). v1.9 (S5) discipline kept: constant-time
+        # compares, exact cookie-pair match, fail closed on an empty
+        # configured token.
+        tok = self._cfg().get('auth_token', '')
+        auth = self.headers.get('Authorization') or ''
+        if tok and auth.startswith('Bearer ') and _tok_eq(auth[7:], tok):
+            return {'username': 'token', 'role': 'admin', 'kind': 'bearer', 'csrf': '', 'sid': ''}
+        cookies = self._cookies()
+        sid = cookies.get('air_session')
+        if sid:
+            s = auth_store().get_session(sid)
+            if s: return {'username': s['username'], 'role': s['role'], 'kind': 'session', 'csrf': s['csrf'], 'sid': sid}
+        if tok and self._legacy_enabled() and _tok_eq(cookies.get('air_token', ''), tok):
+            return {'username': 'token', 'role': 'admin', 'kind': 'legacy', 'csrf': '', 'sid': ''}
+        return None
+
+    def _authed(self):
+        return self._identity() is not None
+
+    def _session_cookie_header(self, sid):
+        h = 'air_session=%s; Path=/; HttpOnly; SameSite=Strict' % sid
+        acfg = self._auth_cfg()
+        if acfg.get('cookie_secure') or (acfg.get('trust_proxy') and (self.headers.get('X-Forwarded-Proto') or '') == 'https'):
+            h += '; Secure'
+        return h
+
+    def _send(self, code, body, ctype='application/json', headers=None):
+        # Keep-alive hygiene (Phase 4, found by the browser e2e): if
+        # this request carried a body the handler never read -- an
+        # early _guard rejection, /auth/logout -- its bytes are still
+        # in the stream and would be parsed as the start of the NEXT
+        # request on this pooled connection, which then fails with a
+        # bogus 400/501 from the HTTP layer. Close the connection
+        # instead of corrupting the stream. Clients that read bodies
+        # (every success path goes through _json_body) are unaffected.
+        if not getattr(self, '_body_taken', False):
+            try: _unread = int(self.headers.get('Content-Length') or 0)
+            except (TypeError, ValueError): _unread = 0
+            if _unread > 0:
+                self.close_connection = True
+                headers = dict(headers or {}); headers['Connection'] = 'close'
         if isinstance(body, (dict, list)): body = json.dumps(body).encode()
         if isinstance(body, str): body = body.encode()
         self.send_response(code)
         self.send_header('Content-Type', ctype)
         self.send_header('Content-Length', str(len(body)))
+        # Phase 1/2 (backend-ui): security headers on every response.
+        # The strict CSP + no-store apply to the JSON surfaces
+        # (/api/*, /auth/*) and, since Phase 2 externalised the new
+        # UI's scripts and styles, to / and /static/* as well. The
+        # legacy page at /legacy keeps its inline scripts, so it is
+        # served with the pre-Phase-2 header set (framing/sniffing
+        # only) -- its path is deliberately NOT in the CSP set.
+        self.send_header('X-Content-Type-Options', 'nosniff')
+        self.send_header('X-Frame-Options', 'DENY')
+        self.send_header('Referrer-Policy', 'same-origin')
+        _p = urlparse(self.path).path
+        if _p.startswith('/api/') or _p.startswith('/auth/') or _p == '/' or _p.startswith('/static/'):
+            # A caller-supplied CSP (the board preview's own
+            # policy) replaces the default; it arrives via `headers`
+            # and is sent below.
+            if not (headers and 'Content-Security-Policy' in headers):
+                self.send_header('Content-Security-Policy', "default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; frame-ancestors 'none'")
+            self.send_header('Cache-Control', 'no-store')
+        for k, v in (headers or {}).items():
+            if isinstance(v, list):
+                for _vv in v: self.send_header(k, _vv)
+            else: self.send_header(k, v)
         self.end_headers()
         self.wfile.write(body)
 
     def _body(self):
+        self._body_taken = True
         n = int(self.headers.get('Content-Length') or 0)
         if n > MAX_BODY: raise RuntimeError('body over the %d MB cap' % (MAX_BODY // 1048576))
         return self.rfile.read(n) if n else b''
@@ -475,11 +835,54 @@ class Handler(BaseHTTPRequestHandler):
     def _guard(self, need_auth=True):
         if not self._host_ok():
             self._send(403, {'error': 'host not allowed'}); return False
-        if need_auth and not self._authed():
+        if not need_auth: return True
+        ident = self._identity()
+        if ident is None:
             self._send(401, {'error': 'unauthorized'}); return False
+        self._ident = ident
+        path = urlparse(self.path).path
+        if path.startswith('/api/') or path.startswith('/auth/'):
+            need = _required_role(self.command, path)
+            if _auth_mod.ROLE_RANK[ident['role']] < _auth_mod.ROLE_RANK[need]:
+                self._send(403, {'error': 'forbidden: requires %s' % need}); return False
+            # (#274): must_change_pw is enforced HERE, not just by
+            # the browser's forced-change screen -- a session whose
+            # password was set by an admin can do nothing but read
+            # /auth/me, change the password, or log out until it
+            # has chosen its own. Bearer and legacy identities are
+            # not user sessions and are unaffected.
+            if ident['kind'] == 'session' and path not in ('/auth/me', '/auth/password', '/auth/logout'):
+                u = auth_store().get_user(ident['username'])
+                if u and u['must_change_pw']:
+                    self._send(403, {'error': 'password change required', 'must_change_pw': True}); return False
+            # CSRF: cookie-session state changes must carry the
+            # session's token. Bearer (plugin) and the legacy cookie
+            # are exempt -- the legacy cookie keeps today's exact
+            # behaviour while it is enabled.
+            if ident['kind'] == 'session' and self.command not in ('GET', 'HEAD'):
+                if not _tok_eq(self.headers.get('X-AIR-CSRF') or '', ident['csrf']):
+                    self._send(403, {'error': 'missing or bad CSRF token'}); return False
         return True
 
+    def _legacy_page_enabled(self):
+        ui = self._cfg().get('ui') or {}
+        return bool(ui.get('legacy_page', True)) if isinstance(ui, dict) else True
+
+    def _serve_static(self, rel):
+        # Phase 2 (backend-ui): /static/* serves docker/web with a
+        # realpath containment check -- a crafted .. (raw or
+        # URL-encoded) must never escape the web tree.
+        root = os.path.realpath(WEB_DIR)
+        target = os.path.realpath(os.path.join(root, unquote(rel)))
+        if target != root and not target.startswith(root + os.sep):
+            self._send(403, {'error': 'forbidden'}); return
+        if not os.path.isfile(target):
+            self._send(404, {'error': 'not found'}); return
+        mime = _STATIC_MIME.get(os.path.splitext(target)[1].lower(), 'application/octet-stream')
+        self._send(200, open(target, 'rb').read(), mime)
+
     def do_GET(self):
+        self._body_taken = False
         path = urlparse(self.path).path
         try:
             if path == '/health':
@@ -497,9 +900,56 @@ class Handler(BaseHTTPRequestHandler):
                 return
             if path == '/':
                 if not self._host_ok(): self._send(403, {'error': 'host not allowed'}); return
+                idx = os.path.join(WEB_DIR, 'index.html')
+                if not os.path.isfile(idx): self._send(404, {'error': 'web UI not installed'}); return
+                self._send(200, open(idx, 'rb').read(), 'text/html; charset=utf-8'); return
+            if path == '/legacy':
+                if not self._host_ok(): self._send(403, {'error': 'host not allowed'}); return
+                if not self._legacy_page_enabled():
+                    self._send(404, {'error': 'legacy page disabled (ui.legacy_page is false)'}); return
+                # The legacy page's scripts/styles are inline, so it
+                # keeps the pre-Phase-2 header set (no CSP -- see
+                # _send). The new UI at / carries the strict CSP.
                 page = open(os.path.join(HERE, 'config_page.html'), 'rb').read()
                 self._send(200, page, 'text/html; charset=utf-8'); return
+            if path.startswith('/static/'):
+                if not self._host_ok(): self._send(403, {'error': 'host not allowed'}); return
+                self._serve_static(path[len('/static/'):]); return
+            if path == '/auth/setup-status':
+                if not self._host_ok(): self._send(403, {'error': 'host not allowed'}); return
+                self._send(200, {'needs_setup': not auth_store().users_exist()}); return
             if not self._guard(): return
+            if path == '/auth/me':
+                ident = self._ident
+                mcp = False
+                if ident['kind'] == 'session':
+                    u = auth_store().get_user(ident['username'])
+                    mcp = bool(u and u['must_change_pw'])
+                self._send(200, {'username': ident['username'], 'role': ident['role'], 'kind': ident['kind'],
+                                 'csrf': ident['csrf'], 'must_change_pw': mcp,
+                                 'legacy_token_login': self._legacy_enabled()}); return
+            if path == '/api/system':
+                du = shutil.disk_usage(DATA)
+                self._send(200, {'backend_version': BACKEND_VERSION, 'data_dir': DATA,
+                                 'disk_total': du.total, 'disk_used': du.used, 'disk_free': du.free,
+                                 'workers': _WORKERS, 'uptime_s': int(time.time() - _STARTED_AT),
+                                 'jobs_total': len(_jobs_snapshot()), 'queue_depth': _job_queue.qsize()}); return
+            if path == '/api/token':
+                # Phase 3 (backend-ui): masked API token for the
+                # Security view -- only the last 4 characters are
+                # ever shown. The full token leaves the server only
+                # in the rotate response (once) and config.json.
+                tok = self._cfg().get('auth_token', '')
+                self._send(200, {'masked': ('\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022' + tok[-4:]) if tok else ''}); return
+            if path == '/api/users':
+                self._send(200, {'users': auth_store().list_users()}); return
+            if path == '/api/sessions':
+                self._send(200, {'sessions': auth_store().list_sessions()}); return
+            if path == '/api/audit':
+                qs = parse_qs(urlparse(self.path).query)
+                try: limit = int(qs.get('limit', ['100'])[0])
+                except ValueError: limit = 100
+                self._send(200, {'entries': auth_store().audit.read(limit=max(1, min(1000, limit)), before=qs.get('before', [None])[0])}); return
             if path == '/api/config':
                 cfg = json.loads(json.dumps(self._cfg()))
                 key = cfg.get('llm', {}).get('api_key', '')
@@ -522,6 +972,34 @@ class Handler(BaseHTTPRequestHandler):
                 jid = parts[3] if len(parts) > 3 else ''
                 rec = _jobs.get(jid)
                 if not rec: self._send(404, {'error': 'no such job'}); return
+                if len(parts) > 4 and parts[4] == 'log':
+                    # Phase 3 (backend-ui): chunked, seek-based log
+                    # streaming for the job detail view's tail-follow
+                    # (the record route above still serves log_tail).
+                    qs = parse_qs(urlparse(self.path).query)
+                    def _qi(name, default):
+                        try: return int(qs.get(name, [default])[0])
+                        except (TypeError, ValueError): return default
+                    off_req = max(0, _qi('offset', 0))
+                    limit = max(1, min(262144, _qi('limit', 65536)))
+                    logp = os.path.join(job_dir(jid), 'job.log')
+                    size = os.path.getsize(logp) if os.path.exists(logp) else 0
+                    off = min(off_req, size)
+                    data = b''
+                    if off < size:
+                        with open(logp, 'rb') as _lf:
+                            _lf.seek(off); data = _lf.read(limit)
+                    nxt = off + len(data)
+                    self._send(200, {'data': data.decode(errors='replace'), 'next_offset': nxt,
+                                     'size': size, 'eof': nxt >= size}); return
+                if len(parts) > 4 and parts[4] == 'preview.svg':
+                    svg, err = _preview_svg_bytes(job_dir(jid))
+                    if err: self._send(err[0], {'error': err[1]}); return
+                    # The SVG carries its own minimal CSP (it needs
+                    # its inline styles and must never script); _send
+                    # lets this header replace the default policy.
+                    self._send(200, svg, 'image/svg+xml',
+                               headers={'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'"}); return
                 if len(parts) > 4 and parts[4] == 'result':
                     rp = os.path.join(job_dir(jid), 'result.kicad_pcb')
                     if not os.path.exists(rp): self._send(404, {'error': 'no result'}); return
@@ -542,7 +1020,16 @@ class Handler(BaseHTTPRequestHandler):
                         try: out['ledger'] = json.load(open(sorted(ledgers)[-1]))
                         except Exception: pass
                 logp = os.path.join(led, 'job.log')
-                if os.path.exists(logp): out['log_tail'] = open(logp, errors='replace').read()[-2000:]
+                if os.path.exists(logp):
+                    # S2 (backend-ui P0): seek to the tail instead of
+                    # reading the whole job.log into memory for its
+                    # last 2000 characters. A generous byte window
+                    # (a multi-byte char at the cut decodes via
+                    # 'replace'), then the same last-2000-chars.
+                    with open(logp, 'rb') as _lf:
+                        _lf.seek(0, 2); _sz = _lf.tell()
+                        _lf.seek(max(0, _sz - 16384))
+                        out['log_tail'] = _lf.read().decode(errors='replace')[-2000:]
                 self._send(200, out); return
             if path == '/api/selftest':
                 self._send(200, selftest_status()); return
@@ -551,58 +1038,206 @@ class Handler(BaseHTTPRequestHandler):
             self._send(500, {'error': str(e)[:400]})
 
     def do_POST(self):
+        self._body_taken = False
         path = urlparse(self.path).path
         try:
             if path == '/login':
                 if not self._host_ok(): self._send(403, {'error': 'host not allowed'}); return
+                if not self._legacy_enabled():
+                    self._send(401, {'error': 'legacy token login is disabled'}); return
+                store = auth_store(); ip = self._client_ip()
+                _lkey = ('legacy', ip)  # (#279): throttle token guesses per client IP
+                _rem = store.lock_remaining_key(_lkey)
+                if _rem > 0:
+                    self._send(429, {'error': 'too many failed attempts; try again later', 'retry_after': _rem}, headers={'Retry-After': str(_rem)}); return
                 tok = (self._json_body() or {}).get('token', '')
-                if secrets.compare_digest(tok, self._cfg().get('auth_token', '')):
-                    body = json.dumps({'ok': True}).encode()
-                    self.send_response(200)
-                    self.send_header('Content-Type', 'application/json')
-                    self.send_header('Set-Cookie', 'air_token=%s; Path=/; HttpOnly; SameSite=Strict' % tok)
-                    self.send_header('Content-Length', str(len(body)))
-                    self.end_headers(); self.wfile.write(body)
-                else: self._send(401, {'error': 'bad token'})
+                if _tok_eq(tok, self._cfg().get('auth_token', '')):
+                    store.record_success_key(_lkey)
+                    store.audit.write('token', ip, 'login', 'legacy', True)
+                    self._send(200, {'ok': True}, headers={'Set-Cookie': 'air_token=%s; Path=/; HttpOnly; SameSite=Strict' % tok})
+                else:
+                    store.record_failure_key(_lkey)
+                    store.audit.write('legacy', ip, 'login_failed', 'legacy', False)
+                    self._send(401, {'error': 'bad token'})
                 return
+            if path == '/auth/login':
+                if not self._host_ok(): self._send(403, {'error': 'host not allowed'}); return
+                req = self._json_body() or {}
+                uname = req.get('username', '') if isinstance(req.get('username', ''), str) else ''
+                pw = req.get('password', '') if isinstance(req.get('password', ''), str) else ''
+                store = auth_store(); ip = self._client_ip()
+                rem = store.lock_remaining(uname, ip)
+                if rem > 0:
+                    store.audit.write(uname, ip, 'login_failed', 'locked', False)
+                    self._send(429, {'error': 'too many failed attempts; try again later', 'retry_after': rem}, headers={'Retry-After': str(rem)}); return
+                rec, _rh = store.verify_login(uname, pw)
+                if rec is None:
+                    store.record_failure(uname, ip)
+                    store.audit.write(uname, ip, 'login_failed', '', False)
+                    self._send(401, {'error': 'invalid username or password'}); return
+                store.record_success(uname, ip)
+                old_sid = self._cookies().get('air_session')
+                if old_sid: store.revoke_session(old_sid)  # regenerate on login (fixation)
+                sid, csrf = store.create_session(rec['username'], rec['role'])
+                store.audit.write(rec['username'], ip, 'login', '', True)
+                self._send(200, {'ok': True, 'username': rec['username'], 'role': rec['role'], 'csrf': csrf, 'must_change_pw': rec['must_change_pw']},
+                           headers={'Set-Cookie': self._session_cookie_header(sid)}); return
+            if path == '/auth/logout':
+                if not self._host_ok(): self._send(403, {'error': 'host not allowed'}); return
+                sid = self._cookies().get('air_session')
+                if sid:
+                    s = auth_store().get_session(sid)
+                    auth_store().revoke_session(sid)
+                    if s: auth_store().audit.write(s['username'], self._client_ip(), 'logout', '', True)
+                self._send(200, {'ok': True}, headers={'Set-Cookie': ['air_session=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0',
+                                                                      'air_token=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0']}); return
+            if path == '/auth/setup':
+                if not self._host_ok(): self._send(403, {'error': 'host not allowed'}); return
+                store = auth_store(); ip = self._client_ip()
+                if store.users_exist():
+                    self._send(403, {'error': 'setup is not available'}); return
+                _skey = ('setup', ip)  # (#279): throttle setup-token guesses per client IP
+                _rem = store.lock_remaining_key(_skey)
+                if _rem > 0:
+                    self._send(429, {'error': 'too many failed attempts; try again later', 'retry_after': _rem}, headers={'Retry-After': str(_rem)}); return
+                req = self._json_body() or {}
+                if not _tok_eq(req.get('token', ''), self._cfg().get('auth_token', '')):
+                    store.record_failure_key(_skey)
+                    store.audit.write('', ip, 'setup_failed', '', False)  # (#279): failures are audited
+                    self._send(401, {'error': 'invalid setup token'}); return
+                rec, err = store.create_user(req.get('username', ''), req.get('password', ''), 'admin')
+                if err: self._send(400, {'error': err}); return
+                _old_sid = self._cookies().get('air_session')
+                if _old_sid: store.revoke_session(_old_sid)  # (#279): setup signs out any pre-existing session
+                sid, csrf = store.create_session(rec['username'], 'admin')
+                store.audit.write(rec['username'], ip, 'setup', '', True)
+                self._send(200, {'ok': True, 'username': rec['username'], 'role': 'admin', 'csrf': csrf},
+                           headers={'Set-Cookie': self._session_cookie_header(sid)}); return
             if not self._guard(): return
+            if path == '/auth/password':
+                ident = self._ident
+                if ident['kind'] != 'session':
+                    self._send(400, {'error': 'password change requires a user session'}); return
+                store = auth_store()
+                _pkey = ('pwchange', ident['username'])  # (#279): throttle wrong-current guesses (own bucket)
+                _rem = store.lock_remaining_key(_pkey)
+                if _rem > 0:
+                    self._send(429, {'error': 'too many failed attempts; try again later', 'retry_after': _rem}, headers={'Retry-After': str(_rem)}); return
+                req = self._json_body() or {}
+                rec, _rh = store.verify_login(ident['username'], req.get('current', ''))
+                if rec is None:
+                    store.record_failure_key(_pkey)
+                    self._send(401, {'error': 'current password is incorrect'}); return
+                err = store.set_password(ident['username'], req.get('new', ''))
+                if err: self._send(400, {'error': err}); return
+                store.record_success_key(_pkey)
+                store.revoke_other_sessions(ident['username'], ident.get('sid'))
+                # (#279): rotate the caller's own session too -- the
+                # pre-change session id must not survive a credential
+                # change. The new csrf rides the response so the UI
+                # can keep working without a reload.
+                store.revoke_session(ident.get('sid'))
+                sid, csrf = store.create_session(ident['username'], ident['role'])
+                store.audit.write(ident['username'], self._client_ip(), 'password_change', '', True)
+                self._send(200, {'ok': True, 'csrf': csrf}, headers={'Set-Cookie': self._session_cookie_header(sid)}); return
+            if path == '/api/users':
+                req = self._json_body() or {}
+                rec, err = auth_store().create_user(req.get('username', ''), req.get('password', ''), req.get('role', 'viewer'), must_change_pw=True)
+                if err: self._send(400, {'error': err}); return
+                auth_store().audit.write(self._ident['username'], self._client_ip(), 'user_add', rec['username'], True)
+                self._send(200, {'ok': True, 'user': rec}); return
+            _uparts = _path_parts(path)
+            if len(_uparts) == 4 and _uparts[:2] == ['api', 'users'] and _uparts[3] == 'reset-password':
+                name = _uparts[2]
+                req = self._json_body() or {}
+                err = auth_store().set_password(name, req.get('password', ''), must_change_pw=True)
+                if err: self._send(404 if err == 'no such user' else 400, {'error': err}); return
+                auth_store().revoke_user(name)
+                auth_store().audit.write(self._ident['username'], self._client_ip(), 'password_reset', name, True)
+                self._send(200, {'ok': True}); return
+            if path == '/api/token/rotate':
+                with _cfg_rmw_lock:
+                    cfg = self._cfg()
+                    cfg['auth_token'] = secrets.token_hex(24)
+                    save_config(cfg)
+                auth_store().audit.write(self._ident['username'], self._client_ip(), 'token_rotate', '', True)
+                self._send(200, {'ok': True, 'auth_token': cfg['auth_token'],
+                                 'warning': 'update the stored token in every plugin config'}); return
             if path == '/api/config':
-                upd = self._json_body(); cfg = self._cfg()
-                llm = upd.get('llm') or {}
-                if 'endpoint' in llm: cfg['llm']['endpoint'] = llm['endpoint']
-                if 'model' in llm: cfg['llm']['model'] = llm['model']
-                if llm.get('api_key'): cfg['llm']['api_key'] = llm['api_key']
-                if llm.get('clear_api_key'): cfg['llm']['api_key'] = ''
-                rt = upd.get('routing') or {}
-                for k in ('mode', 'max_passes', 'work', 'no_tracks_on', 'layer_cost', 'strip_existing', 'engine_portfolio', 'layer_law_policy', 'reroute_window_cap', 'reroute_accept', 'reroute_margin', 'pass_advice', 'advice_regions', 'first_nets_policy', 'finish_signal_cap', 'finish_pour_cap', 'long_finish_cap', 'ilp_repair_cap', 'attempt_select', 'deterministic', 'route_open_only', 'time_limit_s'):  # v1.9.6 (#40): Phase 1 keys were silently dropped; v1.12.2 (#171): the Phase 2 run actions
-                    if k in rt: cfg['routing'][k] = rt[k]
-                if 'allowed_hosts' in upd: cfg['allowed_hosts'] = upd['allowed_hosts']
-                if 'retention' in upd: cfg['retention'] = upd['retention']
-                save_config(cfg); self._send(200, {'ok': True}); return
+                upd = self._json_body()
+                _bad = _validate_config_update(upd)
+                if _bad:
+                    self._send(400, {'error': _bad[1], 'field': _bad[0]}); return
+                if self._ident['role'] != 'admin':
+                    for _sec in ('allowed_hosts', 'retention', 'auth'):
+                        if _sec in upd:
+                            self._send(403, {'error': 'forbidden: %s requires admin' % _sec}); return
+                with _cfg_rmw_lock:
+                    cfg = self._cfg()
+                    llm = upd.get('llm') or {}
+                    if 'endpoint' in llm: cfg['llm']['endpoint'] = llm['endpoint']
+                    if 'model' in llm: cfg['llm']['model'] = llm['model']
+                    if llm.get('api_key'): cfg['llm']['api_key'] = llm['api_key']
+                    if llm.get('clear_api_key'): cfg['llm']['api_key'] = ''
+                    rt = upd.get('routing') or {}
+                    for k in ('mode', 'max_passes', 'work', 'no_tracks_on', 'layer_cost', 'strip_existing', 'engine_portfolio', 'layer_law_policy', 'reroute_window_cap', 'reroute_accept', 'reroute_margin', 'pass_advice', 'advice_regions', 'first_nets_policy', 'finish_signal_cap', 'finish_pour_cap', 'long_finish_cap', 'ilp_repair_cap', 'attempt_select', 'deterministic', 'route_open_only', 'time_limit_s'):  # v1.9.6 (#40): Phase 1 keys were silently dropped; v1.12.2 (#171): the Phase 2 run actions
+                        if k in rt: cfg['routing'][k] = rt[k]
+                    if 'allowed_hosts' in upd: cfg['allowed_hosts'] = upd['allowed_hosts']
+                    if 'retention' in upd: cfg['retention'] = upd['retention']
+                    if isinstance(upd.get('auth'), dict):
+                        acfg = cfg.setdefault('auth', {})
+                        for k in ('legacy_token_login', 'cookie_secure', 'trust_proxy'):
+                            if k in upd['auth']: acfg[k] = upd['auth'][k]
+                    save_config(cfg)
+                auth_store().audit.write(self._ident['username'], self._client_ip(), 'config_save', _config_change_names(upd), True)
+                self._send(200, {'ok': True}); return
             if path == '/api/tracemaker/select':
                 ver = (self._json_body() or {}).get('version', '')
                 if ver not in tm_versions(): self._send(400, {'error': 'version not installed'}); return
-                cfg = self._cfg(); cfg['tracemaker']['selected_version'] = ver; save_config(cfg)
+                with _cfg_rmw_lock:
+                    cfg = self._cfg(); cfg['tracemaker']['selected_version'] = ver; save_config(cfg)
+                auth_store().audit.write(self._ident['username'], self._client_ip(), 'tracemaker_select', ver, True)
                 self._send(200, {'ok': True, 'selected': ver}); return
             if path == '/api/tracemaker/update':
                 url = (self._json_body() or {}).get('url') or self._cfg().get('tracemaker', {}).get('url', '')
-                res = tm_update(url); self._send(200, res); return
+                res = tm_update(url)
+                auth_store().audit.write(self._ident['username'], self._client_ip(), 'tracemaker_update', str(res.get('version', '')), True)
+                self._send(200, res); return
             if path == '/api/runs':
-                req = self._json_body()
-                board = base64.b64decode(req.get('board_b64') or '')
+                # (#284): client input errors are 400, not 500 --
+                # malformed JSON, a non-object body, and undecodable
+                # base64 used to fall into the catch-all below.
+                try: req = self._json_body()
+                except Exception: self._send(400, {'error': 'request body must be valid JSON'}); return
+                if not isinstance(req, dict):
+                    self._send(400, {'error': 'request body must be a JSON object'}); return
+                try:
+                    board = base64.b64decode(req.get('board_b64') or '')
+                    pro = base64.b64decode(req['pro_b64']) if req.get('pro_b64') else None
+                    dru = base64.b64decode(req['dru_b64']) if req.get('dru_b64') else None
+                except (ValueError, TypeError, binascii.Error):
+                    self._send(400, {'error': 'board_b64/pro_b64/dru_b64 must be valid base64'}); return
                 if not board: self._send(400, {'error': 'board_b64 required'}); return
-                pro = base64.b64decode(req['pro_b64']) if req.get('pro_b64') else None
-                dru = base64.b64decode(req['dru_b64']) if req.get('dru_b64') else None
-                jid, dup = submit_job(board, pro, req.get('board_name', 'board.kicad_pcb'), req.get('overrides') or {}, dru_bytes=dru)
+                _ov = req.get('overrides') or {}
+                if not isinstance(_ov, dict):
+                    self._send(400, {'error': 'overrides must be a JSON object'}); return
+                jid, dup = submit_job(board, pro, req.get('board_name', 'board.kicad_pcb'), _ov, dru_bytes=dru)
                 self._send(200, {'job_id': jid, 'duplicate': dup}); return
             if path.startswith('/api/runs/') and path.endswith('/cancel'):
                 jid = path.split('/')[3]; rec = _jobs.get(jid)
                 if not rec: self._send(404, {'error': 'no such job'}); return
+                # S1 (backend-ui P0): only a queued or running job can
+                # be cancelled -- the old code overwrote a finished
+                # job's terminal status with 'cancelled' (only the UI
+                # hiding the link masked it).
+                if rec.get('status') not in ('queued', 'running'):
+                    self._send(409, {'error': 'job is not cancellable', 'status': rec.get('status')}); return
                 rec['status'] = 'cancelled'; _write_status(jid)
                 proc = _procs.get(jid)
                 if proc:
                     try: os.killpg(os.getpgid(proc.pid), 15)
                     except Exception: pass
+                auth_store().audit.write(self._ident['username'], self._client_ip(), 'job_cancel', jid, True)
                 self._send(200, {'ok': True}); return
             if path == '/api/selftest/run':
                 ids = []
@@ -620,17 +1255,108 @@ class Handler(BaseHTTPRequestHandler):
                 for row in selftest_status():
                     if row.get('last'): base[row['board']] = row['last']
                 _atomic_write(os.path.join(DATA, 'selftest', 'baselines.json'), json.dumps(base, indent=1).encode())
+                auth_store().audit.write(self._ident['username'], self._client_ip(), 'baseline_record', '', True)
                 self._send(200, {'ok': True, 'baselines': base}); return
             self._send(404, {'error': 'not found'})
         except Exception as e:
             self._send(500, {'error': str(e)[:400]})
 
+    def do_PATCH(self):
+        self._body_taken = False
+        path = urlparse(self.path).path
+        try:
+            if not self._guard(): return
+            _uparts = _path_parts(path)
+            if len(_uparts) == 3 and _uparts[:2] == ['api', 'users']:
+                name = _uparts[2]
+                req = self._json_body() or {}
+                rec, err = auth_store().update_user(name, role=req.get('role'), disabled=req.get('disabled'))
+                if err: self._send(400, {'error': err}); return
+                auth_store().audit.write(self._ident['username'], self._client_ip(), 'user_update', name, True)
+                self._send(200, {'ok': True, 'user': rec}); return
+            self._send(404, {'error': 'not found'})
+        except Exception as e:
+            self._send(500, {'error': str(e)[:400]})
+
+    def do_DELETE(self):
+        self._body_taken = False
+        path = urlparse(self.path).path
+        try:
+            if not self._guard(): return
+            _uparts = _path_parts(path)
+            if len(_uparts) == 3 and _uparts[:2] == ['api', 'users']:
+                name = _uparts[2]
+                err = auth_store().delete_user(name)
+                if err: self._send(400, {'error': err}); return
+                auth_store().audit.write(self._ident['username'], self._client_ip(), 'user_delete', name, True)
+                self._send(200, {'ok': True}); return
+            if path == '/api/sessions/all':
+                auth_store().revoke_all()
+                auth_store().audit.write(self._ident['username'], self._client_ip(), 'session_revoke', 'all', True)
+                self._send(200, {'ok': True}); return
+            if len(_uparts) == 4 and _uparts[:3] == ['api', 'sessions', 'user']:
+                name = _uparts[3]
+                auth_store().revoke_user(name)
+                auth_store().audit.write(self._ident['username'], self._client_ip(), 'session_revoke', name, True)
+                self._send(200, {'ok': True}); return
+            if len(_uparts) == 3 and _uparts[:2] == ['api', 'sessions']:
+                pub = _uparts[2]
+                auth_store().revoke_session_public(pub)  # (#273): public id, never the raw sid
+                auth_store().audit.write(self._ident['username'], self._client_ip(), 'session_revoke', pub[:8], True)
+                self._send(200, {'ok': True}); return
+            self._send(404, {'error': 'not found'})
+        except Exception as e:
+            self._send(500, {'error': str(e)[:400]})
+
+def _user_cli(args):
+    # Recovery CLI (Phase 1): python3 server.py user add <name>
+    # [--role R] | user passwd <name> | user list | user disable
+    # <name>. Passwords are read via getpass, never from argv.
+    import getpass
+    store = auth_store()
+    def _usage():
+        print('usage: server.py user add <name> [--role admin|operator|viewer] | passwd <name> | list | disable <name>')
+        sys.exit(2)
+    if not args: _usage()
+    cmd = args[0]
+    if cmd == 'list':
+        for u in store.list_users():
+            print('%-20s %-9s %s' % (u['username'], u['role'], 'disabled' if u['disabled'] else 'enabled'))
+        return
+    if cmd not in ('add', 'passwd', 'disable') or len(args) < 2: _usage()
+    name = args[1]
+    if cmd == 'disable':
+        rec, err = store.update_user(name, disabled=True)
+        print(('disabled %s' % name) if not err else ('error: %s' % err))
+        sys.exit(0 if not err else 1)
+    pw = getpass.getpass('Password for %s: ' % name)
+    if getpass.getpass('Repeat password: ') != pw:
+        print('error: passwords do not match'); sys.exit(1)
+    if cmd == 'passwd':
+        err = store.set_password(name, pw)
+        print(('password updated for %s' % name) if not err else ('error: %s' % err))
+        sys.exit(0 if not err else 1)
+    role = 'viewer'
+    if '--role' in args:
+        i = args.index('--role')
+        if i + 1 < len(args): role = args[i + 1]
+    rec, err = store.create_user(name, pw, role)
+    print(('created %s (%s)' % (name, role)) if not err else ('error: %s' % err))
+    sys.exit(0 if not err else 1)
+
 def main():
+    global _WORKERS
     os.makedirs(os.path.join(DATA, 'config'), exist_ok=True)
     os.makedirs(tm_root(), exist_ok=True)
     os.makedirs(runs_root(), exist_ok=True)
     os.makedirs(os.path.join(DATA, 'selftest'), exist_ok=True)
     cfg = load_config()
+    _store = auth_store()
+    _uname, _uerr = _store.bootstrap_from_env()
+    if _uname: print('auth: created admin user %s from AIR_ADMIN_USER' % _uname, flush=True)
+    elif _uerr: print('auth bootstrap failed: %s' % _uerr, flush=True)
+    if not _store.users_exist():
+        print('auth: no users configured -- first-run setup is available on the web page (auth_token-gated)', flush=True)
     _kicad_cli_version()  # v1.11.5 (#126): warm the /health cache at startup
     _load_existing_jobs()
     if not tm_versions() or tm_pinned_install_missing(cfg):
@@ -645,6 +1371,7 @@ def main():
             except Exception as e:
                 print('TraceMaker bootstrap failed: %s' % e, flush=True)
     nworkers = max(1, min(64, int(cfg.get('max_concurrent_jobs', 1))))  # ceiling 64 (was 8, 2026-11-22): config is the knob
+    _WORKERS = nworkers
     for _ in range(nworkers):
         threading.Thread(target=_worker_loop, daemon=True).start()
     print('job workers: %d' % nworkers, flush=True)
@@ -653,4 +1380,7 @@ def main():
     srv.serve_forever()
 
 if __name__ == '__main__':
-    main()
+    if len(sys.argv) > 1 and sys.argv[1] == 'user':
+        _user_cli(sys.argv[2:])
+    else:
+        main()

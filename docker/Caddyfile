@@ -1,0 +1,39 @@
+# Copyright (C) 2026 SiliconBrane Inc.
+#
+# This file is part of KiCad AI Router.
+#
+# KiCad AI Router is free software: you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# (at your option) any later version.
+#
+# KiCad AI Router is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+# GNU General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License
+# along with KiCad AI Router. If not, see <https://www.gnu.org/licenses/>.
+#
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# Caddy 2 site for the optional HTTPS profile
+# (docker-compose.https.yaml). Caddy is a separate program
+# (Apache-2.0) running in its own container; it terminates TLS in
+# front of the backend and reverse-proxies to it, setting
+# X-Forwarded-Proto / X-Forwarded-Host / X-Forwarded-For on every
+# request (Caddy does this by default). The backend only honours
+# X-Forwarded-Proto when auth.trust_proxy is true -- set it (and
+# auth.cookie_secure) when you use this profile; see the README
+# section "Backend web UI & accounts".
+#
+# AIR_TLS_SITE picks the site address (default: localhost).
+# "tls internal" issues from Caddy's built-in CA -- right for a
+# LAN host name or localhost; clients must trust Caddy's root CA
+# (in the caddy_data volume: pki/authorities/local/root.crt).
+# For a public DNS name, delete the "tls internal" line and
+# Caddy will obtain a public ACME certificate automatically.
+{$AIR_TLS_SITE:localhost} {
+	tls internal
+	reverse_proxy ai-router:8731
+}
