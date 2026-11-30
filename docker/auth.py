@@ -374,6 +374,27 @@ class Auth:
             for k in self._keys(username, ip):
                 self._fail.pop(k, None); self._locked.pop(k, None)
 
+    # (#279): single-key throttle for callers without a login
+    # username -- the legacy token endpoint and first-run setup
+    # (keyed by client IP) and the password-change bucket (keyed
+    # by user; kept separate so wrong-current guesses cannot lock
+    # the account's real logins).
+    def lock_remaining_key(self, key):
+        with self._lock: return max(0, int(self._locked.get(key, 0) - self.clock()))
+
+    def record_failure_key(self, key):
+        now = self.clock()
+        with self._lock:
+            lst = [t for t in self._fail.get(key, []) if now - t < THROTTLE_WINDOW_S]
+            lst.append(now)
+            if len(lst) >= THROTTLE_LIMIT:
+                self._locked[key] = now + THROTTLE_LOCK_S
+                lst = []
+            self._fail[key] = lst
+
+    def record_success_key(self, key):
+        with self._lock: self._fail.pop(key, None); self._locked.pop(key, None)
+
     # ---------------------------------------------------------- bootstrap
     def bootstrap_from_env(self, environ=None):
         """Create the env-configured admin when no users exist.

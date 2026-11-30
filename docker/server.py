@@ -1025,12 +1025,19 @@ class Handler(BaseHTTPRequestHandler):
                 if not self._host_ok(): self._send(403, {'error': 'host not allowed'}); return
                 if not self._legacy_enabled():
                     self._send(401, {'error': 'legacy token login is disabled'}); return
+                store = auth_store(); ip = self._client_ip()
+                _lkey = ('legacy', ip)  # (#279): throttle token guesses per client IP
+                _rem = store.lock_remaining_key(_lkey)
+                if _rem > 0:
+                    self._send(429, {'error': 'too many failed attempts; try again later', 'retry_after': _rem}, headers={'Retry-After': str(_rem)}); return
                 tok = (self._json_body() or {}).get('token', '')
                 if _tok_eq(tok, self._cfg().get('auth_token', '')):
-                    auth_store().audit.write('token', self._client_ip(), 'login', 'legacy', True)
+                    store.record_success_key(_lkey)
+                    store.audit.write('token', ip, 'login', 'legacy', True)
                     self._send(200, {'ok': True}, headers={'Set-Cookie': 'air_token=%s; Path=/; HttpOnly; SameSite=Strict' % tok})
                 else:
-                    auth_store().audit.write('legacy', self._client_ip(), 'login_failed', 'legacy', False)
+                    store.record_failure_key(_lkey)
+                    store.audit.write('legacy', ip, 'login_failed', 'legacy', False)
                     self._send(401, {'error': 'bad token'})
                 return
             if path == '/auth/login':
@@ -1066,16 +1073,24 @@ class Handler(BaseHTTPRequestHandler):
                                                                       'air_token=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0']}); return
             if path == '/auth/setup':
                 if not self._host_ok(): self._send(403, {'error': 'host not allowed'}); return
-                store = auth_store()
+                store = auth_store(); ip = self._client_ip()
                 if store.users_exist():
                     self._send(403, {'error': 'setup is not available'}); return
+                _skey = ('setup', ip)  # (#279): throttle setup-token guesses per client IP
+                _rem = store.lock_remaining_key(_skey)
+                if _rem > 0:
+                    self._send(429, {'error': 'too many failed attempts; try again later', 'retry_after': _rem}, headers={'Retry-After': str(_rem)}); return
                 req = self._json_body() or {}
                 if not _tok_eq(req.get('token', ''), self._cfg().get('auth_token', '')):
+                    store.record_failure_key(_skey)
+                    store.audit.write('', ip, 'setup_failed', '', False)  # (#279): failures are audited
                     self._send(401, {'error': 'invalid setup token'}); return
                 rec, err = store.create_user(req.get('username', ''), req.get('password', ''), 'admin')
                 if err: self._send(400, {'error': err}); return
+                _old_sid = self._cookies().get('air_session')
+                if _old_sid: store.revoke_session(_old_sid)  # (#279): setup signs out any pre-existing session
                 sid, csrf = store.create_session(rec['username'], 'admin')
-                store.audit.write(rec['username'], self._client_ip(), 'setup', '', True)
+                store.audit.write(rec['username'], ip, 'setup', '', True)
                 self._send(200, {'ok': True, 'username': rec['username'], 'role': 'admin', 'csrf': csrf},
                            headers={'Set-Cookie': self._session_cookie_header(sid)}); return
             if not self._guard(): return
@@ -1083,14 +1098,28 @@ class Handler(BaseHTTPRequestHandler):
                 ident = self._ident
                 if ident['kind'] != 'session':
                     self._send(400, {'error': 'password change requires a user session'}); return
+                store = auth_store()
+                _pkey = ('pwchange', ident['username'])  # (#279): throttle wrong-current guesses (own bucket)
+                _rem = store.lock_remaining_key(_pkey)
+                if _rem > 0:
+                    self._send(429, {'error': 'too many failed attempts; try again later', 'retry_after': _rem}, headers={'Retry-After': str(_rem)}); return
                 req = self._json_body() or {}
-                rec, _rh = auth_store().verify_login(ident['username'], req.get('current', ''))
-                if rec is None: self._send(401, {'error': 'current password is incorrect'}); return
-                err = auth_store().set_password(ident['username'], req.get('new', ''))
+                rec, _rh = store.verify_login(ident['username'], req.get('current', ''))
+                if rec is None:
+                    store.record_failure_key(_pkey)
+                    self._send(401, {'error': 'current password is incorrect'}); return
+                err = store.set_password(ident['username'], req.get('new', ''))
                 if err: self._send(400, {'error': err}); return
-                auth_store().revoke_other_sessions(ident['username'], ident.get('sid'))
-                auth_store().audit.write(ident['username'], self._client_ip(), 'password_change', '', True)
-                self._send(200, {'ok': True}); return
+                store.record_success_key(_pkey)
+                store.revoke_other_sessions(ident['username'], ident.get('sid'))
+                # (#279): rotate the caller's own session too -- the
+                # pre-change session id must not survive a credential
+                # change. The new csrf rides the response so the UI
+                # can keep working without a reload.
+                store.revoke_session(ident.get('sid'))
+                sid, csrf = store.create_session(ident['username'], ident['role'])
+                store.audit.write(ident['username'], self._client_ip(), 'password_change', '', True)
+                self._send(200, {'ok': True, 'csrf': csrf}, headers={'Set-Cookie': self._session_cookie_header(sid)}); return
             if path == '/api/users':
                 req = self._json_body() or {}
                 rec, err = auth_store().create_user(req.get('username', ''), req.get('password', ''), req.get('role', 'viewer'), must_change_pw=True)

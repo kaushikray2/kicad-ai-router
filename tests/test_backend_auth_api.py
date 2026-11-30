@@ -231,10 +231,18 @@ def test_08_password_change():
     assert code == 401, (code, body)
     code, body, _h = _req('POST', '/auth/password', {'current': 'viewer password 2', 'new': 'short'}, cookie=cookie, csrf=csrf)
     assert code == 400, (code, body)
-    code, body, _h = _req('POST', '/auth/password', {'current': 'viewer password 2', 'new': 'viewer password 3'}, cookie=cookie, csrf=csrf)
+    code, body, hdrs = _req('POST', '/auth/password', {'current': 'viewer password 2', 'new': 'viewer password 3'}, cookie=cookie, csrf=csrf)
     assert code == 200, (code, body)
+    # (#279): a successful change ROTATES the session -- the old id
+    # is dead; the response carries the new cookie + csrf.
+    code, body2, _h = _req('GET', '/auth/me', cookie=cookie)
+    assert code == 401, (code, body2)
+    _sc = hdrs.get('Set-Cookie', '')
+    assert _sc.startswith('air_session='), hdrs
+    _save_session('view1', _sc.split(';')[0].split('=', 1)[1], body.get('csrf'))
+    cookie, csrf = _sess('view1')
     code, body, _h = _req('GET', '/auth/me', cookie=cookie)
-    assert code == 200, (code, body)  # the current session survives
+    assert code == 200, (code, body)  # the rotated session works
     code, body, sid = _login('view1', 'viewer password 3')
     assert code == 200, (code, body)
     _save_session('view1', sid, body['csrf'])

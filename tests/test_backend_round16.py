@@ -284,6 +284,84 @@ def test_278_user_session_routes_require_exact_segments():
     code, body, _h = _req('s278', 'POST', '/api/users/a.b-c_d/reset-password', {'password': 'ab password 456'}, cookie=ck1, csrf=csrf1)
     assert code == 200, (code, body)
 
+
+# ------------------------------------------------------------ #279
+def test_279_legacy_login_throttled():
+    codes = []
+    for i in range(5):
+        code, body, hdrs = _req('s279a', 'POST', '/login', {'token': 'wrong-%d' % i})
+        codes.append(code)
+    assert codes == [401] * 5, codes
+    code, body, hdrs = _req('s279a', 'POST', '/login', {'token': 'wrong-6'})
+    assert code == 429 and hdrs.get('Retry-After'), (code, body, hdrs)
+    code, body, hdrs = _req('s279a', 'POST', '/login', {'token': TOKEN})
+    assert code == 429, (code, body)  # even the right token waits out the lock
+
+def test_279_setup_throttled_and_failures_audited():
+    for i in range(5):
+        code, body, _h = _req('s279b', 'POST', '/auth/setup', {'token': 'wrong-%d' % i, 'username': 'x', 'password': 'x password 123'})
+        assert code == 401, (code, body)
+    code, body, hdrs = _req('s279b', 'POST', '/auth/setup', {'token': TOKEN, 'username': 'root', 'password': 'root password 1'})
+    assert code == 429 and hdrs.get('Retry-After'), (code, body, hdrs)  # locked: even a valid setup waits
+    _s, _p, data = _srv('s279b')
+    audit = open(os.path.join(data, 'logs', 'audit.jsonl')).read()
+    assert audit.count('setup_failed') >= 5, audit  # failed setup attempts are audited
+
+def test_279_password_throttle_rotation_and_setup_revoke():
+    srv, _p, _d = _srv('s279c')
+    ck1, csrf1 = _setup_admin('s279c')
+    for uname in ('user2', 'user3'):
+        code, body, _h = _req('s279c', 'POST', '/api/users', {'username': uname, 'password': uname + ' password 1', 'role': 'viewer'}, cookie=ck1, csrf=csrf1)
+        assert code == 200, (code, body)
+    # wrong-current guesses are throttled (own bucket: logins unaffected)
+    code, body, sid2 = _login('s279c', 'user2', 'user2 password 1')
+    assert code == 200, (code, body)
+    ck2, csrf2 = 'air_session=' + sid2, body['csrf']
+    code, body, _h = _req('s279c', 'POST', '/auth/password', {'current': 'user2 password 1', 'new': 'user2 password 2'}, cookie=ck2, csrf=csrf2)
+    assert code == 200, (code, body)  # clear the must_change flag first
+    sc = _h.get('Set-Cookie', '')
+    if sc.startswith('air_session='):
+        ck2 = 'air_session=' + sc.split(';')[0].split('=', 1)[1]
+        if body.get('csrf'): csrf2 = body['csrf']
+    for i in range(5):
+        code, body, _h = _req('s279c', 'POST', '/auth/password', {'current': 'wrong %d' % i, 'new': 'user2 password 9'}, cookie=ck2, csrf=csrf2)
+        assert code == 401, (code, body)
+    code, body, hdrs = _req('s279c', 'POST', '/auth/password', {'current': 'user2 password 2', 'new': 'user2 password 9'}, cookie=ck2, csrf=csrf2)
+    assert code == 429 and hdrs.get('Retry-After'), (code, body, hdrs)  # locked even with the right current
+    code, body, sid2b = _login('s279c', 'user2', 'user2 password 2')
+    assert code == 200, (code, body)  # the pwchange bucket does not lock real logins
+    # a successful change rotates the caller's session and revokes the user's others
+    code, body, sidA = _login('s279c', 'user3', 'user3 password 1')
+    ckA, csrfA = 'air_session=' + sidA, body['csrf']
+    code, body, _h = _req('s279c', 'POST', '/auth/password', {'current': 'user3 password 1', 'new': 'user3 password 2'}, cookie=ckA, csrf=csrfA)
+    assert code == 200, (code, body)  # clear must_change
+    sc = _h.get('Set-Cookie', '')
+    if sc.startswith('air_session='):
+        ckA = 'air_session=' + sc.split(';')[0].split('=', 1)[1]
+        if body.get('csrf'): csrfA = body['csrf']
+    code, body, sidB = _login('s279c', 'user3', 'user3 password 2')
+    assert code == 200, (code, body)
+    ckB = 'air_session=' + sidB
+    code, body, hdrs = _req('s279c', 'POST', '/auth/password', {'current': 'user3 password 2', 'new': 'user3 password 3'}, cookie=ckA, csrf=csrfA)
+    assert code == 200, (code, body)
+    sc = hdrs.get('Set-Cookie', '')
+    assert sc.startswith('air_session='), hdrs  # rotation issues a new cookie
+    sidNew = sc.split(';')[0].split('=', 1)[1]
+    assert sidNew != sidA, sc
+    code, body, _h = _req('s279c', 'GET', '/auth/me', cookie=ckA)
+    assert code == 401, (code, body)  # the pre-change session id is dead
+    code, body, _h = _req('s279c', 'GET', '/auth/me', cookie=ckB)
+    assert code == 401, (code, body)  # the user's OTHER sessions were revoked too
+    code, body, _h = _req('s279c', 'GET', '/auth/me', cookie='air_session=' + sidNew)
+    assert code == 200 and body['csrf'] == body.get('csrf'), (code, body)
+    # a successful setup revokes any pre-existing session presented with it
+    store = srv.auth_store()
+    store._users.clear()  # simulate the repaired/emptied accounts file state
+    code, body, hdrs = _req('s279c', 'POST', '/auth/setup', {'token': TOKEN, 'username': 'root2', 'password': 'root2 password 1'}, cookie='air_session=' + sidNew)
+    assert code == 200, (code, body)
+    code, body, _h = _req('s279c', 'GET', '/auth/me', cookie='air_session=' + sidNew)
+    assert code == 401, (code, body)  # the presented session was revoked by setup
+
 if __name__ == '__main__':
     _fns = [(n, f) for n, f in sorted(globals().items()) if n.startswith('test_')]
     for _n, _f in _fns:

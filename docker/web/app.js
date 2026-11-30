@@ -196,6 +196,7 @@ document.addEventListener('alpine:init', () => {
         const r = await this.api('/auth/password', {method: 'POST', body: JSON.stringify({current: this.pwForm.current, new: this.pwForm.next}), quiet: true});
         const j = await r.json().catch(() => ({}));
         if (!r.ok) { this.pwError = j.error || 'Password change failed.'; return; }
+        if (j.csrf) this.csrf = j.csrf;  // (#279): the change rotated the session; adopt its csrf
         window.bootstrap.Modal.getOrCreateInstance(document.getElementById('pwModal')).hide();
         if (this.me) this.me.must_change_pw = false;
         this.toast('Password changed');
@@ -564,6 +565,7 @@ document.addEventListener('alpine:init', () => {
         const r = await this.api('/auth/password', {method: 'POST', body: JSON.stringify({current: this.pwForm.current, new: this.pwForm.next}), quiet: true});
         const j = await r.json().catch(() => ({}));
         this.acctOk = r.ok;
+        if (r.ok && j.csrf) this.csrf = j.csrf;  // (#279): adopt the rotated session's csrf
         this.acctMsg = r.ok ? 'Password changed.' : (j.error || 'Password change failed.');
         if (r.ok) { this.pwForm = {current: '', next: ''}; if (this.me) this.me.must_change_pw = false; }
       } finally { this.busy = false; }
