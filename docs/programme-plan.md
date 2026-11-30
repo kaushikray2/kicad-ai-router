@@ -1,0 +1,280 @@
+# KiCad AI Router — Pivot Plan (programme of record from the pivot tag)
+
+**Owner:** kaushikray2. **Drafted:** 2026-11-29. **Pivot base:** `main` @ `29ae8db`.
+**Supersedes:** the open sequence of `plan.md` (P2.2–P2.17 and Phase 3 candidates). The Done history stays in `plan.md` as the record. The master-plan Docmost page is retired in favour of this file plus `tracemaker-pivot-plan.md`.
+
+## Product statement
+The AI Router is **the product**. It is a KiCad plugin plus a backend that takes a schematic-complete project to a production-ready board:
+1. Capture design intent.
+2. Auto-place.
+3. Human review.
+4. Route to completion.
+5. Pours and stitching.
+6. Sign-off and release package.
+
+TraceMaker is a pinned engine the AI Router drives through a versioned CLI/JSON contract (see `tracemaker-pivot-plan.md`).
+
+**Decision rule for every capability:** the AI Router owns the workflow, the policy, the constraints, the verification and the user experience. TraceMaker is used for heavy geometry only where it already has a measured, better implementation. The AI Router decides which engine call to make, judges the result with its own gate, and can swap or fall back.
+
+## Programme rules
+1. **Measure the premise first.** Before any workstream builds, a cheap measurement on dev/train boards must show the problem is big enough to matter: a cause tally, an oracle ceiling or a baseline.
+2. **One active implementation lane at a time**, plus one measurement lane. A lane merges or is killed within about 2 weeks.
+3. **Audits on release candidates only.** HIGH findings are fixed before release; the rest are batched into the next release.
+4. **Weight effort toward the product.** At least half of each phase's effort goes to items whose exit criterion is completion, clean pass or a user-visible workflow step — not to reports or hygiene.
+5. **Gates stay as they are.** kicad-cli DRC on zone-refilled boards is the judge. Byte-identity holds for kernel/finisher changes. The held-out guard stays. hbridge stays raw-record only.
+6. **KiCad-native first.** Any constraint KiCad 10 can express is written as a KiCad object. The sidecar holds only the rest.
+
+---
+
+## Phase 0 — Pivot freeze & feature preservation (1–2 days)
+
+**Goal:** nothing implemented so far can be lost, and every branch tip is reachable by tag forever.
+
+### 0.1 Push anything local-only (owner, from the zorinbox / ML350 clones)
+- The e2e workflow commit `678d88f` (`.github/workflows/e2e.yml`, on `backend-ui`, never pushed: the token lacks `workflow` scope). Push it from your own client.
+- Check that no other local-only branches exist:
+  ```
+  git for-each-ref --format='%(refname:short) %(upstream:track)' refs/heads
+  ```
+- Check `agent-runs/` records: copy them into a dated archive, or commit them under `bench/records/`, so the evidence behind every verdict survives.
+
+### 0.2 Backfill missing release tags
+The remote has tags only up to `v1.11.6`. Create annotated tags on the release commits:
+
+| Tag | Commit |
+|---|---|
+| v1.7.0 | 50e9582 |
+| v1.12.0 | 50e419c |
+| v1.12.1 | 4d629f3 |
+| v1.12.2 | fe310fe |
+| v1.12.3 | 328e62f |
+| v1.12.4 | d653e6e |
+| v1.12.5 | 90ed3f6 |
+
+v1.8.0–v1.9.6 are optional: 50f47aa, f0cdb28, 4f187a6, bddacf1, bf5cf41, 4553a1c.
+
+### 0.3 Pivot and archive tags (annotated, pushed)
+```
+git tag -a pivot-2026-11-29 29ae8db -m "AI Router pivot: main before the pivot plan"
+git tag -a archive/backend-ui            48f3cdf -m "backend web UI + accounts, PR #271 (35 commits), pre-pivot tip"
+git tag -a archive/engineered-nets-gui   51b8ef6 -m "engineered nets P2.8-P2.12 + #42 + GUI (167 commits), pre-pivot tip"
+git tag -a archive/engineered-nets       57848bc -m "engineered nets block, pre-GUI tip (contained in engineered-nets-gui)"
+git tag -a archive/phase2e-item4         ec8a75b -m "#64/#65 KILL record (A/B RESULTS-AB6), kept by design"
+git push origin --tags
+```
+- Delete `sweep-nets` after tagging. It is the same commit as `engineered-nets` (57848bc).
+- Keep `engineered-nets-gui` and `backend-ui` as live branches; they merge in Phases 1 and 2.
+- Keep `phase2e-item4` deleted-or-not at the owner's call; the tag preserves it.
+
+### 0.4 Offline backup
+```
+git bundle create ai-router-pivot-2026-11-29.bundle --all
+sha256sum ai-router-pivot-2026-11-29.bundle
+```
+Store it off-host. Record the sha in this file.
+
+### 0.5 Feature preservation inventory
+Commit this table into `docs/pivot-inventory.md`. Every implemented feature is mapped to the phase where it lands.
+
+| Source | Feature (implemented) | Lands in |
+|---|---|---|
+| main | Portfolio racing, gate + verdict cache, best-so-far / deadline, bench harness + held-out guard, A* kernel + stamper, Section B diagnostics, RepeatGuard, Suggest detector, ilp taxonomy, layer cost, layer law, pour toolkit (stitch/heal/fix_violations/skeleton), Add server, PCM packaging | Kept as-is (base of every phase) |
+| backend-ui | Web UI (Bootstrap/Alpine CSP build), accounts/roles/CSRF/sessions/audit, job detail + log streaming + SVG preview, browser job submit, Security/About pages, Caddy HTTPS profile, contract + compat tests, Playwright e2e | **Phase 1** (merge) |
+| engineered-nets-gui: markings, markings_model, markings_dialog | Sidecar store + editor GUI (6 sections), verdict bar + Report dialog, Locate | **Phase 2** → becomes the Design Intent wizard |
+| engineered-nets-gui: tlcalc | Z0 / Zdiff solver (multi-ply, mask, Cohn validity) | **Phase 2** (calculator of record for the wizard; cross-checked against engine crules) |
+| engineered-nets-gui: rfcheck, rfgeom treatments | RF GATE/WARN checks, return vias, fencing, arc smoothing (`cmd_smooth`) | **Phase 2** (checks) / **Phase 5** (fence generation) |
+| engineered-nets-gui: powertree, powerplan, wcca, kbclient | Power tree, worst-case current, per-segment sizing, power_widen / power_vias, KB estimation | **Phase 2** (intent) / **Phase 5** (widening) / **Phase 6** (IR-drop report) |
+| engineered-nets-gui: lengthmatch, `cmd_meander` | Length/delay groups, chamfered meanders under the exact checker | **Phase 2** (groups) / **Phase 4** (tuning) |
+| engineered-nets-gui: hvdomains | IPC-2221B + IEC Tier 1 creepage/clearance, AI-HV netclasses, domain keepouts | **Phase 2** |
+| engineered-nets-gui: quietnets | Quiet profiles, isolation keepouts | **Phase 2** |
+| engineered-nets-gui: placement_audit, library_rules, board_index (#42, parked) | AIRule* library-rule extraction + placement audit | **Phase 3** (unparked as the placement checker) |
+| engineered-nets-gui: backend parity | Sidecar + netlist upload, server/run_job placement | **Phase 2** |
+| phase2e-item4 | #64/#65 mechanisms (KILL) | Archive only. Do not port |
+| local docs | `autoplacement_plan.md` | **Phase 3** (Stage 1 + §5 kept; solver stages run behind an adapter, see Phase 3) |
+
+**Exit:** all tags pushed and verified with `git ls-remote --tags`, the bundle sha recorded, the inventory committed.
+
+---
+
+## Phase 1 — Baseline, consolidation & engine adoption (2 weeks)
+
+**Goal:** one honest number, one plan, the current engine, and the finished UI merged.
+
+1. **Final exam on `pivot-2026-11-29`.**
+   - The 49 held-out dataset-v3 boards, Phase 2 stack vs the v1.9.6 stack, on the #62 harness, both numbers reported.
+   - This is the baseline every later phase is judged against.
+   - Then the engineered-nets merge gate (#131) is satisfied by its own definition.
+2. **Merge `backend-ui` (PR #271).**
+   - Its contract and compat tests prove the plugin's API is unchanged.
+   - Owner pushes `678d88f`. CI is green.
+3. **Engine adoption: phase-3-end or phase-4-end, whichever TraceMaker tags first** (TraceMaker plan T1).
+   - Scratch backend first, then production on the owner's word.
+   - Recalibrate the work defaults for `work_accounting_version`.
+   - Wire `exit_reason`, `--finish-rip-walls` (opt-in) and `--pair-negotiate` (opt-in).
+   - A/B on dev boards: equal or better gate triples.
+4. **Ready-to-fix rulings:**
+   - #265: `_cands_conflict` victim-net conflict, a one-condition fix.
+   - #269: a probe timeout ranks *behind* a completed verdict, and deterministic runs are labelled when any wall-clock timeout fires.
+   - #266 (net roles by name) is deferred to Phase 2. Markings and intent supply the roles.
+   - #164/#165/#166: rule them or close them as won't-do.
+5. **`ilp_repair` disposition (P2.2b).**
+   - Child-process legs (P-D).
+   - Self-verifying cutset (P-C).
+   - A tabu set shared with `finish_leg`.
+   - Next-candidate fallback on failure.
+   - **Kill:** zero extra closures on the dev set means retiring it from AUTO; it stays as an LLM tool.
+6. **One plan.** This file becomes `docs/programme-plan.md`. `plan.md` gets a header pointing here.
+
+**Exit:** exam numbers published in this file; UI merged; new engine pinned in a scratch backend with an A/B record; #265 and #269 closed.
+
+---
+
+## Phase 2 — Design Intent v1: land engineered nets as the wizard (4–6 weeks)
+
+**Goal:** the user's first step after the schematic. The plugin asks for fab, stackup and special nets, then writes them where KiCad and the router enforce them.
+
+1. **Rebase `engineered-nets-gui` onto post-Phase-1 main.**
+   - It is 136 commits behind; do a dry-run merge first.
+   - Re-run its suites: pytest 424 / standalone 112 baseline.
+   - Merge behind the `engineered_nets` switch.
+2. **Intent JSON v2** (`<project>.ai-router-intent.json`).
+   - Versioned schema; migrates the markings sidecar.
+   - Sections: fab_profile, stackup_ref, roles, xnets, currents, hv, quiet, rf, thermal_pads, testpoints, placement{anchors, clusters, rooms, separations, decap_assign}, stitch{return, fences}.
+3. **KiCad-native writer.** Writes to a working copy and is idempotent. It emits:
+   - netclasses with per-layer widths;
+   - KiCad 10 tuning profiles and time-domain rules;
+   - custom `.kicad_dru` rules (clearance, HV, quiet, 3W);
+   - rule areas (keepouts, rooms);
+   - groups and locks;
+   - component classes;
+   - IPC-4761 via protection.
+4. **The wizard flow** (it evolves the markings editor):
+   1. Fab profile. JLCPCB, PCBWay, OSH Park and generic class 2/3 ship as JSON. It writes the rule minima.
+   2. Stackup. Use KiCad's, or offer fab presets if missing. Impedance profiles are solved by `tlcalc` and cross-checked against `tracemaker rules`.
+   3. Net-role proposals. Sources: `suggest.py`, engine `tracemaker rules --json`, and an optional LLM proposer (roles and groups only, never values or coordinates). The user confirms each one. This resolves #266 by replacing literal names with roles.
+   4. Constraints per role, as forms plus a spreadsheet view (constraint-manager style).
+   5. Pre-checks: engine `footprint-check`, courtyard presence, ERC, `.kicad_dru` preflight (#245).
+5. **New roles** (schema + form + verification; routing enforcement in later phases):
+   - xNet through series R/C;
+   - clock/aggressor 3W;
+   - Kelvin sense / net tie;
+   - switching hot loop;
+   - thermal-pad via array;
+   - test points / DFT;
+   - via-in-pad protection.
+
+**Exit:**
+- 5 dev boards round-trip through the wizard.
+- `kicad-cli pcb drc` enforces each native constraint type: one planted violation per type is caught.
+- Engineered-net verification reports reproduce the branch's functional proof (4 PASS / 3 FAIL / 2 CONDITIONAL fixture).
+
+**Kill:** none — this phase is foundational. If the rebase is unworkable, cherry-pick by module in this order: markings → tlcalc → hvdomains → quietnets → powertree → lengthmatch → rfcheck → GUI.
+
+---
+
+## Phase 3 — Placement (AI Router-owned flow, engine solver behind an adapter) (4–6 weeks)
+
+**Goal:** "Place" from a schematic-updated board, then a human review loop.
+
+1. **The placement flow is AI Router code** (`ai_router/place/`):
+   - **Stage 1 of `autoplacement_plan.md`:** clustering, escape moats, the constraint spec. Built from Intent v2 plus the netlist and schematic sheets.
+   - **Solver adapter.** The default backend is `tracemaker-place` (`routable --scratch`, K seeds, optional `closure`), fed the constraint spec through `--intent`. The interface is (board, intent, seed, budget) → placed board + report.
+   - **Stage 4 selection gate:** the #42 placement audit (unparked) plus a routing probe (fast engine route) plus kicad-cli DRC. Candidates are ranked lexicographically, as in the autoplacement plan.
+   - **Benchmark:** the re-placement protocol of `autoplacement_plan.md` §5 (human vs unclustered vs full) on dev/train boards only.
+2. **Review panel (S3):**
+   - findings with Locate;
+   - a heatmap (RUDY / escape / walled) on a temporary layer;
+   - "lock what I like" → "re-place unlocked" (engine `refine` / `eco`);
+   - Apply writes only after confirmation, never to the open board directly.
+3. **Backend:** a `/api/place` job type in the web UI, with the same job/ledger/report machinery.
+
+**Exit:**
+- On the dev set, intent-aware placement reaches ≥ 0.9× the human placement's clean pass after AUTO routing.
+- 0 placement DRC faults.
+- Intent constraints satisfied: decap distance, cluster radius, separations.
+
+**Kill / pivot:**
+- If the engine placer behind the adapter misses the exit after two tuning rounds, start `autoplacement_plan.md` A1 (the Python reference SA) as an AI Router-native backend behind the same adapter, judged by the same benchmark.
+- C++ acceleration (A2) only if A1 wins.
+
+---
+
+## Phase 4 — Routing to completion (ongoing; AI Router strategy, engine primitives)
+
+1. **Finisher strategy stays in the AI Router.** Portfolio, gate, best-so-far and acceptance keys are unchanged.
+2. **Engine-finisher A/B** (P1 from the review):
+   - Python `finish_leg` / `long_finish` / `ilp` vs engine `--route-open-only` + `--finish-rip-walls` + `--reroute-window`, called by the AI Router.
+   - Keep whichever wins per stage. The loser stays as fallback.
+3. If the Python finisher is kept for any stage:
+   - **P2.2** (top-K cut-sets, probed pricing, label-cap measurement);
+   - **P2.4** (45° staircase collapse);
+   - the **windowed negotiated reroute** (P2.3) built on the A* kernel's new `extra_cost` entry point with its own identity battery.
+   
+   Otherwise P2.3 is requested from TraceMaker (T3) and called through `--reroute-window`.
+4. **Engineered-net routing order:** marked nets first, pairs via `--pair-negotiate`, length/delay tuning (`cmd_meander` vs engine tuning A/B; keep the winner).
+5. **Determinism labels:**
+   - every wall-clock timeout marks a run non-deterministic (#269 follow-up);
+   - adopt the engine's deterministic gate protocol for engine A/Bs.
+
+**Exit:** dev-set completion and clean pass improve on the Phase 1 exam baseline at equal wall time, without regression on the 7-board set.
+
+---
+
+## Phase 5 — Production finishing: pours, stitching, power, RF (4–6 weeks)
+
+1. **Pour toolkit A/B.**
+   - AI Router stitch/heal/fix_violations/skeleton vs engine `--pour` / `--stitch-vias` / refill repair, both driven by the AI Router.
+   - Measures: split pours, starved thermals, stranded pads, routing-caused DRC.
+   - The AI Router keeps its toolkit as primary unless the engine wins on all three.
+2. **New finishing features** (AI Router decides; geometry via whichever side measured better):
+   - RF via fences (rfcheck treatment generalised);
+   - thermal via arrays under exposed pads;
+   - return-path stitching from intent (`--stitch-return`);
+   - pair-transition stitching (engine, already built);
+   - teardrops (KiCad-native zones, preserved through every stage);
+   - power widening from WCCA targets (`power_widen`, or engine `--widen-net`).
+3. **Re-gate after every pass** (existing machinery).
+
+**Exit:** the dev set ends with 0 split pour nets and no added starved thermals, and every finishing pass is gate-proven nothing-worse.
+
+---
+
+## Phase 6 — Sign-off & release (3–4 weeks)
+
+1. **DFM module** (`ai_router/signoff/`): checks beyond KiCad DRC, per fab profile:
+   - acid-trap angle;
+   - copper slivers;
+   - drill aspect ratio;
+   - copper balance;
+   - via-in-pad vs IPC-4761;
+   - silk to pad.
+2. **DC IR-drop report:** a scipy.sparse resistive mesh over power/ground copper, loads from WCCA. Report only, plus feedback of widening targets.
+3. **Release package via kicad-cli:**
+   - Gerber X2, drill + map;
+   - IPC-2581, ODB++, IPC-D-356;
+   - position, BOM, STEP;
+   - fab/assembly PDF and stackup table;
+   - all in one versioned folder.
+4. **One HTML sign-off report:** DRC, DFM, engineered nets, IR drop, test coverage, provenance (plugin version, engine sha, intent hash). Viewable in the web UI.
+
+**Exit:** 5 dev boards produce release folders that a fab's online DFM accepts with no tool-attributable errors.
+
+---
+
+## Phase 7 — KiCad 11 readiness (start no later than Phase 4; done before KiCad 11 GA, expected ~Feb 2027)
+
+- The UI becomes an IPC-API plugin (kicad-python).
+- **Headless backend work:** KiCad 11's kicad-cli headless IPC and exports, plus engine file I/O, for anything `worker.py` does with SWIG today.
+- **Inventory first:** list every `pcbnew` call in `worker.py`, `pipeline.py` and `dialog.py`; classify each as port / delegate to the engine / delegate to kicad-cli / retire.
+
+**Exit:** S1–S6 run on a KiCad 11 RC with no `import pcbnew`.
+
+---
+
+## Parallel (non-blocking)
+- **Native kernel distribution** for desktop PCM installs (P2.7b open question).
+- **Windows native verification pass** for each release (owner).
+- **External scoreboard:** reuse TraceMaker's `pcbworld_d3`, with a sha cross-check against the held-out set.
+
+## Tracking
+Each phase gets one GitHub milestone. Items are issues. Status lives in this file, updated in the same commit that changes it.

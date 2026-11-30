@@ -1,3 +1,5 @@
+> **Pivot (2026-11-29).** This file is the pre-pivot record. The programme of record from tag `pivot-2026-11-29` is [docs/programme-plan.md](docs/programme-plan.md), which supersedes the open sequence below (P2.2-P2.17 and the Phase 3 candidates). The Done history below stays as the record. Feature preservation inventory: [docs/pivot-inventory.md](docs/pivot-inventory.md).
+
 # Phase 2 plan — finisher upgrades
 
 Status tracker for the Phase 2 programme. **This file is updated with
