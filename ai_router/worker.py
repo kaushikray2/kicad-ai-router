@@ -2203,6 +2203,7 @@ def cmd_finish_leg(board_path, out_path, net, attempt_select=False):
     if len(pclusters) <= 1:
         return {'status': 'already_connected', 'net': net}
     attempted = False
+    tabu_all = []  # #262: (board sha, net, victims) attempts skipped this call
     wc_hit = False  # #269: set when a child's wall-clock fate -- a subprocess timeout, or a probe dying verdict-less -- decided part of this leg; reported as 'timeout_hit' so the pipeline can label a deterministic run non-deterministic (#61 channel)
     probed_all = []
     routed_res = None
@@ -2213,6 +2214,12 @@ def cmd_finish_leg(board_path, out_path, net, attempt_select=False):
         if plan is None: break
         A, Bp, attempts = plan
         last_pair = (A[0], Bp[0])
+        board_sha = _board_sha(board_in)
+        kept = []
+        for vs in attempts:
+            if _tabu_contains(board_sha, net, vs): tabu_all.append(list(vs))
+            else: kept.append(vs)
+        attempts = kept
         # v1.7: bridge-aware attempt selection -- probe each attempt
         # (child process, plan-only) and order: bridgeable first,
         # then unknown, then not-bridgeable; original price order
@@ -2277,13 +2284,16 @@ def cmd_finish_leg(board_path, out_path, net, attempt_select=False):
             if res.get('timeout_hit'): wc_hit = True  # #262 P-D: the attempt coordinator's per-rung wall clock fired inside the child
             if res.get('status') == 'routed':
                 routed_res = res; board_in = out_path; round_routed = True; break
+            _tabu_add(board_sha, net, victims)  # #262: a failed attempt is never re-executed on this board state
             if res.get('status') != 'no_plan': attempted = True
         if not round_routed: break
     if routed_res is not None:
         routed_res = dict(routed_res); routed_res['attempts_probed'] = probed_all
+        if tabu_all: routed_res['tabu_skips'] = tabu_all
         if wc_hit: routed_res['timeout_hit'] = True
         return routed_res
     out_res = {'status': 'rolled_back' if attempted else 'no_path', 'net': net, 'from': last_pair[0], 'to': last_pair[1], 'attempts_probed': probed_all}
+    if tabu_all: out_res['tabu_skips'] = tabu_all
     if wc_hit: out_res['timeout_hit'] = True
     return out_res
 
@@ -2333,6 +2343,56 @@ def _plan_path(board_path, net, victims, bump=0.0):
     if simp is None:
         return ({'status': 'no_plan', 'net': net}, None, None, None, None, None)
     return (None, A, Bp, simp, window, cost)
+
+
+# ------------------------------------------------------------------
+# #262 (Phase 1 item 5): the shared attempt tabu. A failed
+# (board sha256, net, victims) triple is never re-executed in the
+# same run. finish_leg and ilp_repair run as separate worker
+# processes, so the set is persisted to a JSON file the pipeline
+# passes to both (--tabu-file, one per run); with no file it is
+# process-local (still shared across the rounds of one call, and
+# across stages when a caller drives both in one process).
+TABU_FILE = None
+_TABU = None
+
+
+def _board_sha(path):
+    import hashlib
+    h = hashlib.sha256()
+    with open(path, 'rb') as f:
+        for chunk in iter(lambda: f.read(1 << 20), b''): h.update(chunk)
+    return h.hexdigest()
+
+
+def _tabu_set():
+    global _TABU
+    if _TABU is None:
+        _TABU = set()
+        if TABU_FILE and os.path.exists(TABU_FILE):
+            try:
+                for row in json.load(open(TABU_FILE)):
+                    _TABU.add((row[0], row[1], tuple(row[2])))
+            except Exception:
+                pass
+    return _TABU
+
+
+def _tabu_contains(board_sha, net, victims):
+    return (board_sha, net, tuple(victims)) in _tabu_set()
+
+
+def _tabu_add(board_sha, net, victims):
+    t = _tabu_set()
+    key = (board_sha, net, tuple(victims))
+    if key in t: return
+    t.add(key)
+    if TABU_FILE:
+        try:
+            with open(TABU_FILE, 'w') as f:
+                json.dump([[s, n, list(v)] for (s, n, v) in sorted(t)], f)
+        except Exception:
+            pass
 
 
 def _worker_child(cmdline, rpath, timeout):
@@ -3824,7 +3884,7 @@ def _ilp_diag_totals(diag_rounds):
          'attempts_offered': 0, 'attempts_priced': 0, 'attempts_dropped': {},
          'candidates': 0, 'legs_executed': 0, 'legs_by_outcome': {},
          'legs_no_result': {}, 'legs_error': {}, 'not_selected': {},
-         'cutset_tries': 0, 'cutset_hard_failures': 0}
+         'cutset_tries': 0, 'cutset_hard_failures': 0, 'tabu_dropped': 0}
     for rd in diag_rounds:
         for nd in rd['generation'].values():
             t['generation_events'] += 1
@@ -3840,6 +3900,7 @@ def _ilp_diag_totals(diag_rounds):
                 t['cutset_tries'] += 1
                 if not ct.get('hard_plan'): t['cutset_hard_failures'] += 1
             t['attempts_priced'] += nd.get('priced', 0)
+            t['tabu_dropped'] += nd.get('tabu_dropped', 0)
             for k, v in (nd.get('dropped') or {}).items():
                 t['attempts_dropped'][k] = t['attempts_dropped'].get(k, 0) + v
         t['candidates'] += rd['candidates']
@@ -3880,10 +3941,18 @@ def cmd_ilp_repair(board_path, out_path, nets):
                  'solver': None, 'selected': 0, 'selected_nets': [],
                  'not_selected': {}, 'legs': []}
         diag_rounds.append(rdiag)
+        sha_round = _board_sha(cur)
         for net in nets:
             if results.get(net) == 'routed': continue
             nd = {}
             cs = _ilp_candidates(cur, net, diag=nd)
+            if cs:
+                kept = []
+                for c in cs:
+                    if _tabu_contains(sha_round, net, c['victims']):
+                        nd['tabu_dropped'] = nd.get('tabu_dropped', 0) + 1
+                    else: kept.append(c)
+                cs = kept
             rdiag['generation'][net] = nd
             cand_counts[net] = len(cs)
             if not cs and net not in results: results[net] = 'no_candidate'
@@ -3926,6 +3995,7 @@ def cmd_ilp_repair(board_path, out_path, nets):
             if SKELETON_ON: cmdline += ['--skeleton']
             leg = {'net': cand['net'], 'victims': list(cand['victims']),
                    'cost': cand['cost'], 'outcome': None, 'reason': None}
+            leg_board = cur
             res, err = _worker_child(cmdline, rpath, timeout=600)
             if err is not None:
                 # #262 P-D: a dead leg child is an error WITH a
@@ -3952,6 +4022,8 @@ def cmd_ilp_repair(board_path, out_path, nets):
             results[cand['net']] = res.get('status')
             if res.get('status') == 'routed':
                 cur = tmp_out; progressed = True
+            else:
+                _tabu_add(_board_sha(leg_board), cand['net'], cand['victims'])  # #262: failed triples are never re-executed
         if not progressed: break
     if cur != board_path:
         import shutil; shutil.copy(cur, out_path)
@@ -4337,6 +4409,7 @@ def main():
     ap.add_argument('--fast', action='store_true')
     ap.add_argument('--margin', type=float, default=6.0)
     ap.add_argument('--bump', type=float, default=0.0)  # #262 P-D: finish_attempt_once ladder rung
+    ap.add_argument('--tabu-file')  # #262: shared finish_leg/ilp_repair attempt tabu (JSON)
     ap.add_argument('--locks')
     ap.add_argument('--fx', type=float); ap.add_argument('--fy', type=float)
     ap.add_argument('--tx', type=float); ap.add_argument('--ty', type=float)
@@ -4360,6 +4433,9 @@ def main():
     if a.skeleton:
         global SKELETON_ON
         SKELETON_ON = True
+    if getattr(a, 'tabu_file', None):
+        global TABU_FILE
+        TABU_FILE = a.tabu_file
     if a.cmd == 'summary': res = cmd_summary(a.board, fast=getattr(a, 'fast', False))
     elif a.cmd == 'scorecard': res = cmd_scorecard(a.board)
     elif a.cmd == 'skeleton': res = cmd_skeleton(a.board)
