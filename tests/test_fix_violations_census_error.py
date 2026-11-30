@@ -37,7 +37,10 @@ Each case runs in its own subprocess: the worker's in-process
 caches make repeated cmd_fix_violations calls in one process
 stateful (later calls can re-close the crossing differently),
 and production runs one worker command per process.
-Run: python3 tests/test_fix_violations_census_error.py  (needs pcbnew + kicad-cli)"""
+Run: python3 tests/test_fix_violations_census_error.py  (needs pcbnew + kicad-cli)
+Under pytest the three cases are three collected tests and nothing
+executes at import (an import-time runner here aborted collection
+on pcbnew-free environments -- the #303 class)."""
 import os, subprocess, sys
 
 CASES = ('a', 'b', 'c')
@@ -166,7 +169,21 @@ def _case_main(case):
     print('case %s OK' % case)
     return 0
 
-if __name__ == '__main__' or True:
+def _run_case(case):
+    import pytest
+    pytest.importorskip('pcbnew')
+    assert _run_case_subprocess(case), 'case %s failed' % case
+
+def test_case_a_census_error_mid_batch():
+    _run_case('a')
+
+def test_case_b_census_timeout_labelling():
+    _run_case('b')
+
+def test_case_c_after_census_failure_rollback():
+    _run_case('c')
+
+if __name__ == '__main__':
     if len(sys.argv) > 1 and sys.argv[1] in CASES:
         sys.exit(_case_main(sys.argv[1]))
     _bad = [c for c in CASES if not _run_case_subprocess(c)]
