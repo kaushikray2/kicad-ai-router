@@ -848,6 +848,22 @@ def _drc_fault_census(board_file, kicad_cli):
         if (v.get('type') or '') in FAULT_CLASSES and (v.get('items') or []): n += 1
     return n
 
+def _census_count(board_file, kicad_cli):
+    # (#307): the census as a value, not an exception: returns
+    # (count, None, False) on success, or (None, reason, timed_out)
+    # when the census itself failed -- a non-zero kicad-cli exit or
+    # missing/malformed report (RuntimeError / ValueError out of
+    # _drc_fault_census), or its 900 s wall clock (TimeoutExpired).
+    # The caller fails only the fault being verified, never the
+    # whole stage.
+    import subprocess
+    try:
+        return _drc_fault_census(board_file, kicad_cli), None, False
+    except subprocess.TimeoutExpired as e:
+        return None, 'census timed out after %s s' % (e.timeout,), True
+    except Exception as e:
+        return None, '%s: %s' % (type(e).__name__, e), False
+
 def _snapshot_tracks(b):
     # (#165): whole-board track/via state as a _track_key multiset --
     # the per-fault snapshot. pcbnew exposes no BOARD copy, and the
@@ -892,9 +908,16 @@ def cmd_fix_violations(board_path, out_path, faults, kicad_cli='kicad-cli'):
     # regresses. The per-fault outcomes (with before/after counts)
     # ride the result into the run ledger; the pipeline's aggregate
     # gate stays as the backstop.
+    # #307: a census failure (kicad-cli error, malformed report or
+    # its 900 s wall clock) is a failed attempt for that fault
+    # only -- roll back, record census_error, continue the batch;
+    # a census timeout also reports timeout_hit /
+    # timeout_children ['fix_census'] so the pipeline labels the
+    # run non-deterministic through the #269/#302 channel.
     import shutil, tempfile
     b = pcbnew.LoadBoard(board_path); refill(b)
     fixed, failed, outcomes = [], [], []
+    timeout_hit = False  # #307: any census wall-clock timeout in this call
     tmpd = tempfile.mkdtemp(prefix='fix165-')
     try:
         for fi, f in enumerate(faults):
@@ -911,9 +934,25 @@ def cmd_fix_violations(board_path, out_path, faults, kicad_cli='kicad-cli'):
                     attempts.append({'net': net, 'outcome': 'failed', 'faults_before': None, 'faults_after': None})
                     continue
                 if faults_before is None:
-                    faults_before = _drc_fault_census(before_file, kicad_cli)
+                    faults_before, cerr, ctmo = _census_count(before_file, kicad_cli)
+                    if cerr is not None:
+                        # #307: the pre-fault census failed, so this
+                        # standing attempt cannot be verified -- roll
+                        # it back and fail THIS fault only; verified
+                        # fixes from earlier faults (and the rest of
+                        # the batch) are untouched.
+                        if ctmo: timeout_hit = True
+                        _rollback_to_snapshot(b, snap)
+                        attempts.append({'net': net, 'outcome': 'census_error', 'reason': cerr, 'faults_before': None, 'faults_after': None})
+                        break
                 pcbnew.SaveBoard(after_file, b)
-                faults_after = _drc_fault_census(after_file, kicad_cli)
+                faults_after, cerr, ctmo = _census_count(after_file, kicad_cli)
+                if cerr is not None:
+                    # #307: same treatment for the post-attempt census.
+                    if ctmo: timeout_hit = True
+                    _rollback_to_snapshot(b, snap)
+                    attempts.append({'net': net, 'outcome': 'census_error', 'reason': cerr, 'faults_before': faults_before, 'faults_after': None})
+                    break
                 if faults_after <= faults_before:
                     attempts.append({'net': net, 'outcome': 'fixed', 'faults_before': faults_before, 'faults_after': faults_after})
                     ok = net; break
@@ -924,13 +963,16 @@ def cmd_fix_violations(board_path, out_path, faults, kicad_cli='kicad-cli'):
             rec = {'type': f.get('type'), 'x': f.get('x'), 'y': f.get('y'), 'net': ok or (f.get('nets') or [None])[0]}
             (fixed if ok else failed).append(rec)
             outcomes.append({'type': f.get('type'), 'x': f.get('x'), 'y': f.get('y'), 'net': rec['net'],
-                             'outcome': 'fixed' if ok else ('rolled_back' if any(a['outcome'] == 'rolled_back' for a in attempts) else 'failed'),
+                             'outcome': 'fixed' if ok else ('census_error' if any(a['outcome'] == 'census_error' for a in attempts) else ('rolled_back' if any(a['outcome'] == 'rolled_back' for a in attempts) else 'failed')),
                              'attempts': attempts})
     finally:
         shutil.rmtree(tmpd, ignore_errors=True)
     if fixed:
         refill(b); pcbnew.SaveBoard(out_path, b)
-    return {'status': 'ok' if fixed else 'none', 'fixed': fixed, 'failed': failed, 'fault_outcomes': outcomes}
+    res = {'status': 'ok' if fixed else 'none', 'fixed': fixed, 'failed': failed, 'fault_outcomes': outcomes}
+    if timeout_hit:
+        res['timeout_hit'] = True; res['timeout_children'] = ['fix_census']  # #307: the pipeline labels the run non-deterministic (#302 flag, never deadline_hit)
+    return res
 
 # ---------------------------------------------------------------- skeleton
 def cmd_skeleton(board_path):

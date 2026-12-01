@@ -1886,6 +1886,17 @@ class Pipeline:
         r = self._worker('fix_violations', '--board', self.current, '--out', outp, '--faults', fp,
                          '--kicad-cli', self.cfg.get('kicad_cli', 'kicad-cli'),  # #165: the per-fault recount uses the same DRC binary as the gate
                          *self._leg_ban_args(), *self._leg_layer_args(), *self._leg_skeleton_args())
+        if r.get('timeout_hit') and self.cfg.get('deterministic'):
+            # #307 through the #269 channel: the worker's per-fault
+            # DRC census child hit its wall-clock timeout, so this
+            # outcome depended on host timing -- label the run
+            # non-deterministic. #302: this sets the dedicated
+            # nondeterministic flag, NOT deadline_hit -- deadline_hit
+            # means the run's own deadline expired and gates Variant
+            # A escalation (orchestrator #241); a child timeout must
+            # not.
+            self.nondeterministic = True
+            self.log('fix_violations: subprocess timeout (%s) in a deterministic run -- run labelled non-deterministic (#307)' % ','.join(r.get('timeout_children') or ['fix_census']))
         if r.get('fixed') and os.path.exists(outp):
             prev = self.current; self.current = outp
             after = self.tool_gate()
