@@ -269,9 +269,18 @@ with lockout after repeated failures, an audit log at
 | operator | viewer + submit/cancel jobs, run the self-test, edit routing and LLM settings |
 | admin | operator + TraceMaker select/update, record baselines, users, sessions, API-token rotation, allowed hosts, security settings |
 
-The plugin is unaffected: `Authorization: Bearer <auth_token>`
-keeps working on every API route with admin-equivalent rights,
-exactly as before accounts existed.
+The plugin is unaffected on the routes it uses -- but the
+token is no longer an admin credential (#310).
+`Authorization: Bearer <auth_token>` is scoped to the plugin's
+own surface -- `/health`, `/api/runs*` and `/api/selftest*` --
+and is refused (403) on everything else: users, sessions,
+API-token rotation, the audit log, the config and TraceMaker
+administration all require signing in as a user with the role
+the route needs (admin for those). Scripts or tools that used
+the shared token for admin actions must switch to an admin
+sign-in; that break is deliberate -- the token ships in every
+plugin install, so it must not be able to administer the
+server.
 
 **First admin -- pick one:**
 
@@ -296,7 +305,10 @@ change its password at first sign-in.
 `auth.legacy_token_login` allows it: by default it is on until
 the first user account exists and off afterwards; an admin can
 force it on or off in the Security settings. Turning it off does
-not affect the plugin's Bearer token.
+not affect the plugin's Bearer token. Note the legacy cookie is
+not scoped the way the Bearer token is: while legacy sign-in is
+on, the cookie carries admin-equivalent rights, so leave it off
+(the default once accounts exist) unless you need the old page.
 
 **HTTPS (optional).** `docker/docker-compose.https.yaml` adds a
 Caddy 2 container (Apache-2.0, a separate program) that
