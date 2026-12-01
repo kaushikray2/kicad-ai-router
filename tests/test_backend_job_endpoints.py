@@ -50,7 +50,7 @@ def _srv():
     _state.update(srv=srv, port=httpd.server_address[1], data=data, renders=[])
     return srv
 
-def _req(method, path, body=None, token=None):
+def _req(method, path, body=None, token=None, cookie=None, csrf=None):
     _srv()
     conn = http.client.HTTPConnection('127.0.0.1', _state['port'], timeout=60)
     headers = {}
@@ -58,6 +58,8 @@ def _req(method, path, body=None, token=None):
     if body is not None:
         payload = json.dumps(body); headers['Content-Type'] = 'application/json'
     if token: headers['Authorization'] = 'Bearer ' + token
+    if cookie: headers['Cookie'] = cookie
+    if csrf: headers['X-AIR-CSRF'] = csrf
     conn.request(method, path, body=payload, headers=headers)
     resp = conn.getresponse(); data = resp.read(); hdrs = dict(resp.getheaders())
     conn.close()
@@ -199,7 +201,14 @@ def test_preview_real_kicad_render():
 
 # ------------------------------------------------------------- token view + overrides check
 def test_token_masked_view():
-    code, body, raw, _h = _req('GET', '/api/token', token=TOKEN)
+    # (#310): the masked view is admin territory -- the shared
+    # token itself gets 403 there; an admin session reads it.
+    code, body, _r, _h = _req('GET', '/api/token', token=TOKEN)
+    assert code == 403, (code, body)
+    code, body, _r, hdrs = _req('POST', '/auth/setup', {'token': TOKEN, 'username': 'jobadmin', 'password': 'jobadmin password 1'})
+    assert code == 200, (code, body)
+    cookie = hdrs['Set-Cookie'].split(';')[0]
+    code, body, raw, _h = _req('GET', '/api/token', cookie=cookie)
     assert code == 200 and body['masked'].endswith(TOKEN[-4:]), (code, body)
     assert TOKEN not in raw.decode(), 'the full token must never be served'
     assert len(body['masked']) == 12, body  # 8 mask chars + last 4

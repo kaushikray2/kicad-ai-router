@@ -54,14 +54,31 @@ def _srv():
     _state.update(srv=srv, port=httpd.server_address[1], data=data)
     return srv
 
-def _req(method, path, body=None, token=TOKEN, raw_headers=None):
+def _admin():
+    # (#310): the shared token is scoped to the plugin API and no
+    # longer administers, so the config scenarios run as the first
+    # admin's session (created once via /auth/setup), the same
+    # vehicle the web UI uses. token=None still means "no auth".
+    if 'admin' not in _state:
+        _srv()
+        conn = http.client.HTTPConnection('127.0.0.1', _state['port'], timeout=60)
+        conn.request('POST', '/auth/setup', body=json.dumps({'token': TOKEN, 'username': 'fixadmin', 'password': 'fixadmin password 1'}), headers={'Content-Type': 'application/json'})
+        resp = conn.getresponse(); body = json.loads(resp.read()); sc = resp.getheader('Set-Cookie', ''); conn.close()
+        assert resp.status == 200, (resp.status, body)
+        _state['admin'] = (sc.split(';')[0], body['csrf'])
+    return _state['admin']
+
+def _req(method, path, body=None, token='session', raw_headers=None):
     _srv()
     conn = http.client.HTTPConnection('127.0.0.1', _state['port'], timeout=60)
     headers = {}
     payload = None
     if body is not None:
         payload = json.dumps(body); headers['Content-Type'] = 'application/json'
-    if token: headers['Authorization'] = 'Bearer ' + token
+    if token == 'session':
+        cookie, csrf = _admin(); headers['Cookie'] = cookie
+        if method != 'GET': headers['X-AIR-CSRF'] = csrf
+    elif token: headers['Authorization'] = 'Bearer ' + token
     if raw_headers: headers.update(raw_headers)
     conn.request(method, path, body=payload, headers=headers)
     resp = conn.getresponse(); data = resp.read(); conn.close()

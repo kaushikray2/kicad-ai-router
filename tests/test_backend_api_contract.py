@@ -31,6 +31,13 @@ returned, empty api_key keeps, clear_api_key clears), submit ->
 {job_id, duplicate}, result 404 before done, disallowed Host ->
 403, tracemaker select of an uninstalled version -> 400, self-test
 rows for the shipped fixture boards.
+
+Amended for #310 (owner's fourth-review programme): the shared
+bearer token is scoped to /api/runs* and /api/selftest*, so the
+config and TraceMaker scenarios below run on a seeded admin
+session instead of the token. The routes' own contract -- shapes,
+masking, status codes -- is unchanged; only the token's power
+changed, and the bearer 403s are asserted where the vehicle moved.
 Run: python3 tests/test_backend_api_contract.py"""
 import base64, http.client, importlib.machinery, importlib.util, json, os
 import tempfile, threading
@@ -58,7 +65,20 @@ def _srv():
     _state['srv'] = srv; _state['port'] = httpd.server_address[1]
     return srv
 
-def _req(method, path, body=None, token=None, cookie=None, host=None, raw_headers=None):
+def _admin():
+    # (#310): the admin session vehicle for the config/TraceMaker
+    # scenarios, seeded in-process (this harness loads the server
+    # in-process, so the store is the handlers' own store).
+    if 'admin' not in _state:
+        srv = _srv()
+        store = srv.auth_store()
+        rec, err = store.create_user('contract-admin', 'contract admin password 1', 'admin')
+        assert err is None, err
+        sid, csrf = store.create_session('contract-admin', 'admin')
+        _state['admin'] = ('air_session=' + sid, csrf)
+    return _state['admin']
+
+def _req(method, path, body=None, token=None, cookie=None, host=None, raw_headers=None, csrf=None):
     _srv()
     conn = http.client.HTTPConnection('127.0.0.1', _state['port'], timeout=60)
     headers = {}
@@ -67,6 +87,7 @@ def _req(method, path, body=None, token=None, cookie=None, host=None, raw_header
         payload = json.dumps(body); headers['Content-Type'] = 'application/json'
     if token: headers['Authorization'] = 'Bearer ' + token
     if cookie: headers['Cookie'] = cookie
+    if csrf: headers['X-AIR-CSRF'] = csrf
     if host: headers['Host'] = host
     if raw_headers: headers.update(raw_headers)
     conn.request(method, path, body=payload, headers=headers)
@@ -104,7 +125,13 @@ def test_unauthenticated_401_everywhere():
     assert code == 401, (code, body)
 
 def test_bearer_config_masking():
+    # (#310): the bearer token is scoped to the plugin API and
+    # gets 403 on /api/config; the masking contract below is
+    # unchanged and is read back on an admin session.
     code, body, _r, _h = _req('GET', '/api/config', token=TOKEN)
+    assert code == 403, (code, body)
+    cookie, _csrf = _admin()
+    code, body, _r, _h = _req('GET', '/api/config', cookie=cookie)
     assert code == 200, (code, body)
     assert 'auth_token' not in body, 'auth_token leaked in /api/config'
     assert body['llm']['api_key'] == '' and body['llm']['api_key_set'] is True
@@ -113,6 +140,13 @@ def test_bearer_config_masking():
         assert k in body, k
 
 def test_legacy_login_and_cookie():
+    # (#310) migration note: other tests in this file now create
+    # an admin user (the session vehicle for config), and a user
+    # existing turns the legacy token login off (auto). Pin it on
+    # explicitly so this test measures the cookie, not the toggle.
+    # The legacy identity itself is unchanged by #310.
+    srv = _srv()
+    cfg = srv.load_config(); cfg.setdefault('auth', {})['legacy_token_login'] = True; srv.save_config(cfg)
     code, body, _r, hdrs = _req('POST', '/login', {'token': 'nope'})
     assert code == 401, (code, body)
     code, body, _r, hdrs = _req('POST', '/login', {'token': TOKEN})
@@ -126,24 +160,25 @@ def test_legacy_login_and_cookie():
     assert code == 401, (code, body)
 
 def test_config_post_roundtrip_and_key_semantics():
-    code, body, _r, _h = _req('POST', '/api/config', {'llm': {'model': 'm2'}, 'routing': {'max_passes': 3}}, token=TOKEN)
+    cookie, csrf = _admin()  # (#310): config writes are session work now
+    code, body, _r, _h = _req('POST', '/api/config', {'llm': {'model': 'm2'}, 'routing': {'max_passes': 3}}, cookie=cookie, csrf=csrf)
     assert code == 200 and body == {'ok': True}, (code, body)
-    code, body, _r, _h = _req('GET', '/api/config', token=TOKEN)
+    code, body, _r, _h = _req('GET', '/api/config', cookie=cookie)
     assert body['llm']['model'] == 'm2' and body['routing']['max_passes'] == 3
     assert body['llm']['api_key_set'] is True  # untouched by an llm post without api_key
-    code, _b, _r, _h = _req('POST', '/api/config', {'llm': {'api_key': ''}}, token=TOKEN)
+    code, _b, _r, _h = _req('POST', '/api/config', {'llm': {'api_key': ''}}, cookie=cookie, csrf=csrf)
     assert code == 200
-    code, body, _r, _h = _req('GET', '/api/config', token=TOKEN)
+    code, body, _r, _h = _req('GET', '/api/config', cookie=cookie)
     assert body['llm']['api_key_set'] is True, 'empty api_key must keep the saved key'
-    code, _b, _r, _h = _req('POST', '/api/config', {'llm': {'clear_api_key': True}}, token=TOKEN)
+    code, _b, _r, _h = _req('POST', '/api/config', {'llm': {'clear_api_key': True}}, cookie=cookie, csrf=csrf)
     assert code == 200
-    code, body, _r, _h = _req('GET', '/api/config', token=TOKEN)
+    code, body, _r, _h = _req('GET', '/api/config', cookie=cookie)
     assert body['llm']['api_key_set'] is False, 'clear_api_key must clear the saved key'
-    code, _b, _r, _h = _req('POST', '/api/config', {'llm': {'api_key': API_KEY}}, token=TOKEN)
+    code, _b, _r, _h = _req('POST', '/api/config', {'llm': {'api_key': API_KEY}}, cookie=cookie, csrf=csrf)
     assert code == 200
-    code, body, _r, _h = _req('GET', '/api/config', token=TOKEN)
+    code, body, _r, _h = _req('GET', '/api/config', cookie=cookie)
     assert body['llm']['api_key_set'] is True
-    _req('POST', '/api/config', {'llm': {'model': 'local-model'}, 'routing': {'max_passes': 4}}, token=TOKEN)
+    _req('POST', '/api/config', {'llm': {'model': 'local-model'}, 'routing': {'max_passes': 4}}, cookie=cookie, csrf=csrf)
 
 def _submit(board_bytes, name):
     return _req('POST', '/api/runs', {'board_b64': base64.b64encode(board_bytes).decode(),
@@ -184,11 +219,15 @@ def test_cancel_queued_job():
     assert code == 404, (code, body)
 
 def test_tracemaker_get_and_select_uninstalled():
-    code, body, _r, _h = _req('GET', '/api/tracemaker', token=TOKEN)
+    cookie, csrf = _admin()  # (#310): TraceMaker admin is session work now
+    code, body, _r, _h = _req('GET', '/api/tracemaker', cookie=cookie)
     assert code == 200, (code, body)
     assert isinstance(body['installed'], list) and 'pinned_sha256' in body and 'url' in body
-    code, body, _r, _h = _req('POST', '/api/tracemaker/select', {'version': '9.9.9'}, token=TOKEN)
+    code, body, _r, _h = _req('POST', '/api/tracemaker/select', {'version': '9.9.9'}, cookie=cookie, csrf=csrf)
     assert code == 400, (code, body)
+    # (#310): the same select with the shared token is a 403.
+    code, body, _r, _h = _req('POST', '/api/tracemaker/select', {'version': '9.9.9'}, token=TOKEN)
+    assert code == 403, (code, body)
 
 def test_selftest_rows_for_fixture_boards():
     code, body, _r, _h = _req('GET', '/api/selftest', token=TOKEN)

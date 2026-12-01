@@ -75,10 +75,13 @@ def test_01_setup_users_and_viewer_login():
     c = _conn()
     resp, raw = _send(c, 'POST', '/auth/setup', {'token': TOKEN, 'username': 'kroot', 'password': 'kroot password 1'})
     assert resp.status == 200, (resp.status, raw)
+    kroot_cookie = resp.getheader('Set-Cookie').split(';')[0]
+    kroot_csrf = _json(raw)['csrf']
     c.close()
-    # create the viewer with the Bearer token on its own connection
+    # create the viewer with the setup admin's session on its own
+    # connection (#310: the Bearer token no longer administers)
     conn = _conn()
-    headers = {'Content-Type': 'application/json', 'Authorization': 'Bearer ' + TOKEN}
+    headers = {'Content-Type': 'application/json', 'Cookie': kroot_cookie, 'X-AIR-CSRF': kroot_csrf}
     conn.request('POST', '/api/users', body=json.dumps({'username': 'kview', 'password': 'kview password 1', 'role': 'viewer'}), headers=headers)
     r = conn.getresponse(); assert r.status == 200, (r.status, r.read()); conn.close()
     # viewer login on the persistent connection used by the next tests

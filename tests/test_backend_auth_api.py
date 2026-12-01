@@ -111,10 +111,14 @@ def test_02_legacy_auto_off_once_users_exist():
     assert code == 401, (code, body)  # legacy token login auto-disabled
     code, body, _h = _req('GET', '/api/config', cookie='air_token=' + TOKEN)
     assert code == 401, (code, body)  # legacy cookie too
+    code, body, _h = _req('GET', '/api/runs', token=TOKEN)
+    assert code == 200, (code, body)  # Bearer (the plugin path) unaffected on its own routes
+    # (#310): off the plugin routes the token is scoped out --
+    # config and /auth/me are session territory now.
     code, body, _h = _req('GET', '/api/config', token=TOKEN)
-    assert code == 200, (code, body)  # Bearer (the plugin path) unaffected
+    assert code == 403, (code, body)
     code, body, _h = _req('GET', '/auth/me', token=TOKEN)
-    assert code == 200 and body['kind'] == 'bearer' and body['role'] == 'admin', (code, body)
+    assert code == 403, (code, body)
 
 def test_03_admin_creates_users():
     cookie, csrf = _sess('root')
@@ -186,19 +190,19 @@ def test_06_role_matrix():
         return _req(method, path, body, cookie=cookie, csrf=csrf)[0]
     M = [
         # (method, path, body, {who: expected status})
-        ('GET', '/api/config', None, {None: 401, 'view1': 200, 'op1': 200, 'root': 200, 'bearer': 200}),
-        ('POST', '/api/config', {'routing': {'max_passes': 2}}, {None: 401, 'view1': 403, 'op1': 200, 'root': 200, 'bearer': 200}),
-        ('GET', '/api/tracemaker', None, {None: 401, 'view1': 200, 'op1': 200, 'bearer': 200}),
-        ('POST', '/api/tracemaker/select', {'version': '9.9.9'}, {None: 401, 'view1': 403, 'op1': 403, 'root': 400, 'bearer': 400}),
+        ('GET', '/api/config', None, {None: 401, 'view1': 200, 'op1': 200, 'root': 200, 'bearer': 403}),
+        ('POST', '/api/config', {'routing': {'max_passes': 2}}, {None: 401, 'view1': 403, 'op1': 200, 'root': 200, 'bearer': 403}),
+        ('GET', '/api/tracemaker', None, {None: 401, 'view1': 200, 'op1': 200, 'bearer': 403}),
+        ('POST', '/api/tracemaker/select', {'version': '9.9.9'}, {None: 401, 'view1': 403, 'op1': 403, 'root': 400, 'bearer': 403}),
         ('GET', '/api/runs', None, {None: 401, 'view1': 200, 'op1': 200, 'bearer': 200}),
         ('POST', '/api/runs', payload, {None: 401, 'view1': 403, 'op1': 200, 'bearer': 200}),
         ('GET', '/api/selftest', None, {None: 401, 'view1': 200, 'op1': 200, 'bearer': 200}),
         ('POST', '/api/selftest/run', {}, {None: 401, 'view1': 403, 'op1': 200, 'bearer': 200}),
         ('POST', '/api/selftest/record', {}, {None: 401, 'view1': 403, 'op1': 403, 'root': 200, 'bearer': 200}),
-        ('GET', '/api/users', None, {None: 401, 'view1': 403, 'op1': 403, 'root': 200, 'bearer': 200}),
+        ('GET', '/api/users', None, {None: 401, 'view1': 403, 'op1': 403, 'root': 200, 'bearer': 403}),
         ('GET', '/api/sessions', None, {None: 401, 'view1': 403, 'op1': 403, 'root': 200}),
         ('GET', '/api/audit', None, {None: 401, 'view1': 403, 'op1': 403, 'root': 200}),
-        ('GET', '/api/system', None, {None: 401, 'view1': 200, 'op1': 200, 'bearer': 200}),
+        ('GET', '/api/system', None, {None: 401, 'view1': 200, 'op1': 200, 'bearer': 403}),
         ('POST', '/api/token/rotate', {}, {None: 401, 'view1': 403, 'op1': 403}),
     ]
     for method, path, body, expect in M:
@@ -246,9 +250,11 @@ def test_08_password_change():
     code, body, sid = _login('view1', 'viewer password 3')
     assert code == 200, (code, body)
     _save_session('view1', sid, body['csrf'])
-    # bearer cannot change a password (no user password behind the token)
+    # (#310): the token is scoped out of /auth/* entirely -- the
+    # guard answers 403 before the handler's session check (which
+    # is what used to produce the 400 here).
     code, body, _h = _req('POST', '/auth/password', {'current': 'x', 'new': 'y'}, token=TOKEN)
-    assert code == 400, (code, body)
+    assert code == 403, (code, body)
 
 def test_09_admin_reset_password_revokes_sessions():
     cookie, _csrf = _sess('view1')
@@ -298,11 +304,11 @@ def test_12_token_rotate():
     code, body, _h = _req('POST', '/api/token/rotate', {}, cookie=rcookie, csrf=rcsrf)
     assert code == 200 and body['auth_token'] and body['auth_token'] != TOKEN, (code, body)
     new_tok = body['auth_token']
-    code, body, _h = _req('GET', '/api/config', token=TOKEN)
+    code, body, _h = _req('GET', '/api/runs', token=TOKEN)
     assert code == 401, (code, body)  # old token dead
-    code, body, _h = _req('GET', '/api/config', token=new_tok)
-    assert code == 200, (code, body)
-    code, body, _h = _req('GET', '/api/config', token=new_tok)
+    code, body, _h = _req('GET', '/api/runs', token=new_tok)
+    assert code == 200, (code, body)  # the new token works on the plugin routes
+    code, body, _h = _req('GET', '/api/config', cookie=rcookie)
     assert 'auth_token' not in body, 'rotated token must not leak via /api/config'
     _state['token'] = new_tok
 
@@ -316,7 +322,7 @@ def test_13_logout():
 
 def test_14_security_headers_and_no_secrets():
     tok = _state.get('token', TOKEN)
-    code, body, hdrs = _req('GET', '/api/config', token=tok)
+    code, body, hdrs = _req('GET', '/api/runs', token=tok)
     assert code == 200
     assert hdrs.get('X-Content-Type-Options') == 'nosniff', hdrs
     assert hdrs.get('X-Frame-Options') == 'DENY', hdrs
@@ -400,8 +406,8 @@ def test_17_phase3_endpoints_roles():
         assert as_('view1', 'GET', '/api/token') == 403
         assert as_('op1', 'GET', '/api/token') == 403
         assert as_('root', 'GET', '/api/token') == 200
-        assert as_('bearer', 'GET', '/api/token') == 200
-        code, body, _h = _req('GET', '/api/token', token=_state.get('token', TOKEN))
+        assert as_('bearer', 'GET', '/api/token') == 403  # (#310): admin-session only
+        code, body, _h = _req('GET', '/api/token', cookie=_sess('root')[0])
         cur = _state.get('token', TOKEN)
         assert body['masked'].endswith(cur[-4:]) and cur not in json.dumps(body), body
         # overrides must be a JSON object (Phase 3 hardening of the
