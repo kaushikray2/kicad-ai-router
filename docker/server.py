@@ -669,9 +669,11 @@ def _validate_config_update(upd):
 
 # ------------------------------------------------------------- HTTP
 # Phase 1 (backend-ui): the role matrix, enforced server-side in
-# _guard for every /api/* and /auth/* route. Bearer auth_token and
-# the legacy air_token cookie are admin-equivalent (exactly the
-# power they have always had); session users carry their role.
+# _guard for every /api/* and /auth/* route. Session users carry
+# their role. The legacy air_token cookie is admin-equivalent
+# (exactly the power it has always had, while an admin has legacy
+# token login enabled). The Bearer auth_token is NOT: since #310
+# it is the plugin's scoped credential (see TOKEN_ROUTES below).
 ROUTE_ROLES = [
     ('GET', re.compile(r'^/api/config$'), 'viewer'),
     ('POST', re.compile(r'^/api/config$'), 'operator'),
@@ -711,6 +713,21 @@ def _required_role(method, path):
     for m, rx, role in ROUTE_ROLES:
         if m == method and rx.match(path): return role
     return 'admin'  # fail closed: an unlisted route needs admin
+
+# (#310): the routes the shared bearer token may reach -- exactly
+# the routes the plugin calls (ai_router/backend_client.py:
+# /api/runs submit/poll/cancel/result/sidecars, plus the self-test
+# surface; /health is public and never reaches this check). Every
+# other /api/* or /auth/* route 403s for a bearer identity in
+# _guard: users, sessions, token rotate, audit, config and
+# /api/tracemaker/* require a user session with the matrix role.
+TOKEN_ROUTES = [
+    re.compile(r'^/api/runs(/|$)'),
+    re.compile(r'^/api/selftest(/|$)'),
+]
+
+def _token_route_allowed(path):
+    return any(rx.match(path) for rx in TOKEN_ROUTES)
 
 def _config_change_names(upd):
     # Audit records key NAMES only, never values (Phase 1).
@@ -890,6 +907,12 @@ class Handler(BaseHTTPRequestHandler):
         self._ident = ident
         path = urlparse(self.path).path
         if path.startswith('/api/') or path.startswith('/auth/'):
+            # (#310): a bearer identity never administers. The
+            # token is scoped to TOKEN_ROUTES whatever role
+            # _identity reports for it; anything else under /api/
+            # or /auth/ needs a user session.
+            if ident['kind'] == 'bearer' and not _token_route_allowed(path):
+                self._send(403, {'error': 'forbidden: the shared token is scoped to /api/runs and /api/selftest'}); return False
             need = _required_role(self.command, path)
             if _auth_mod.ROLE_RANK[ident['role']] < _auth_mod.ROLE_RANK[need]:
                 self._send(403, {'error': 'forbidden: requires %s' % need}); return False
