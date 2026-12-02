@@ -286,13 +286,20 @@ def test_10_admin_session_management():
     _save_session('view1', sid, body['csrf'])
 
 def test_11_legacy_toggle():
+    # (#310, owner's ruling): the toggle governs only the
+    # pre-account window. This server has accounts (root et al),
+    # so legacy sign-in is retired in every position: forcing it
+    # on is ignored (/login refuses 403, the cookie no longer
+    # authenticates); off and auto stay at the plain 401. The
+    # pre-account behaviour is covered by
+    # tests/test_backend_legacy_retire.py.
     rcookie, rcsrf = _sess('root')
     code, body, _h = _req('POST', '/api/config', {'auth': {'legacy_token_login': True}}, cookie=rcookie, csrf=rcsrf)
     assert code == 200, (code, body)
     code, body, hdrs = _req('POST', '/login', {'token': TOKEN})
-    assert code == 200 and hdrs.get('Set-Cookie', '').startswith('air_token='), (code, body)
+    assert code == 403, (code, body)  # forced on is ignored once accounts exist
     code, body, _h = _req('GET', '/api/config', cookie='air_token=' + TOKEN)
-    assert code == 200, (code, body)
+    assert code == 401, (code, body)  # the cookie no longer authenticates
     code, body, _h = _req('POST', '/api/config', {'auth': {'legacy_token_login': False}}, cookie=rcookie, csrf=rcsrf)
     assert code == 200
     code, body, _h = _req('POST', '/login', {'token': TOKEN})

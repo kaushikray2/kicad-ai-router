@@ -74,7 +74,7 @@ document.addEventListener('alpine:init', () => {
     newUser: {username: '', password: '', role: 'viewer'}, secMsg: '', secOk: true,
     userPwForm: {username: '', password: ''}, userPwError: '',
     tokenMasked: '', rotatedToken: '', rotateText: '',
-    hostsText: '', legacyChoice: 'auto', proxyChoice: false, cookieChoice: false, notices: '', acctMsg: '', acctOk: true,
+    hostsText: '', legacyChoice: 'auto', legacyRetired: false, legacyReason: '', proxyChoice: false, cookieChoice: false, notices: '', acctMsg: '', acctOk: true,
 
     async init() {
       try { const t = window.localStorage.getItem('air-theme'); if (t === 'dark' || t === 'light') this.theme = t; } catch (e) {}
@@ -138,7 +138,7 @@ document.addEventListener('alpine:init', () => {
     },
     async refreshMe() {
       try { const r = await fetch('/auth/me', {credentials: 'same-origin'});
-        if (r.ok) { this.me = await r.json(); this.csrf = this.me.csrf || ''; }
+        if (r.ok) { this.me = await r.json(); this.csrf = this.me.csrf || ''; this.legacyRetired = !!this.me.legacy_token_login_retired; this.legacyReason = this.me.legacy_token_login_reason || ''; }
         else { this.me = null; this.csrf = ''; }
       } catch (e) { this.me = null; this.csrf = ''; }
     },

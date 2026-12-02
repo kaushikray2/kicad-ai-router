@@ -110,8 +110,9 @@ def default_config():
             'retention': {'keep_runs': 200},
             # Phase 1 (backend-ui): legacy_token_login None = auto
             # (on while no users exist, off once the first user is
-            # created); cookie_secure/trust_proxy drive the session
-            # cookie's Secure flag.
+            # created); an explicit True is likewise ignored once
+            # accounts exist (retired, #310); cookie_secure and
+            # trust_proxy drive the session cookie's Secure flag.
             'auth': {'legacy_token_login': None, 'cookie_secure': False, 'trust_proxy': False},
             # Phase 2 (backend-ui): the legacy single-file page stays
             # reachable at /legacy while this is true (the default
@@ -671,9 +672,12 @@ def _validate_config_update(upd):
 # Phase 1 (backend-ui): the role matrix, enforced server-side in
 # _guard for every /api/* and /auth/* route. Session users carry
 # their role. The legacy air_token cookie is admin-equivalent
-# (exactly the power it has always had, while an admin has legacy
-# token login enabled). The Bearer auth_token is NOT: since #310
-# it is the plugin's scoped credential (see TOKEN_ROUTES below).
+# while legacy sign-in is live -- which is only before the first
+# user account exists: once accounts exist the cookie and /login
+# are retired, and an explicit legacy_token_login: true is
+# ignored (owner's ruling on #310). The Bearer auth_token is not
+# an admin credential either: since #310 it is the plugin's
+# scoped credential (see TOKEN_ROUTES below).
 ROUTE_ROLES = [
     ('GET', re.compile(r'^/api/config$'), 'viewer'),
     ('POST', re.compile(r'^/api/config$'), 'operator'),
@@ -785,10 +789,13 @@ class Handler(BaseHTTPRequestHandler):
     def _legacy_enabled(self):
         # auth.legacy_token_login: True/False is the admin's explicit
         # setting; None (auto) = on while no users exist, off once
-        # the first user is created.
+        # the first user is created. Owner's ruling on #310: once
+        # any user account exists the legacy sign-in is RETIRED --
+        # an explicit True is ignored, not just the auto default.
+        if auth_store().users_exist(): return False
         v = self._auth_cfg().get('legacy_token_login')
         if v is not None: return bool(v)
-        return not auth_store().users_exist()
+        return True
 
     def _cookies(self):
         out = {}
@@ -999,9 +1006,12 @@ class Handler(BaseHTTPRequestHandler):
                 if ident['kind'] == 'session':
                     u = auth_store().get_user(ident['username'])
                     mcp = bool(u and u['must_change_pw'])
+                _retired = auth_store().users_exist()
                 self._send(200, {'username': ident['username'], 'role': ident['role'], 'kind': ident['kind'],
                                  'csrf': ident['csrf'], 'must_change_pw': mcp,
-                                 'legacy_token_login': self._legacy_enabled()}); return
+                                 'legacy_token_login': self._legacy_enabled(),
+                                 'legacy_token_login_retired': _retired,
+                                 'legacy_token_login_reason': 'user accounts exist; legacy token sign-in works only before the first account is created' if _retired else ''}); return
             if path == '/api/system':
                 du = shutil.disk_usage(DATA)
                 self._send(200, {'backend_version': BACKEND_VERSION, 'data_dir': DATA,
@@ -1117,6 +1127,12 @@ class Handler(BaseHTTPRequestHandler):
         try:
             if path == '/login':
                 if not self._host_ok(): self._send(403, {'error': 'host not allowed'}); return
+                if auth_store().users_exist() and self._auth_cfg().get('legacy_token_login'):
+                    # (#310): forced on over existing accounts is
+                    # ignored -- the legacy door is retired, and
+                    # the refusal says so (403) instead of reading
+                    # as a credential failure.
+                    self._send(403, {'error': 'legacy token login is retired: user accounts exist'}); return
                 if not self._legacy_enabled():
                     self._send(401, {'error': 'legacy token login is disabled'}); return
                 store = auth_store(); ip = self._client_ip()

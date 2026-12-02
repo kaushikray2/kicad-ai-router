@@ -140,22 +140,23 @@ def test_bearer_config_masking():
         assert k in body, k
 
 def test_legacy_login_and_cookie():
-    # (#310) migration note: other tests in this file now create
-    # an admin user (the session vehicle for config), and a user
-    # existing turns the legacy token login off (auto). Pin it on
-    # explicitly so this test measures the cookie, not the toggle.
-    # The legacy identity itself is unchanged by #310.
+    # (#310) owner ruling: once any user account exists (this
+    # file's session tests create the admin), legacy token
+    # sign-in is retired. Pinning legacy_token_login on is
+    # ignored: /login refuses 403 ahead of any credential check
+    # and the air_token cookie no longer authenticates. The
+    # pre-account legacy flow (login 200, cookie administers,
+    # Set-Cookie shape) is covered by
+    # tests/test_backend_legacy_retire.py.
     srv = _srv()
     cfg = srv.load_config(); cfg.setdefault('auth', {})['legacy_token_login'] = True; srv.save_config(cfg)
     code, body, _r, hdrs = _req('POST', '/login', {'token': 'nope'})
-    assert code == 401, (code, body)
+    assert code == 403, (code, body)
     code, body, _r, hdrs = _req('POST', '/login', {'token': TOKEN})
-    assert code == 200 and body == {'ok': True}, (code, body)
-    sc = hdrs.get('Set-Cookie', '')
-    assert sc.startswith('air_token=' + TOKEN), sc
-    assert 'HttpOnly' in sc and 'SameSite=Strict' in sc, sc
+    assert code == 403, (code, body)
+    assert 'air_token=' not in hdrs.get('Set-Cookie', ''), hdrs
     code, body, _r, _h = _req('GET', '/api/config', cookie='air_token=' + TOKEN)
-    assert code == 200, (code, body)
+    assert code == 401, (code, body)
     code, body, _r, _h = _req('GET', '/api/config', cookie='air_token=wrong')
     assert code == 401, (code, body)
 

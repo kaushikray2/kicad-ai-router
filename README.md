@@ -301,14 +301,16 @@ Admins manage users, sessions and the API token from the
 change its password at first sign-in.
 
 **Legacy token sign-in.** The old shared-token sign-in
-(`POST /login`, the `air_token` cookie) stays available while
-`auth.legacy_token_login` allows it: by default it is on until
-the first user account exists and off afterwards; an admin can
-force it on or off in the Security settings. Turning it off does
-not affect the plugin's Bearer token. Note the legacy cookie is
-not scoped the way the Bearer token is: while legacy sign-in is
-on, the cookie carries admin-equivalent rights, so leave it off
-(the default once accounts exist) unless you need the old page.
+(`POST /login`, the `air_token` cookie) works only while no
+user accounts exist -- it is how the first admin is created
+(that, or `/auth/setup` with the token). Once any account
+exists the legacy sign-in is retired: `/login` refuses, the
+`air_token` cookie no longer authenticates, and an explicit
+`auth.legacy_token_login: true` is ignored; the Security
+settings show the toggle as unavailable, with the reason.
+Before accounts exist, `auth.legacy_token_login` still
+controls it (default on). Retiring it does not affect the
+plugin's Bearer token.
 
 **HTTPS (optional).** `docker/docker-compose.https.yaml` adds a
 Caddy 2 container (Apache-2.0, a separate program) that
