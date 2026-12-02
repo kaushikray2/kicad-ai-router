@@ -14,3 +14,10 @@ services:
     volumes:
       - ../data:/data
     cpus: 3.0
+    # (#311): bound the whole container (the HTTP server plus the
+    # job-worker children it spawns) so a memory runaway cannot
+    # take the host down with it. Sized above the largest engine
+    # peak observed on the dev set (~5.1 GiB RSS routing bitaxe)
+    # with headroom for the server at the default
+    # max_concurrent_jobs of 1.
+    mem_limit: 8g
