@@ -52,13 +52,27 @@ AUDIT_MAX_BYTES = 10 * 1024 * 1024
 AUDIT_KEEP = 5
 USERNAME_RE = re.compile(r'^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$')
 
+# (#311): scrypt is the deliberately expensive primitive on the
+# unauthenticated surface (login, setup, password change): each
+# derivation holds ~16 MB and tens of ms of CPU, so an unbounded
+# burst of concurrent verifies is a memory/CPU amplifier. At most
+# SCRYPT_MAX_CONCURRENT derivations run at once. The semaphore
+# wraps ONLY the derivation -- never request handling, and never
+# the store lock (verify_login deliberately runs scrypt unlocked).
+SCRYPT_MAX_CONCURRENT = 3
+_scrypt_slots = threading.BoundedSemaphore(SCRYPT_MAX_CONCURRENT)
+
+def _scrypt(password_bytes, salt, n, r, p, dklen):
+    with _scrypt_slots:
+        return hashlib.scrypt(password_bytes, salt=salt, n=n, r=r, p=p, dklen=dklen)
+
 def _b64e(b): return base64.b64encode(b).decode('ascii')
 
 def _b64d(s): return base64.b64decode(s.encode('ascii'))
 
 def hash_password(password):
     salt = os.urandom(SALT_LEN)
-    dk = hashlib.scrypt(password.encode('utf-8'), salt=salt, n=SCRYPT_N, r=SCRYPT_R, p=SCRYPT_P, dklen=SCRYPT_DKLEN)
+    dk = _scrypt(password.encode('utf-8'), salt, SCRYPT_N, SCRYPT_R, SCRYPT_P, SCRYPT_DKLEN)
     return 'scrypt$%d$%d$%d$%s$%s' % (SCRYPT_N, SCRYPT_R, SCRYPT_P, _b64e(salt), _b64e(dk))
 
 def verify_password(password, stored):
@@ -67,7 +81,7 @@ def verify_password(password, stored):
         kind, n, r, p, salt_b64, hash_b64 = stored.split('$')
         if kind != 'scrypt': return (False, False)
         salt = _b64d(salt_b64); expected = _b64d(hash_b64)
-        dk = hashlib.scrypt(password.encode('utf-8'), salt=salt, n=int(n), r=int(r), p=int(p), dklen=len(expected))
+        dk = _scrypt(password.encode('utf-8'), salt, int(n), int(r), int(p), len(expected))
     except Exception:
         return (False, False)
     ok = hmac.compare_digest(dk, expected)
