@@ -37,7 +37,22 @@ _STATIC_MIME = {'.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=
                 '.js': 'text/javascript; charset=utf-8', '.svg': 'image/svg+xml',
                 '.md': 'text/plain; charset=utf-8', '.txt': 'text/plain; charset=utf-8',
                 '.json': 'application/json', '.png': 'image/png', '.ico': 'image/x-icon'}
-MAX_BODY = 200 * 1024 * 1024  # stated cap: whole-board uploads, LAN v1
+# (#311): per-route request-body caps, enforced from the headers
+# before a single body byte is read (see Handler._body). Every
+# JSON route takes a small object -- credentials, config, user
+# records -- so the default cap is KB-sized; only POST /api/runs
+# takes a board, and do_POST runs _guard (auth + role) before
+# _json_body there, so the one large cap is never reachable
+# unauthenticated. The old single 200 MB cap let an
+# unauthenticated client make the server buffer up to 200 MB per
+# connection on /auth/login alone.
+BODY_CAP_SMALL = 64 * 1024           # /auth/*, /login, the JSON API
+BODY_CAP_RUNS = 64 * 1024 * 1024     # POST /api/runs only
+# RUNS sizing: the largest board ever submitted to the production
+# backend is 10,113,374 bytes (~13.5 MB once base64-wrapped in
+# the request JSON, with .kicad_pro/.dru sidecars beside it);
+# 64 MiB is ~4.7x that wire size -- raw boards to roughly 48 MB
+# still fit.
 _lock = threading.Lock()
 _STARTED_AT = time.time()
 _WORKERS = 0
@@ -753,8 +768,22 @@ class _BodyError(ValueError):
     # separately from their generic 500.
     pass
 
+class _BodyTooLarge(ValueError):
+    # (#311): the declared (or chunked-decoded) body exceeds the
+    # route's cap -- a 413, raised from the headers before the
+    # body is read, so an oversized body is never buffered.
+    def __init__(self, cap):
+        super().__init__('request body exceeds the %d-byte cap for this route' % cap)
+        self.cap = cap
+
 class Handler(BaseHTTPRequestHandler):
     protocol_version = 'HTTP/1.1'
+    # (#311): StreamRequestHandler applies this to the connection
+    # socket, so a stalled or drip-feeding client cannot hold a
+    # handler thread forever; it also bounds idle keep-alive
+    # connections. 120 s is far beyond any request this LAN server
+    # legitimately takes (the largest body is a 64 MiB upload).
+    timeout = 120
     def log_message(self, *a): pass
 
     def _cfg(self): return load_config()
@@ -885,16 +914,56 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def _body_cap(self):
+        # (#311): only POST /api/runs may be large, and do_POST
+        # has already run _guard by the time it reads a body;
+        # everything else is a small JSON object.
+        if self.command == 'POST' and urlparse(self.path).path == '/api/runs':
+            return BODY_CAP_RUNS
+        return BODY_CAP_SMALL
+
+    def _read_chunked(self, cap):
+        # (#311): a chunked body carries no Content-Length to
+        # check up front, so decode it chunk by chunk and never
+        # buffer more than cap+1 bytes.
+        out = bytearray()
+        while True:
+            line = self.rfile.readline(65537)
+            if not line: raise _BodyError('truncated chunked body')
+            try: size = int(line.split(b';')[0].strip(), 16)
+            except ValueError: raise _BodyError('invalid chunk size in chunked body')
+            if size < 0: raise _BodyError('invalid chunk size in chunked body')
+            if size == 0:
+                while True:  # trailer lines end at a blank line
+                    t = self.rfile.readline(65537)
+                    if t in (b'\r\n', b'\n', b''): break
+                return bytes(out)
+            remaining = size
+            while remaining > 0:
+                piece = self.rfile.read(min(remaining, cap + 1 - len(out)))
+                if not piece: raise _BodyError('truncated chunked body')
+                out += piece; remaining -= len(piece)
+                if len(out) > cap: raise _BodyTooLarge(cap)
+            self.rfile.read(2)  # the chunk's trailing CRLF
+
     def _body(self):
         # (#296): a negative Content-Length passed the old
         # "n > MAX_BODY" check and rfile.read(-1) then read to
         # EOF -- the handler thread hung until the client closed,
         # on unauthenticated endpoints too. A non-integer header
         # raised ValueError into the catch-all 500. Both are 400s.
+        # (#311): the cap check runs on the DECLARED length,
+        # before any read: an over-cap body is refused 413
+        # without being buffered, authenticated or not.
+        cap = self._body_cap()
+        if 'chunked' in (self.headers.get('Transfer-Encoding') or '').lower():
+            data = self._read_chunked(cap)
+            self._body_taken = True
+            return data
         try: n = int(self.headers.get('Content-Length') or 0)
         except (TypeError, ValueError): raise _BodyError('invalid Content-Length')
         if n < 0: raise _BodyError('invalid Content-Length')
-        if n > MAX_BODY: raise RuntimeError('body over the %d MB cap' % (MAX_BODY // 1048576))
+        if n > cap: raise _BodyTooLarge(cap)
         data = self.rfile.read(n) if n else b''
         # (#304): the body counts as taken only once its framing
         # validated and the bytes are consumed. An invalid
@@ -1308,6 +1377,7 @@ class Handler(BaseHTTPRequestHandler):
                 # malformed JSON, a non-object body, and undecodable
                 # base64 used to fall into the catch-all below.
                 try: req = self._json_body()
+                except _BodyTooLarge: raise  # (#311): the cap refusal is a 413, not a JSON error -- do_POST's catch-all maps it
                 except Exception: self._send(400, {'error': 'request body must be valid JSON'}); return
                 if not isinstance(req, dict):
                     self._send(400, {'error': 'request body must be a JSON object'}); return
@@ -1369,6 +1439,8 @@ class Handler(BaseHTTPRequestHandler):
             self._send(404, {'error': 'not found'})
         except _BodyError as e:
             self._send(400, {'error': str(e)})
+        except _BodyTooLarge as e:
+            self._send(413, {'error': str(e), 'limit_bytes': e.cap})
         except Exception as e:
             self._send(500, {'error': str(e)[:400]})
 
@@ -1388,6 +1460,8 @@ class Handler(BaseHTTPRequestHandler):
             self._send(404, {'error': 'not found'})
         except _BodyError as e:
             self._send(400, {'error': str(e)})
+        except _BodyTooLarge as e:
+            self._send(413, {'error': str(e), 'limit_bytes': e.cap})
         except Exception as e:
             self._send(500, {'error': str(e)[:400]})
 
@@ -1457,6 +1531,38 @@ def _user_cli(args):
     print(('created %s (%s)' % (name, role)) if not err else ('error: %s' % err))
     sys.exit(0 if not err else 1)
 
+# (#311): bound concurrent connections. ThreadingHTTPServer
+# spawns a thread per connection with no ceiling, so a connection
+# flood is an unbounded thread/memory flood. At the cap a new
+# connection is answered 503 and closed -- it never queues a
+# thread. 64 is far above this LAN backend's real concurrency
+# (the plugin polls one run at a time; the web UI is a handful of
+# browsers); job workers are subprocesses and unaffected.
+MAX_CONNECTIONS = 64
+
+class BackendHTTPServer(ThreadingHTTPServer):
+    daemon_threads = True
+    def __init__(self, *a, **kw):
+        self._conn_slots = threading.BoundedSemaphore(MAX_CONNECTIONS)
+        super().__init__(*a, **kw)
+    def process_request(self, request, client_address):
+        if not self._conn_slots.acquire(blocking=False):
+            try:
+                body = b'{"error": "server busy: connection limit reached"}'
+                request.sendall(b'HTTP/1.1 503 Service Unavailable\r\n'
+                                b'Content-Type: application/json\r\n'
+                                b'Content-Length: ' + str(len(body)).encode('ascii') + b'\r\n'
+                                b'Retry-After: 1\r\nConnection: close\r\n\r\n' + body)
+            except OSError: pass
+            self.shutdown_request(request)
+            return
+        try: super().process_request(request, client_address)
+        except Exception:
+            self._conn_slots.release(); raise
+    def process_request_thread(self, request, client_address):
+        try: super().process_request_thread(request, client_address)
+        finally: self._conn_slots.release()
+
 def main():
     global _WORKERS
     os.makedirs(os.path.join(DATA, 'config'), exist_ok=True)
@@ -1488,7 +1594,7 @@ def main():
     for _ in range(nworkers):
         threading.Thread(target=_worker_loop, daemon=True).start()
     print('job workers: %d' % nworkers, flush=True)
-    srv = ThreadingHTTPServer(('0.0.0.0', PORT), Handler)
+    srv = BackendHTTPServer(('0.0.0.0', PORT), Handler)
     print('ai-router backend %s on :%d (data %s)' % (BACKEND_VERSION, PORT, DATA), flush=True)
     srv.serve_forever()
 
