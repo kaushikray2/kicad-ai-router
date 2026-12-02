@@ -166,7 +166,10 @@ def test_274_must_change_pw_enforced_server_side():
     code, body, _h = _req('s274', 'GET', '/auth/me', cookie=ck2)
     assert code == 200 and body['must_change_pw'] is True, (code, body)  # me stays open
     code, body, _h = _req('s274', 'GET', '/api/users', token=TOKEN)
-    assert code == 200, (code, body)  # Bearer (plugin) is not a user session
+    # (#310): the Bearer token is scoped out of /api/users entirely;
+    # what answers is the scope 403, NOT the session pw gate -- the
+    # token is not a user session and carries no must_change_pw.
+    assert code == 403 and body.get('must_change_pw') is not True, (code, body)
     code, body, _h = _req('s274', 'POST', '/auth/password', {'current': 'admin2 password 1', 'new': 'admin2 password 2'}, cookie=ck2, csrf=csrf2)
     assert code == 200, (code, body)  # the change itself stays open
     sc = _h.get('Set-Cookie', '')
@@ -458,6 +461,10 @@ def test_286_cfg_cache_never_tears():
 
 def test_286_config_rmw_does_not_clobber_token_rotation():
     srv, _p, _d = _srv('s286')
+    # (#310): config saves and token rotation are admin-session
+    # work now; the race is between the same two RMW writers,
+    # driven through the session the web UI would use.
+    ck, csrf = _setup_admin('s286')
     entered = threading.Event(); release = threading.Event(); state = {'blocked': False}
     orig_write = srv._atomic_write
     def blocking_write(path, data):
@@ -469,9 +476,9 @@ def test_286_config_rmw_does_not_clobber_token_rotation():
     srv._atomic_write = blocking_write
     results = {}
     def do_config():
-        results['config'] = _req('s286', 'POST', '/api/config', {'llm': {'model': 'rmw-model'}}, token=TOKEN)
+        results['config'] = _req('s286', 'POST', '/api/config', {'llm': {'model': 'rmw-model'}}, cookie=ck, csrf=csrf)
     def do_rotate():
-        results['rotate'] = _req('s286', 'POST', '/api/token/rotate', {}, token=TOKEN)
+        results['rotate'] = _req('s286', 'POST', '/api/token/rotate', {}, cookie=ck, csrf=csrf)
     try:
         ta = threading.Thread(target=do_config); ta.start()
         assert entered.wait(30)
@@ -484,9 +491,9 @@ def test_286_config_rmw_does_not_clobber_token_rotation():
     code, body, _h = results['rotate']
     assert code == 200, results
     new_tok = body['auth_token']
-    code, body, _h = _req('s286', 'GET', '/api/token', token=new_tok)
-    assert code == 200, (code, body)  # the rotation survived the concurrent config save
-    code, body, _h = _req('s286', 'GET', '/api/config', token=new_tok)
+    code, body, _h = _req('s286', 'GET', '/api/token', cookie=ck)
+    assert code == 200 and body['masked'].endswith(new_tok[-4:]), (code, body)  # the rotation survived the concurrent config save
+    code, body, _h = _req('s286', 'GET', '/api/config', cookie=ck)
     assert body['llm']['model'] == 'rmw-model', body  # and the config save survived too
 
 

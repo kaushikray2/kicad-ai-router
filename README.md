@@ -269,9 +269,18 @@ with lockout after repeated failures, an audit log at
 | operator | viewer + submit/cancel jobs, run the self-test, edit routing and LLM settings |
 | admin | operator + TraceMaker select/update, record baselines, users, sessions, API-token rotation, allowed hosts, security settings |
 
-The plugin is unaffected: `Authorization: Bearer <auth_token>`
-keeps working on every API route with admin-equivalent rights,
-exactly as before accounts existed.
+The plugin is unaffected on the routes it uses -- but the
+token is no longer an admin credential (#310).
+`Authorization: Bearer <auth_token>` is scoped to the plugin's
+own surface -- `/health` and `/api/runs*` --
+and is refused (403) on everything else: users, sessions,
+API-token rotation, the audit log, the config and TraceMaker
+administration all require signing in as a user with the role
+the route needs (admin for those). Scripts or tools that used
+the shared token for admin actions must switch to an admin
+sign-in; that break is deliberate -- the token ships in every
+plugin install, so it must not be able to administer the
+server.
 
 **First admin -- pick one:**
 
@@ -292,11 +301,16 @@ Admins manage users, sessions and the API token from the
 change its password at first sign-in.
 
 **Legacy token sign-in.** The old shared-token sign-in
-(`POST /login`, the `air_token` cookie) stays available while
-`auth.legacy_token_login` allows it: by default it is on until
-the first user account exists and off afterwards; an admin can
-force it on or off in the Security settings. Turning it off does
-not affect the plugin's Bearer token.
+(`POST /login`, the `air_token` cookie) works only while no
+user accounts exist -- it is how the first admin is created
+(that, or `/auth/setup` with the token). Once any account
+exists the legacy sign-in is retired: `/login` refuses, the
+`air_token` cookie no longer authenticates, and an explicit
+`auth.legacy_token_login: true` is ignored; the Security
+settings show the toggle as unavailable, with the reason.
+Before accounts exist, `auth.legacy_token_login` still
+controls it (default on). Retiring it does not affect the
+plugin's Bearer token.
 
 **HTTPS (optional).** `docker/docker-compose.https.yaml` adds a
 Caddy 2 container (Apache-2.0, a separate program) that

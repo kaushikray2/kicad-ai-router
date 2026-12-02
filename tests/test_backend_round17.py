@@ -165,13 +165,17 @@ def test_295_update_user_rejects_nonboolean_disabled():
     assert err is None and rec['disabled'] is False
 
 def test_295_patch_users_string_false_is_a_400():
-    code, body, _h = _req('s295', 'POST', '/auth/setup', {'token': TOKEN, 'username': 'admin1', 'password': 'admin password 1'})
+    code, body, hdrs = _req('s295', 'POST', '/auth/setup', {'token': TOKEN, 'username': 'admin1', 'password': 'admin password 1'})
     assert code == 200, (code, body)
-    code, body, _h = _req('s295', 'POST', '/api/users', {'username': 'victim', 'password': 'victim password 1', 'role': 'viewer'}, token=TOKEN)
+    # (#310): user administration runs on the admin session the
+    # setup just created -- the shared token is scoped to the
+    # plugin API and gets 403 on these routes.
+    ck, csrf = 'air_session=' + hdrs['Set-Cookie'].split(';')[0].split('=', 1)[1], body['csrf']
+    code, body, _h = _req('s295', 'POST', '/api/users', {'username': 'victim', 'password': 'victim password 1', 'role': 'viewer'}, cookie=ck, csrf=csrf)
     assert code == 200, (code, body)
-    code, body, _h = _req('s295', 'PATCH', '/api/users/victim', {'disabled': 'false'}, token=TOKEN)
+    code, body, _h = _req('s295', 'PATCH', '/api/users/victim', {'disabled': 'false'}, cookie=ck, csrf=csrf)
     assert code == 400 and body.get('error') == 'disabled must be a boolean', (code, body)
-    code, body, _h = _req('s295', 'GET', '/api/users', token=TOKEN)
+    code, body, _h = _req('s295', 'GET', '/api/users', cookie=ck)
     victim = [u for u in body['users'] if u['username'] == 'victim'][0]
     assert victim['disabled'] is False, victim
 
@@ -264,7 +268,11 @@ def test_298_concurrent_setup_creates_exactly_one_admin():
         for t in ts: t.join(60)
         codes = sorted(r[0] for r in results)
         assert codes == [200, 403], (rnd, results)
-        code, body, _h = _req(tag, 'GET', '/api/users', token=TOKEN)
+        # (#310): the census runs on the winning setup's session --
+        # the shared token gets 403 on /api/users now.
+        win = [r for r in results if r[0] == 200][0]
+        ck = 'air_session=' + win[2]['Set-Cookie'].split(';')[0].split('=', 1)[1]
+        code, body, _h = _req(tag, 'GET', '/api/users', cookie=ck)
         assert code == 200 and len(body['users']) == 1, (rnd, code, body)
         assert body['users'][0]['role'] == 'admin'
 

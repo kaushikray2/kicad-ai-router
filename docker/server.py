@@ -110,8 +110,9 @@ def default_config():
             'retention': {'keep_runs': 200},
             # Phase 1 (backend-ui): legacy_token_login None = auto
             # (on while no users exist, off once the first user is
-            # created); cookie_secure/trust_proxy drive the session
-            # cookie's Secure flag.
+            # created); an explicit True is likewise ignored once
+            # accounts exist (retired, #310); cookie_secure and
+            # trust_proxy drive the session cookie's Secure flag.
             'auth': {'legacy_token_login': None, 'cookie_secure': False, 'trust_proxy': False},
             # Phase 2 (backend-ui): the legacy single-file page stays
             # reachable at /legacy while this is true (the default
@@ -669,9 +670,14 @@ def _validate_config_update(upd):
 
 # ------------------------------------------------------------- HTTP
 # Phase 1 (backend-ui): the role matrix, enforced server-side in
-# _guard for every /api/* and /auth/* route. Bearer auth_token and
-# the legacy air_token cookie are admin-equivalent (exactly the
-# power they have always had); session users carry their role.
+# _guard for every /api/* and /auth/* route. Session users carry
+# their role. The legacy air_token cookie is admin-equivalent
+# while legacy sign-in is live -- which is only before the first
+# user account exists: once accounts exist the cookie and /login
+# are retired, and an explicit legacy_token_login: true is
+# ignored (owner's ruling on #310). The Bearer auth_token is not
+# an admin credential either: since #310 it is the plugin's
+# scoped credential (see TOKEN_ROUTES below).
 ROUTE_ROLES = [
     ('GET', re.compile(r'^/api/config$'), 'viewer'),
     ('POST', re.compile(r'^/api/config$'), 'operator'),
@@ -711,6 +717,24 @@ def _required_role(method, path):
     for m, rx, role in ROUTE_ROLES:
         if m == method and rx.match(path): return role
     return 'admin'  # fail closed: an unlisted route needs admin
+
+# (#310): the routes the shared bearer token may reach -- exactly
+# the routes the plugin calls (ai_router/backend_client.py:
+# /api/runs submit/poll/cancel/result/sidecars; /health is public
+# and never reaches this check). Every other /api/* or /auth/*
+# route 403s for a bearer identity in _guard: users, sessions,
+# token rotate, audit, config, /api/tracemaker/* and the whole
+# self-test surface require a user session with the matrix role.
+# The self-test routes were in the token's scope in the first
+# #310 cut; the owner's review took them out -- the plugin calls
+# no self-test route, and POST /api/selftest/record writes the
+# baselines, which is an admin session's work.
+TOKEN_ROUTES = [
+    re.compile(r'^/api/runs(/|$)'),
+]
+
+def _token_route_allowed(path):
+    return any(rx.match(path) for rx in TOKEN_ROUTES)
 
 def _config_change_names(upd):
     # Audit records key NAMES only, never values (Phase 1).
@@ -765,10 +789,13 @@ class Handler(BaseHTTPRequestHandler):
     def _legacy_enabled(self):
         # auth.legacy_token_login: True/False is the admin's explicit
         # setting; None (auto) = on while no users exist, off once
-        # the first user is created.
+        # the first user is created. Owner's ruling on #310: once
+        # any user account exists the legacy sign-in is RETIRED --
+        # an explicit True is ignored, not just the auto default.
+        if auth_store().users_exist(): return False
         v = self._auth_cfg().get('legacy_token_login')
         if v is not None: return bool(v)
-        return not auth_store().users_exist()
+        return True
 
     def _cookies(self):
         out = {}
@@ -788,7 +815,7 @@ class Handler(BaseHTTPRequestHandler):
         tok = self._cfg().get('auth_token', '')
         auth = self.headers.get('Authorization') or ''
         if tok and auth.startswith('Bearer ') and _tok_eq(auth[7:], tok):
-            return {'username': 'token', 'role': 'admin', 'kind': 'bearer', 'csrf': '', 'sid': ''}
+            return {'username': 'token', 'role': 'operator', 'kind': 'bearer', 'csrf': '', 'sid': ''}
         cookies = self._cookies()
         sid = cookies.get('air_session')
         if sid:
@@ -890,6 +917,12 @@ class Handler(BaseHTTPRequestHandler):
         self._ident = ident
         path = urlparse(self.path).path
         if path.startswith('/api/') or path.startswith('/auth/'):
+            # (#310): a bearer identity never administers. The
+            # token is scoped to TOKEN_ROUTES whatever role
+            # _identity reports for it; anything else under /api/
+            # or /auth/ needs a user session.
+            if ident['kind'] == 'bearer' and not _token_route_allowed(path):
+                self._send(403, {'error': 'forbidden: the shared token is scoped to /api/runs'}); return False
             need = _required_role(self.command, path)
             if _auth_mod.ROLE_RANK[ident['role']] < _auth_mod.ROLE_RANK[need]:
                 self._send(403, {'error': 'forbidden: requires %s' % need}); return False
@@ -973,9 +1006,12 @@ class Handler(BaseHTTPRequestHandler):
                 if ident['kind'] == 'session':
                     u = auth_store().get_user(ident['username'])
                     mcp = bool(u and u['must_change_pw'])
+                _retired = auth_store().users_exist()
                 self._send(200, {'username': ident['username'], 'role': ident['role'], 'kind': ident['kind'],
                                  'csrf': ident['csrf'], 'must_change_pw': mcp,
-                                 'legacy_token_login': self._legacy_enabled()}); return
+                                 'legacy_token_login': self._legacy_enabled(),
+                                 'legacy_token_login_retired': _retired,
+                                 'legacy_token_login_reason': 'user accounts exist; legacy token sign-in works only before the first account is created' if _retired else ''}); return
             if path == '/api/system':
                 du = shutil.disk_usage(DATA)
                 self._send(200, {'backend_version': BACKEND_VERSION, 'data_dir': DATA,
@@ -1091,6 +1127,12 @@ class Handler(BaseHTTPRequestHandler):
         try:
             if path == '/login':
                 if not self._host_ok(): self._send(403, {'error': 'host not allowed'}); return
+                if auth_store().users_exist() and self._auth_cfg().get('legacy_token_login'):
+                    # (#310): forced on over existing accounts is
+                    # ignored -- the legacy door is retired, and
+                    # the refusal says so (403) instead of reading
+                    # as a credential failure.
+                    self._send(403, {'error': 'legacy token login is retired: user accounts exist'}); return
                 if not self._legacy_enabled():
                     self._send(401, {'error': 'legacy token login is disabled'}); return
                 store = auth_store(); ip = self._client_ip()
