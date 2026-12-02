@@ -272,7 +272,7 @@ with lockout after repeated failures, an audit log at
 The plugin is unaffected on the routes it uses -- but the
 token is no longer an admin credential (#310).
 `Authorization: Bearer <auth_token>` is scoped to the plugin's
-own surface -- `/health`, `/api/runs*` and `/api/selftest*` --
+own surface -- `/health` and `/api/runs*` --
 and is refused (403) on everything else: users, sessions,
 API-token rotation, the audit log, the config and TraceMaker
 administration all require signing in as a user with the role

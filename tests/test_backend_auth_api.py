@@ -196,9 +196,12 @@ def test_06_role_matrix():
         ('POST', '/api/tracemaker/select', {'version': '9.9.9'}, {None: 401, 'view1': 403, 'op1': 403, 'root': 400, 'bearer': 403}),
         ('GET', '/api/runs', None, {None: 401, 'view1': 200, 'op1': 200, 'bearer': 200}),
         ('POST', '/api/runs', payload, {None: 401, 'view1': 403, 'op1': 200, 'bearer': 200}),
-        ('GET', '/api/selftest', None, {None: 401, 'view1': 200, 'op1': 200, 'bearer': 200}),
-        ('POST', '/api/selftest/run', {}, {None: 401, 'view1': 403, 'op1': 200, 'bearer': 200}),
-        ('POST', '/api/selftest/record', {}, {None: 401, 'view1': 403, 'op1': 403, 'root': 200, 'bearer': 200}),
+        # (#310, owner's review): the self-test surface left the
+        # token scope -- bearer is 403 on all three self-test
+        # routes; the session roles are unchanged.
+        ('GET', '/api/selftest', None, {None: 401, 'view1': 200, 'op1': 200, 'bearer': 403}),
+        ('POST', '/api/selftest/run', {}, {None: 401, 'view1': 403, 'op1': 200, 'bearer': 403}),
+        ('POST', '/api/selftest/record', {}, {None: 401, 'view1': 403, 'op1': 403, 'root': 200, 'bearer': 403}),
         ('GET', '/api/users', None, {None: 401, 'view1': 403, 'op1': 403, 'root': 200, 'bearer': 403}),
         ('GET', '/api/sessions', None, {None: 401, 'view1': 403, 'op1': 403, 'root': 200}),
         ('GET', '/api/audit', None, {None: 401, 'view1': 403, 'op1': 403, 'root': 200}),

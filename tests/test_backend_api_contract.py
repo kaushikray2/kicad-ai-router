@@ -33,7 +33,7 @@ returned, empty api_key keeps, clear_api_key clears), submit ->
 rows for the shipped fixture boards.
 
 Amended for #310 (owner's fourth-review programme): the shared
-bearer token is scoped to /api/runs* and /api/selftest*, so the
+bearer token is scoped to /api/runs* only, so the
 config and TraceMaker scenarios below run on a seeded admin
 session instead of the token. The routes' own contract -- shapes,
 masking, status codes -- is unchanged; only the token's power
@@ -230,7 +230,13 @@ def test_tracemaker_get_and_select_uninstalled():
     assert code == 403, (code, body)
 
 def test_selftest_rows_for_fixture_boards():
+    # (#310, owner's review): the self-test surface is outside
+    # the token scope -- the bearer gets 403 on the same route,
+    # and the rows are read on an admin session instead.
     code, body, _r, _h = _req('GET', '/api/selftest', token=TOKEN)
+    assert code == 403, (code, body)
+    cookie, _csrf = _admin()
+    code, body, _r, _h = _req('GET', '/api/selftest', cookie=cookie)
     assert code == 200 and isinstance(body, list), (code, body)
     names = {r['board'] for r in body}
     assert 'hbridge-driver.kicad_pcb' in names and 'mapone.kicad_pcb' in names, names

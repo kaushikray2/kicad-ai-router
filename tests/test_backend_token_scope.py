@@ -22,9 +22,14 @@ an admin. It used to carry role admin in _identity, so every plugin
 install could administer the server (users, sessions, token rotate,
 audit, config, TraceMaker select/update). The token is now scoped
 in _guard to the routes the plugin actually calls -- /api/runs*
-and /api/selftest* (/health is public) -- and gets 403 on every
-admin route; administration requires a user session with the role
-the route matrix demands.
+(/health is public) -- and gets 403 on every other route;
+administration requires a user session with the role the route
+matrix demands. The bearer identity's role is 'operator', the
+most the plugin needs (submit and cancel), so the role matrix
+caps it inside its allowlist too. The first #310 cut also scoped
+in /api/selftest*; the owner's review removed it -- the plugin
+calls no self-test route, and POST /api/selftest/record writes
+the baselines, which is an admin session's work.
 
 Fail-before: on pristine main every assertion in
 test_03_bearer_403_on_each_admin_route fails (the token reaches
@@ -111,11 +116,8 @@ def test_02_plugin_flows_with_bearer_pass():
     assert job['status'] == 'cancelled', job
     dest = os.path.join(work, 'out.kicad_pro')
     assert client.download_sidecar(url, TOKEN, jid, 'result.pro', dest) is False  # no sidecar yet: False, no raise
-    # the self-test surface is in the token scope too
-    code, body, _h = _req('GET', '/api/selftest', token=TOKEN)
-    assert code == 200, (code, body)
-    code, body, _h = _req('POST', '/api/selftest/run', {}, token=TOKEN)
-    assert code == 200, (code, body)
+    # the plugin calls no self-test route: the whole self-test
+    # surface sits outside the token scope (403 matrix, test_03)
     code, body, _h = _req('GET', '/api/runs', token=TOKEN)
     assert code == 200 and any(r['id'] == jid for r in body), (code, body)
 
@@ -142,6 +144,9 @@ ADMIN_ROUTES = [
     ('GET', '/api/system', None),
     ('GET', '/auth/me', None),
     ('POST', '/auth/password', {'current': 'x', 'new': 'y'}),
+    ('GET', '/api/selftest', None),
+    ('POST', '/api/selftest/run', {}),
+    ('POST', '/api/selftest/record', {}),
     ('POST', '/api/token/rotate', {}),
 ]
 
@@ -150,6 +155,19 @@ def test_03_bearer_403_on_each_admin_route():
         code, resp, _h = _req(method, path, body, token=TOKEN)
         assert code == 403, (method, path, code, resp)
         assert 'forbidden' in (resp or {}).get('error', ''), (method, path, resp)
+
+def test_03b_bearer_record_leaves_baselines_untouched():
+    # POST /api/selftest/record writes selftest/baselines.json.
+    # Refused for the token, the file must stay byte-identical
+    # (or still absent): a baseline the token recorded would be
+    # an admin action taken with the plugin credential.
+    _srv()
+    p = os.path.join(_state['data'], 'selftest', 'baselines.json')
+    before = open(p, 'rb').read() if os.path.exists(p) else None
+    code, body, _h = _req('POST', '/api/selftest/record', {}, token=TOKEN)
+    assert code == 403, (code, body)
+    after = open(p, 'rb').read() if os.path.exists(p) else None
+    assert after == before, (before, after)
 
 def test_04_admin_session_still_administers():
     cookie, csrf = _admin_session()

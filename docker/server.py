@@ -716,14 +716,17 @@ def _required_role(method, path):
 
 # (#310): the routes the shared bearer token may reach -- exactly
 # the routes the plugin calls (ai_router/backend_client.py:
-# /api/runs submit/poll/cancel/result/sidecars, plus the self-test
-# surface; /health is public and never reaches this check). Every
-# other /api/* or /auth/* route 403s for a bearer identity in
-# _guard: users, sessions, token rotate, audit, config and
-# /api/tracemaker/* require a user session with the matrix role.
+# /api/runs submit/poll/cancel/result/sidecars; /health is public
+# and never reaches this check). Every other /api/* or /auth/*
+# route 403s for a bearer identity in _guard: users, sessions,
+# token rotate, audit, config, /api/tracemaker/* and the whole
+# self-test surface require a user session with the matrix role.
+# The self-test routes were in the token's scope in the first
+# #310 cut; the owner's review took them out -- the plugin calls
+# no self-test route, and POST /api/selftest/record writes the
+# baselines, which is an admin session's work.
 TOKEN_ROUTES = [
     re.compile(r'^/api/runs(/|$)'),
-    re.compile(r'^/api/selftest(/|$)'),
 ]
 
 def _token_route_allowed(path):
@@ -805,7 +808,7 @@ class Handler(BaseHTTPRequestHandler):
         tok = self._cfg().get('auth_token', '')
         auth = self.headers.get('Authorization') or ''
         if tok and auth.startswith('Bearer ') and _tok_eq(auth[7:], tok):
-            return {'username': 'token', 'role': 'admin', 'kind': 'bearer', 'csrf': '', 'sid': ''}
+            return {'username': 'token', 'role': 'operator', 'kind': 'bearer', 'csrf': '', 'sid': ''}
         cookies = self._cookies()
         sid = cookies.get('air_session')
         if sid:
@@ -912,7 +915,7 @@ class Handler(BaseHTTPRequestHandler):
             # _identity reports for it; anything else under /api/
             # or /auth/ needs a user session.
             if ident['kind'] == 'bearer' and not _token_route_allowed(path):
-                self._send(403, {'error': 'forbidden: the shared token is scoped to /api/runs and /api/selftest'}); return False
+                self._send(403, {'error': 'forbidden: the shared token is scoped to /api/runs'}); return False
             need = _required_role(self.command, path)
             if _auth_mod.ROLE_RANK[ident['role']] < _auth_mod.ROLE_RANK[need]:
                 self._send(403, {'error': 'forbidden: requires %s' % need}); return False
