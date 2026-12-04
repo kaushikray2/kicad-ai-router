@@ -769,9 +769,9 @@ class _BodyError(ValueError):
     pass
 
 class _BodyTooLarge(ValueError):
-    # (#311): the declared (or chunked-decoded) body exceeds the
-    # route's cap -- a 413, raised from the headers before the
-    # body is read, so an oversized body is never buffered.
+    # (#311): the declared body exceeds the route's cap -- a 413,
+    # raised from the headers before the body is read, so an
+    # oversized body is never buffered.
     def __init__(self, cap):
         super().__init__('request body exceeds the %d-byte cap for this route' % cap)
         self.cap = cap
@@ -917,6 +917,22 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def _refuse_te(self):
+        # (#311; the #321 HTTP-framing item, pulled forward by the
+        # owner's ruling because it is the same function): any
+        # request carrying a Transfer-Encoding header is refused
+        # 400 and the connection is closed. Chunked bodies are
+        # not decoded at all -- refusing the framing outright
+        # removes the chunked decoder and its accounting from the
+        # attack surface and leaves exactly one body framing,
+        # Content-Length, whose declared size the per-route caps
+        # check before any read. Every legitimate client of this
+        # backend (the plugin, the web UI, curl) sends a
+        # Content-Length body.
+        self.close_connection = True
+        self._send(400, {'error': 'Transfer-Encoding is not accepted; send the body with a Content-Length'},
+                   headers={'Connection': 'close'})
+
     def _body_cap(self):
         # (#311): only POST /api/runs may be large, and do_POST
         # has already run _guard by the time it reads a body;
@@ -924,30 +940,6 @@ class Handler(BaseHTTPRequestHandler):
         if self.command == 'POST' and urlparse(self.path).path == '/api/runs':
             return BODY_CAP_RUNS
         return BODY_CAP_SMALL
-
-    def _read_chunked(self, cap):
-        # (#311): a chunked body carries no Content-Length to
-        # check up front, so decode it chunk by chunk and never
-        # buffer more than cap+1 bytes.
-        out = bytearray()
-        while True:
-            line = self.rfile.readline(65537)
-            if not line: raise _BodyError('truncated chunked body')
-            try: size = int(line.split(b';')[0].strip(), 16)
-            except ValueError: raise _BodyError('invalid chunk size in chunked body')
-            if size < 0: raise _BodyError('invalid chunk size in chunked body')
-            if size == 0:
-                while True:  # trailer lines end at a blank line
-                    t = self.rfile.readline(65537)
-                    if t in (b'\r\n', b'\n', b''): break
-                return bytes(out)
-            remaining = size
-            while remaining > 0:
-                piece = self.rfile.read(min(remaining, cap + 1 - len(out)))
-                if not piece: raise _BodyError('truncated chunked body')
-                out += piece; remaining -= len(piece)
-                if len(out) > cap: raise _BodyTooLarge(cap)
-            self.rfile.read(2)  # the chunk's trailing CRLF
 
     def _body(self):
         # (#296): a negative Content-Length passed the old
@@ -959,10 +951,13 @@ class Handler(BaseHTTPRequestHandler):
         # before any read: an over-cap body is refused 413
         # without being buffered, authenticated or not.
         cap = self._body_cap()
-        if 'chunked' in (self.headers.get('Transfer-Encoding') or '').lower():
-            data = self._read_chunked(cap)
-            self._body_taken = True
-            return data
+        if self.headers.get('Transfer-Encoding') is not None:
+            # Backstop: the do_* methods refuse Transfer-Encoding
+            # before routing (see _refuse_te), so this is
+            # unreachable through the HTTP surface; it keeps
+            # _body itself from ever falling back to a second
+            # body framing if a future caller bypasses them.
+            raise _BodyError('Transfer-Encoding is not accepted; send the body with a Content-Length')
         try: n = int(self.headers.get('Content-Length') or 0)
         except (TypeError, ValueError): raise _BodyError('invalid Content-Length')
         if n < 0: raise _BodyError('invalid Content-Length')
@@ -1036,6 +1031,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         self._body_taken = False
+        if self.headers.get('Transfer-Encoding') is not None:
+            self._refuse_te(); return
         path = urlparse(self.path).path
         try:
             if path == '/health':
@@ -1195,6 +1192,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         self._body_taken = False
+        if self.headers.get('Transfer-Encoding') is not None:
+            self._refuse_te(); return
         path = urlparse(self.path).path
         try:
             if path == '/login':
@@ -1449,6 +1448,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_PATCH(self):
         self._body_taken = False
+        if self.headers.get('Transfer-Encoding') is not None:
+            self._refuse_te(); return
         path = urlparse(self.path).path
         try:
             if not self._guard(): return
@@ -1470,6 +1471,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_DELETE(self):
         self._body_taken = False
+        if self.headers.get('Transfer-Encoding') is not None:
+            self._refuse_te(); return
         path = urlparse(self.path).path
         try:
             if not self._guard(): return

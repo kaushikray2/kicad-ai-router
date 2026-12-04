@@ -25,15 +25,17 @@ per connection on /auth/login, /auth/setup and /login alone --
 an unauthenticated memory-exhaustion surface. Now every JSON
 route is capped at BODY_CAP_SMALL (64 KiB) and only
 POST /api/runs -- which do_POST guards (auth + role) before it
-reads a body -- gets BODY_CAP_RUNS (64 MiB). A chunked body has
-no Content-Length to pre-check, so it is decoded chunk by chunk
-under the same cap.
+reads a body -- gets BODY_CAP_RUNS (64 MiB). Transfer-Encoding
+is refused outright (400, connection closed): chunked bodies
+are not decoded at all, so Content-Length is the only body
+framing and its declared size is always checkable up front.
 
 Fail-before: on pristine main the 413 assertions fail -- the
 declared-length cases hang the handler in rfile.read (the raw
 probes below time out: the server is waiting for a body that is
-never sent), the actually-sent oversized body is read and
-answered 500/401, and the chunked bodies are ignored (401).
+never sent) and the actually-sent oversized body is read and
+answered 500/401. Against the pre-review-round tip the chunked
+login below still decoded and answered 200 -- no 400, no close.
 Run: python3 tests/test_backend_body_caps.py"""
 import base64, http.client, importlib.machinery, importlib.util, json, os
 import socket, sys, tempfile, threading
@@ -161,22 +163,43 @@ def test_03_runs_auth_before_body_and_route_caps():
     st = _raw_status(port_a, _head('POST', '/api/config', 65537, extra))
     assert st == 413, st
 
-def test_04_chunked_bodies_are_capped_too():
+def test_04_transfer_encoding_is_refused():
     _srv_a, port_a = _load('a')
-    # A chunked body has no Content-Length: a valid small login
-    # must still decode and pass.
+    # Control: the same login over a Content-Length body works.
+    code, body, _h = _req('a', 'POST', '/auth/login', {'username': 'root', 'password': ADMIN_PW})
+    assert code == 200, (code, body)
+    # A chunked login with VALID credentials: the pre-round
+    # server decoded it and answered 200; now any request with a
+    # Transfer-Encoding header is refused 400 and the connection
+    # is closed (the response says so, and the client is told).
     conn = http.client.HTTPConnection('127.0.0.1', port_a, timeout=60)
     conn.request('POST', '/auth/login', body=json.dumps({'username': 'root', 'password': ADMIN_PW}),
                  headers={'Content-Type': 'application/json'}, encode_chunked=True)
-    resp = conn.getresponse(); data = resp.read(); conn.close()
-    assert resp.status == 200, (resp.status, data[:200])
-    # And a chunked body over the small cap is a 413, decoded
-    # chunk by chunk without ever buffering past the cap.
-    conn = http.client.HTTPConnection('127.0.0.1', port_a, timeout=60)
-    conn.request('POST', '/auth/login', body=b'y' * 70000,
-                 headers={'Content-Type': 'application/json'}, encode_chunked=True)
-    resp = conn.getresponse(); data = resp.read(); conn.close()
-    assert resp.status == 413, (resp.status, data[:200])
+    resp = conn.getresponse(); data = resp.read()
+    assert resp.status == 400, (resp.status, data[:200])
+    assert resp.will_close, 'the TE refusal must close the connection'
+    conn.close()
+    # "Any request" means any: even a GET /health carrying a TE
+    # header is a 400, and the socket reaches EOF after the
+    # response (bounded poll, no fixed sleep).
+    sk = socket.create_connection(('127.0.0.1', port_a), timeout=6)
+    try:
+        sk.sendall(b'GET /health HTTP/1.1\r\nHost: 127.0.0.1\r\nTransfer-Encoding: chunked\r\n\r\n')
+        buf = b''
+        while b'\r\n\r\n' not in buf:
+            chunk = sk.recv(4096)
+            assert chunk, 'server closed without answering'
+            buf += chunk
+        assert int(buf.split(b' ', 2)[1]) == 400, buf[:160]
+        sk.settimeout(6)
+        eof = False
+        while True:
+            chunk = sk.recv(4096)
+            if not chunk:
+                eof = True; break
+        assert eof, 'connection stayed open after the TE refusal'
+    finally:
+        sk.close()
 
 if __name__ == '__main__':
     _fns = [(n, f) for n, f in sorted(globals().items()) if n.startswith('test_')]
