@@ -83,6 +83,13 @@ def test_02_plain_worker_failure_keeps_the_old_message():
             raise AssertionError('expected PipelineError')
     _with_fake_worker(run)
 
+def test_04_engine_error_names_sigkill_as_oom():
+    import engine_run
+    assert 'out of memory' in engine_run.engine_error(-9)
+    assert 'out of memory' in engine_run.engine_error(None, {'exit_code': -9})
+    assert engine_run.engine_error(7) == 'TraceMaker exited with unexpected code 7'
+    assert engine_run.engine_error(0) is None
+
 def test_03_runner_exit_error_names_sigkill_as_oom():
     data = tempfile.mkdtemp(prefix='air-oom-srv-')
     os.environ['AIR_DATA_DIR'] = data

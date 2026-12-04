@@ -153,6 +153,11 @@ def engine_error(rc, summary=None):
         return 'TraceMaker refused the run (usage error, exit 2)'
     if code == 1:
         return 'TraceMaker run failed (exit 1)'
+    if code == -9:
+        # (#311): -9 is a SIGKILLed engine -- under the
+        # container memory limit that is the OOM killer, and
+        # the job's error names it instead of a bare code.
+        return 'TraceMaker killed by SIGKILL (out of memory: the job exceeded the container memory limit)'
     return 'TraceMaker exited with unexpected code %r' % (code,)
 
 
