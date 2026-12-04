@@ -781,9 +781,12 @@ class Handler(BaseHTTPRequestHandler):
     # (#311): StreamRequestHandler applies this to the connection
     # socket, so a stalled or drip-feeding client cannot hold a
     # handler thread forever; it also bounds idle keep-alive
-    # connections. 120 s is far beyond any request this LAN server
-    # legitimately takes (the largest body is a 64 MiB upload).
-    timeout = 120
+    # connections. The timeout applies per socket operation, not
+    # per request: a client steadily uploading even the largest
+    # body (64 MiB) never trips it, but one that goes silent for
+    # 30 s loses the connection -- and with it the connection
+    # slot it was holding (see BackendHTTPServer).
+    timeout = 30
     def log_message(self, *a): pass
 
     def _cfg(self): return load_config()
@@ -1538,30 +1541,58 @@ def _user_cli(args):
 # thread. 64 is far above this LAN backend's real concurrency
 # (the plugin polls one run at a time; the web UI is a handful of
 # browsers); job workers are subprocesses and unaffected.
+# The global cap alone lets ONE client hold every slot: the
+# handler timeout fires only on silence, so a slow (not silent)
+# client keeps its slots alive indefinitely and the plugin is
+# locked out with 503s. A per-client cap of 16 under the global
+# 64, keyed on the socket peer address -- never the spoofable
+# X-Forwarded-For -- means no single client can hold more than
+# a quarter of the slots. Accounting is exact: a slot (global
+# and per-IP) is taken in process_request before the handler
+# thread starts and released in process_request_thread's finally,
+# or in process_request itself if the thread never starts.
 MAX_CONNECTIONS = 64
+MAX_CONNECTIONS_PER_IP = 16
 
 class BackendHTTPServer(ThreadingHTTPServer):
     daemon_threads = True
     def __init__(self, *a, **kw):
         self._conn_slots = threading.BoundedSemaphore(MAX_CONNECTIONS)
+        self._ip_lock = threading.Lock()
+        self._ip_counts = {}
         super().__init__(*a, **kw)
+    def _refuse_conn(self, request):
+        try:
+            body = b'{"error": "server busy: connection limit reached"}'
+            request.sendall(b'HTTP/1.1 503 Service Unavailable\r\n'
+                            b'Content-Type: application/json\r\n'
+                            b'Content-Length: ' + str(len(body)).encode('ascii') + b'\r\n'
+                            b'Retry-After: 1\r\nConnection: close\r\n\r\n' + body)
+        except OSError: pass
+        self.shutdown_request(request)
+    def _release_conn(self, client_address):
+        ip = client_address[0] if client_address else ''
+        with self._ip_lock:
+            n = self._ip_counts.get(ip, 0)
+            if n <= 1: self._ip_counts.pop(ip, None)
+            else: self._ip_counts[ip] = n - 1
+        self._conn_slots.release()
     def process_request(self, request, client_address):
+        ip = client_address[0] if client_address else ''
         if not self._conn_slots.acquire(blocking=False):
-            try:
-                body = b'{"error": "server busy: connection limit reached"}'
-                request.sendall(b'HTTP/1.1 503 Service Unavailable\r\n'
-                                b'Content-Type: application/json\r\n'
-                                b'Content-Length: ' + str(len(body)).encode('ascii') + b'\r\n'
-                                b'Retry-After: 1\r\nConnection: close\r\n\r\n' + body)
-            except OSError: pass
-            self.shutdown_request(request)
-            return
+            self._refuse_conn(request); return
+        with self._ip_lock:
+            over_ip = self._ip_counts.get(ip, 0) >= MAX_CONNECTIONS_PER_IP
+            if not over_ip: self._ip_counts[ip] = self._ip_counts.get(ip, 0) + 1
+        if over_ip:
+            self._conn_slots.release()
+            self._refuse_conn(request); return
         try: super().process_request(request, client_address)
         except Exception:
-            self._conn_slots.release(); raise
+            self._release_conn(client_address); raise
     def process_request_thread(self, request, client_address):
         try: super().process_request_thread(request, client_address)
-        finally: self._conn_slots.release()
+        finally: self._release_conn(client_address)
 
 def main():
     global _WORKERS

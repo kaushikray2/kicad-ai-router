@@ -26,12 +26,19 @@ semaphore wrapping only the derivation. (2) Connections:
 ThreadingHTTPServer spawned a thread per connection with no
 ceiling; BackendHTTPServer caps concurrent connections at
 MAX_CONNECTIONS (64) and answers 503 past the cap, and
-Handler.timeout (120 s) keeps a stalled connection from holding
-its thread forever.
+Handler.timeout (30 s) keeps a stalled connection from holding
+its thread forever. The global cap alone let ONE client hold
+every slot (the timeout fires only on silence, so a slow client
+keeps its slots), so connections are also capped per client IP
+at MAX_CONNECTIONS_PER_IP (16), keyed on the socket peer
+address.
 
 Fail-before: on pristine main auth.SCRYPT_MAX_CONCURRENT and
 srv.BackendHTTPServer do not exist and Handler.timeout is None;
-the instrumented scrypt peak is the full thread count.
+the instrumented scrypt peak is the full thread count. Against
+the pre-review-round tip the timeout is still 120 s and there
+is no per-IP cap: a 17th connection from one IP is served, and
+a silent connection outlives the 45 s polling deadline.
 Run: python3 tests/test_backend_verify_bounds.py"""
 import hashlib, importlib.machinery, importlib.util, os, socket
 import tempfile, threading, time
@@ -107,7 +114,7 @@ def test_01_scrypt_verifies_are_bounded():
 
 def test_02_handler_timeout_is_set():
     srv = _srv()
-    assert srv.Handler.timeout == 120, srv.Handler.timeout
+    assert srv.Handler.timeout == 30, srv.Handler.timeout
 
 def test_03_connection_cap_refuses_with_503():
     srv = _srv()
@@ -142,6 +149,102 @@ def test_03_connection_cap_refuses_with_503():
         if status == 200: break
         time.sleep(0.1)
     assert status == 200, status
+    httpd.shutdown(); httpd.server_close()
+
+def _raw_status_from(src_ip, port, head, timeout=6):
+    # Like _raw_status but bound to an explicit source address,
+    # so the server sees the peer IP the test chooses (the whole
+    # 127.0.0.0/8 block is loopback on Linux).
+    sk = socket.socket()
+    sk.settimeout(timeout)
+    sk.bind((src_ip, 0))
+    sk.connect(('127.0.0.1', port))
+    try:
+        sk.sendall(head)
+        buf = b''
+        while b'\r\n' not in buf:
+            chunk = sk.recv(4096)
+            if not chunk: break
+            buf += chunk
+        return int(buf.split(b' ', 2)[1])
+    finally:
+        sk.close()
+
+def test_04_per_ip_cap_refuses_17th_but_not_other_ip():
+    srv = _srv()
+    httpd = srv.BackendHTTPServer(('127.0.0.1', 0), srv.Handler)
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    port = httpd.server_address[1]
+    head = b'GET /health HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n'
+    held = []
+    try:
+        # One client (127.0.0.1) holds the per-IP cap of idle
+        # connections: partial headers, so each handler thread
+        # sits in the header read holding its slot.
+        for _i in range(srv.MAX_CONNECTIONS_PER_IP):
+            sk = socket.socket(); sk.settimeout(6)
+            sk.bind(('127.0.0.1', 0)); sk.connect(('127.0.0.1', port))
+            sk.sendall(b'GET /health HTTP/1.1\r\nHost: 127.0.0.1\r\n')
+            held.append(sk)
+        # The 17th connection from the same IP is refused 503
+        # (bounded poll: slot accounting lands asynchronously).
+        status = None
+        deadline = time.time() + 10
+        while time.time() < deadline:
+            status = _raw_status_from('127.0.0.1', port, head)
+            if status == 503: break
+            time.sleep(0.1)
+        assert status == 503, status
+        # A second client IP is unaffected: /health answers 200.
+        status2 = None
+        deadline = time.time() + 10
+        while time.time() < deadline:
+            status2 = _raw_status_from('127.0.0.2', port, head)
+            if status2 == 200: break
+            time.sleep(0.1)
+        assert status2 == 200, status2
+    finally:
+        for sk in held: sk.close()
+    # Releasing the held connections frees the per-IP slots:
+    # the first IP is served again (accounting is exact).
+    status = None
+    deadline = time.time() + 10
+    while time.time() < deadline:
+        status = _raw_status_from('127.0.0.1', port, head)
+        if status == 200: break
+        time.sleep(0.1)
+    assert status == 200, status
+    httpd.shutdown(); httpd.server_close()
+
+def test_05_silent_connection_is_closed_at_the_timeout():
+    srv = _srv()
+    httpd = srv.BackendHTTPServer(('127.0.0.1', 0), srv.Handler)
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    port = httpd.server_address[1]
+    sk = socket.create_connection(('127.0.0.1', port), timeout=6)
+    try:
+        # Partial headers, then silence: the handler blocks in
+        # the header read until the 30 s socket timeout closes
+        # the connection. Poll for EOF with a deadline modestly
+        # above the timeout -- no fixed sleep.
+        sk.sendall(b'GET /health HTTP/1.1\r\nHost: 127.0.0.1\r\n')
+        sk.settimeout(1.0)
+        t0 = time.time()
+        closed = False
+        while time.time() - t0 < 50:
+            try:
+                chunk = sk.recv(4096)
+            except socket.timeout:
+                continue
+            if chunk == b'':
+                closed = True; break
+        elapsed = time.time() - t0
+        assert closed, 'server never closed the silent connection'
+        # It lived roughly the timeout (not refused at once, not
+        # held past the deadline): the close IS the timeout.
+        assert elapsed >= 25, elapsed
+    finally:
+        sk.close()
     httpd.shutdown(); httpd.server_close()
 
 if __name__ == '__main__':
