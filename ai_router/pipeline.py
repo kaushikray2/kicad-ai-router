@@ -22,7 +22,7 @@
 Every tool works on FILES in a work directory; the user's open board is
 never modified. The gate is kicad-cli DRC after a zone refill — the same
 gate used to validate the method by hand."""
-import copy, hashlib, json, math, os, re, shutil, subprocess, sys, time
+import copy, hashlib, json, math, os, re, shutil, signal, subprocess, sys, time
 from collections import Counter
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -721,6 +721,12 @@ class Pipeline:
         lines = [l for l in p.stdout.strip().splitlines() if l.strip()]
         marked = [l for l in lines if l.startswith('AIR_RESULT ')]
         if not marked:
+            if p.returncode == -signal.SIGKILL:
+                # (#311): the worker was OOM-killed under the
+                # container memory limit -- name the cause, so
+                # the job's error says out-of-memory instead of
+                # a bare missing-result complaint.
+                raise PipelineError('worker %s killed by SIGKILL (out of memory: the job exceeded the container memory limit)' % cmd)
             raise PipelineError('worker %s produced no result line: %s' % (cmd, (lines[-1] if lines else p.stderr[-400:])[:300]))
         try:
             return json.loads(marked[-1][len('AIR_RESULT '):])

@@ -22,7 +22,7 @@
 Stdlib only. Data dir (env AIR_DATA_DIR, default /data):
   config/config.json  tracemaker/<ver>/...  runs/<jobid>/  selftest/baselines.json
 """
-import base64, binascii, hashlib, io, ipaddress, json, os, re, secrets, shutil, socket, subprocess
+import base64, binascii, hashlib, io, ipaddress, json, os, re, secrets, shutil, signal, socket, subprocess
 import sys, tarfile, threading, time, urllib.request, uuid, zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs, unquote
@@ -418,6 +418,14 @@ def _prune_retention():
         shutil.rmtree(job_dir(rec['id']), ignore_errors=True)
         with _jobs_lock: _jobs.pop(rec['id'], None)
 
+def _runner_exit_error(returncode):
+    # (#311): a runner that died by SIGKILL under the container
+    # memory limit was OOM-killed -- the job's error names the
+    # cause instead of a bare signal number.
+    if returncode == -signal.SIGKILL:
+        return 'runner killed by SIGKILL (out of memory: the job exceeded the container memory limit)'
+    return 'runner exited %d without a result' % returncode
+
 def _worker_loop():
     while True:
         jid = _job_queue.get()
@@ -440,6 +448,15 @@ def _worker_loop():
         logf = open(os.path.join(jd, 'job.log'), 'ab')
         proc = subprocess.Popen(['python3', os.path.join(HERE, 'run_job.py'), '--data', DATA, '--job-dir', jd],
                                 stdout=logf, stderr=subprocess.STDOUT, start_new_session=True)
+        # (#311): make the job tree the cgroup OOM killer's
+        # preferred victim. Demonstrated on a scratch backend at
+        # a 384 MiB limit: without this the kernel killed the
+        # SERVER (container OOMKilled, exit 137) and every job
+        # with it. The runner and everything it spawns inherit
+        # the raised score; the server keeps its own.
+        try:
+            with open('/proc/%d/oom_score_adj' % proc.pid, 'w') as _of: _of.write('500')
+        except Exception: pass
         # (#297): process registration and the cancel flag move
         # under the same lock the cancel handler takes. A cancel
         # that landed while Popen was starting found no process to
@@ -460,7 +477,7 @@ def _worker_loop():
             # status -- the runner's 'done' is adopted only when no
             # cancel is on record.
             if final.get('status') in ('done', 'error') and rec.get('status') != 'cancelled': rec.update(final)
-            elif rec.get('status') != 'cancelled': rec['status'] = 'error'; rec['error'] = 'runner exited %d without a result' % proc.returncode
+            elif rec.get('status') != 'cancelled': rec['status'] = 'error'; rec['error'] = _runner_exit_error(proc.returncode)
         except Exception:
             if rec.get('status') != 'cancelled': rec['status'] = 'error'; rec['error'] = 'runner produced no status'
         rec['finished'] = time.strftime('%Y-%m-%d %H:%M:%S'); _write_status(jid)
