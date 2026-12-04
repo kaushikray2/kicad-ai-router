@@ -1496,6 +1496,11 @@ class Pipeline:
         p = subprocess.run([self.cfg.get('kicad_cli', 'kicad-cli'), 'pcb', 'drc', '--refill-zones',
                             '--output', tp, board], capture_output=True, text=True, timeout=900)
         if p.returncode != 0 or not os.path.exists(tp):
+            if p.returncode == -9:  # -SIGKILL ('signal' is a local list in this method)
+                # (#311): the gate's kicad-cli was OOM-killed
+                # under the container memory limit -- name the
+                # cause in the job's error.
+                raise PipelineError('kicad-cli DRC killed by SIGKILL (out of memory: the job exceeded the container memory limit) on %s' % os.path.basename(board))
             raise PipelineError('kicad-cli DRC failed (rc=%s) on %s: %s' % (p.returncode, os.path.basename(board), (p.stderr or '')[-300:]))
         d = open(tp).read()
         total = int(re.search(r'Found (\d+) DRC violations', d).group(1))

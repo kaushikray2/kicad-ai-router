@@ -90,6 +90,22 @@ def test_04_engine_error_names_sigkill_as_oom():
     assert engine_run.engine_error(7) == 'TraceMaker exited with unexpected code 7'
     assert engine_run.engine_error(0) is None
 
+def test_05_gate_drc_sigkill_names_out_of_memory():
+    d = tempfile.mkdtemp(prefix='air-oom-gate-')
+    fake = os.path.join(d, 'fake-kicad-cli')
+    with open(fake, 'w') as f:
+        f.write(chr(10).join(['#!/usr/bin/env python3', 'import os, signal', 'os.kill(os.getpid(), signal.SIGKILL)', '']))
+    os.chmod(fake, 0o755)
+    pipe = object.__new__(pl.Pipeline)
+    pipe.workdir = d; pipe._gseq = 0; pipe.cfg = {'kicad_cli': fake}
+    try:
+        pipe._drc_measure(os.path.join(d, 'board.kicad_pcb'))
+    except pl.PipelineError as e:
+        assert 'out of memory' in str(e), str(e)
+        assert 'kicad-cli DRC killed by SIGKILL' in str(e), str(e)
+    else:
+        raise AssertionError('expected PipelineError')
+
 def test_03_runner_exit_error_names_sigkill_as_oom():
     data = tempfile.mkdtemp(prefix='air-oom-srv-')
     os.environ['AIR_DATA_DIR'] = data
