@@ -36,6 +36,9 @@ probes below time out: the server is waiting for a body that is
 never sent) and the actually-sent oversized body is read and
 answered 500/401. Against the pre-review-round tip the chunked
 login below still decoded and answered 200 -- no 400, no close.
+(The chunked probes are raw-socket: http.client will not chunk
+a body whose length it knows -- it sends Content-Length instead
+-- so an http.client "chunked" probe would test nothing.)
 Run: python3 tests/test_backend_body_caps.py"""
 import base64, http.client, importlib.machinery, importlib.util, json, os
 import socket, sys, tempfile, threading
@@ -163,43 +166,48 @@ def test_03_runs_auth_before_body_and_route_caps():
     st = _raw_status(port_a, _head('POST', '/api/config', 65537, extra))
     assert st == 413, st
 
+def _raw_te_probe(port, payload):
+    # Send one raw request and read to EOF (bounded by the socket
+    # timeout): returns (status, eof). If the server keeps the
+    # connection open, recv times out instead of returning b''
+    # and eof comes back False.
+    sk = socket.create_connection(('127.0.0.1', port), timeout=6)
+    try:
+        sk.sendall(payload)
+        buf = b''
+        eof = False
+        while True:
+            try: chunk = sk.recv(4096)
+            except socket.timeout: break
+            if not chunk:
+                eof = True; break
+            buf += chunk
+        return int(buf.split(b' ', 2)[1]), eof
+    finally:
+        sk.close()
+
 def test_04_transfer_encoding_is_refused():
     _srv_a, port_a = _load('a')
     # Control: the same login over a Content-Length body works.
     code, body, _h = _req('a', 'POST', '/auth/login', {'username': 'root', 'password': ADMIN_PW})
     assert code == 200, (code, body)
-    # A chunked login with VALID credentials: the pre-round
-    # server decoded it and answered 200; now any request with a
-    # Transfer-Encoding header is refused 400 and the connection
-    # is closed (the response says so, and the client is told).
-    conn = http.client.HTTPConnection('127.0.0.1', port_a, timeout=60)
-    conn.request('POST', '/auth/login', body=json.dumps({'username': 'root', 'password': ADMIN_PW}),
-                 headers={'Content-Type': 'application/json'}, encode_chunked=True)
-    resp = conn.getresponse(); data = resp.read()
-    assert resp.status == 400, (resp.status, data[:200])
-    assert resp.will_close, 'the TE refusal must close the connection'
-    conn.close()
+    # A genuinely chunked login with VALID credentials: the
+    # pre-round server decoded it and answered 200; now any
+    # request with a Transfer-Encoding header is refused 400
+    # and the connection is closed (EOF right after the
+    # response).
+    payload = json.dumps({'username': 'root', 'password': ADMIN_PW}).encode()
+    chunked = (b'POST /auth/login HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\n'
+               b'Transfer-Encoding: chunked\r\n\r\n'
+               + ('%x\r\n' % len(payload)).encode() + payload + b'\r\n0\r\n\r\n')
+    st, eof = _raw_te_probe(port_a, chunked)
+    assert st == 400, st
+    assert eof, 'connection stayed open after the TE refusal'
     # "Any request" means any: even a GET /health carrying a TE
-    # header is a 400, and the socket reaches EOF after the
-    # response (bounded poll, no fixed sleep).
-    sk = socket.create_connection(('127.0.0.1', port_a), timeout=6)
-    try:
-        sk.sendall(b'GET /health HTTP/1.1\r\nHost: 127.0.0.1\r\nTransfer-Encoding: chunked\r\n\r\n')
-        buf = b''
-        while b'\r\n\r\n' not in buf:
-            chunk = sk.recv(4096)
-            assert chunk, 'server closed without answering'
-            buf += chunk
-        assert int(buf.split(b' ', 2)[1]) == 400, buf[:160]
-        sk.settimeout(6)
-        eof = False
-        while True:
-            chunk = sk.recv(4096)
-            if not chunk:
-                eof = True; break
-        assert eof, 'connection stayed open after the TE refusal'
-    finally:
-        sk.close()
+    # header is a 400 followed by EOF.
+    st, eof = _raw_te_probe(port_a, b'GET /health HTTP/1.1\r\nHost: 127.0.0.1\r\nTransfer-Encoding: chunked\r\n\r\n')
+    assert st == 400, st
+    assert eof, 'connection stayed open after the TE refusal'
 
 if __name__ == '__main__':
     _fns = [(n, f) for n, f in sorted(globals().items()) if n.startswith('test_')]
