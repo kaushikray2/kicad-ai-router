@@ -17,9 +17,11 @@ services:
     # (#311): bound the whole container (the HTTP server plus the
     # job-worker children it spawns) so a memory runaway cannot
     # take the host down with it. Override with AIR_MEM_LIMIT
-    # (e.g. AIR_MEM_LIMIT=16g docker compose up -d). The default
-    # is sized from the measured peak RSS of a full job on the
-    # largest board ever submitted to production, at the default
-    # max_concurrent_jobs of 1; the limit must scale with
-    # max_concurrent_jobs -- see "Memory limit" in the README.
-    mem_limit: ${AIR_MEM_LIMIT:-8g}
+    # (e.g. AIR_MEM_LIMIT=32g docker compose up -d). The 24g
+    # default is sized from the measured peak RSS of a full
+    # job on the largest board ever submitted to production
+    # (22,030,303,232 bytes, ~20.5 GiB), at the default
+    # max_concurrent_jobs of 1 -- about 3.5 GiB of headroom;
+    # the limit must scale with max_concurrent_jobs -- see
+    # "Memory limit" in the README.
+    mem_limit: ${AIR_MEM_LIMIT:-24g}
