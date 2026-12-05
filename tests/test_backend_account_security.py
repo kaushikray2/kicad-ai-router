@@ -131,3 +131,40 @@ def test_103_overlong_username_never_reaches_the_audit_log():
         content = f.read()
     assert big[:200] not in content
     assert 'username_too_long' in content
+
+# ---------------------------------------------------------- item 2: atomic reservation before verify
+def test_201_concurrent_reservations_cannot_all_pass_the_check():
+    auth = _auth_mod(); a = _mk()
+    results = []
+    barrier = threading.Barrier(20)
+    def _one():
+        barrier.wait(timeout=30)
+        results.append(a.reserve_attempt('victim', '10.1.1.1'))
+    threads = [threading.Thread(target=_one) for _ in range(20)]
+    for t in threads: t.start()
+    for t in threads: t.join(timeout=60)
+    assert len(results) == 20
+    # exactly THROTTLE_LIMIT attempts hold reservations; the rest
+    # are refused BEFORE any verify ran or any failure landed --
+    # the old check-then-verify sequence let all 20 through.
+    assert results.count(0) == auth.THROTTLE_LIMIT, results
+    assert all(r > 0 for r in results if r != 0)
+
+def test_202_reservation_alone_engages_the_gate():
+    auth = _auth_mod(); a = _mk()
+    for _ in range(auth.THROTTLE_LIMIT):
+        assert a.reserve_attempt('victim', '10.1.1.1') == 0
+    assert a.reserve_attempt('victim', '10.1.1.1') > 0  # nothing recorded yet; reservations alone suffice
+    a.record_success('victim', '10.1.1.1')  # one reservation resolves as a success
+    assert a.reserve_attempt('victim', '10.1.1.1') == 0
+
+def test_203_single_key_buckets_reserve_the_same_way():
+    auth = _auth_mod(); a = _mk()
+    key = ('setup', '10.2.2.2')
+    for _ in range(auth.THROTTLE_LIMIT):
+        assert a.reserve_attempt_key(key) == 0
+    assert a.reserve_attempt_key(key) > 0
+    a.record_failure_key(key)  # one reservation resolves into a recorded failure
+    assert a.reserve_attempt_key(key) > 0  # 4 in flight + 1 recorded still fill the bucket
+    a.record_success_key(key)
+    assert a.reserve_attempt_key(key) == 0

@@ -1260,7 +1260,7 @@ class Handler(BaseHTTPRequestHandler):
                     self._send(401, {'error': 'legacy token login is disabled'}); return
                 store = auth_store(); ip = self._client_ip()
                 _lkey = ('legacy', ip)  # (#279): throttle token guesses per client IP
-                _rem = store.lock_remaining_key(_lkey)
+                _rem = store.reserve_attempt_key(_lkey)  # (#312): reserved before the token compare
                 if _rem > 0:
                     self._send(429, {'error': 'too many failed attempts; try again later', 'retry_after': _rem}, headers={'Retry-After': str(_rem)}); return
                 tok = (self._json_body() or {}).get('token', '')
@@ -1293,7 +1293,7 @@ class Handler(BaseHTTPRequestHandler):
                     # The raw string reaches neither.
                     store.audit.write('', ip, 'login_failed', 'username_too_long', False)
                     self._send(401, {'error': 'invalid username or password'}); return
-                rem = store.lock_remaining(uname, ip)
+                rem = store.reserve_attempt(uname, ip)  # (#312): reserved atomically BEFORE the verify below
                 if rem > 0:
                     store.audit.write(uname, ip, 'login_failed', 'locked', False)
                     self._send(429, {'error': 'too many failed attempts; try again later', 'retry_after': rem}, headers={'Retry-After': str(rem)}); return
@@ -1324,7 +1324,7 @@ class Handler(BaseHTTPRequestHandler):
                 if store.users_exist():
                     self._send(403, {'error': 'setup is not available'}); return
                 _skey = ('setup', ip)  # (#279): throttle setup-token guesses per client IP
-                _rem = store.lock_remaining_key(_skey)
+                _rem = store.reserve_attempt_key(_skey)  # (#312): reserved before the token compare
                 if _rem > 0:
                     self._send(429, {'error': 'too many failed attempts; try again later', 'retry_after': _rem}, headers={'Retry-After': str(_rem)}); return
                 req = self._json_body() or {}
@@ -1353,7 +1353,7 @@ class Handler(BaseHTTPRequestHandler):
                     self._send(400, {'error': 'password change requires a user session'}); return
                 store = auth_store()
                 _pkey = ('pwchange', ident['username'])  # (#279): throttle wrong-current guesses (own bucket)
-                _rem = store.lock_remaining_key(_pkey)
+                _rem = store.reserve_attempt_key(_pkey)  # (#312): reserved before the verify below
                 if _rem > 0:
                     self._send(429, {'error': 'too many failed attempts; try again later', 'retry_after': _rem}, headers={'Retry-After': str(_rem)}); return
                 req = self._json_body() or {}

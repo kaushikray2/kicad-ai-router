@@ -201,6 +201,7 @@ class Auth:
         self._sessions = {}         # sid -> {username, role, csrf, created, last_seen}
         self._fail = {}             # ('u'|'ip', key) -> [failure epochs]
         self._locked = {}           # ('u'|'ip', key) -> locked-until epoch
+        self._inflight = {}         # key -> [reserve epochs] (#312): attempts reserved, not yet resolved
         self.audit = AuditLog(os.path.join(data_dir, 'logs', 'audit.jsonl'))
 
     # ---------------------------------------------------------- users
@@ -496,6 +497,59 @@ class Auth:
         for k in list(self._locked):
             if self._locked[k] <= now and k not in self._fail:
                 del self._locked[k]
+        for k in list(self._inflight):
+            lst = [t for t in self._inflight[k] if now - t < THROTTLE_WINDOW_S]
+            if lst: self._inflight[k] = lst
+            else: del self._inflight[k]
+
+    def _gate_wait(self, keys, now):
+        # (#312): the wait an attempt must observe BEFORE it is
+        # reserved: an engaged lock, or a key whose attempt slots
+        # are all spoken for -- failures recorded in the window
+        # PLUS reservations still in flight. The in-flight term
+        # closes the check-then-verify race: under the old
+        # sequence (lock_remaining, verify, record_failure) a
+        # burst of concurrent attempts all passed the check
+        # before any failure landed, so the lock engaged only
+        # after THROTTLE_LIMIT *extra* verifies had run.
+        wait = max([max(0, int(self._locked.get(k, 0) - now)) for k in keys] + [0])
+        if wait > 0: return wait
+        for k in keys:
+            if len(self._fail.get(k, [])) + len(self._inflight.get(k, [])) >= THROTTLE_LIMIT:
+                return THROTTLE_LOCK_S
+        return 0
+
+    def reserve_attempt(self, username, ip):
+        """-> wait seconds (0 = attempt reserved; the caller may
+        verify). The reservation is taken under the lock BEFORE
+        the caller's scrypt verify runs; the caller resolves it
+        with record_failure / record_success."""
+        now = self.clock()
+        with self._lock:
+            self._prune(now)
+            keys = self._keys(username, ip)
+            wait = self._gate_wait(keys, now)
+            if wait > 0: return wait
+            for k in keys: self._inflight.setdefault(k, []).append(now)
+            return 0
+
+    def reserve_attempt_key(self, key):
+        """Single-key variant (the #279 buckets)."""
+        now = self.clock()
+        with self._lock:
+            self._prune(now)
+            wait = self._gate_wait([key], now)
+            if wait > 0: return wait
+            self._inflight.setdefault(key, []).append(now)
+            return 0
+
+    def _resolve_inflight(self, key):
+        # Caller holds _lock. A resolved attempt gives its slot
+        # back; record_failure additionally leaves a failure stamp.
+        lst = self._inflight.get(key)
+        if lst:
+            lst.pop(0)
+            if not lst: del self._inflight[key]
 
     def lock_remaining(self, username, ip):
         now = self.clock()
@@ -508,6 +562,7 @@ class Auth:
         with self._lock:
             self._prune(now)
             for k in self._keys(username, ip):
+                self._resolve_inflight(k)
                 lst = [t for t in self._fail.get(k, []) if now - t < THROTTLE_WINDOW_S]
                 lst.append(now)
                 if len(lst) >= THROTTLE_LIMIT:
@@ -523,6 +578,7 @@ class Auth:
         # never engages. IP failures now decay with the window.
         with self._lock:
             self._prune(self.clock())
+            for kk in self._keys(username, ip): self._resolve_inflight(kk)
             k = self._keys(username, ip)[0]
             self._fail.pop(k, None); self._locked.pop(k, None)
 
@@ -540,6 +596,7 @@ class Auth:
         now = self.clock()
         with self._lock:
             self._prune(now)
+            self._resolve_inflight(key)
             lst = [t for t in self._fail.get(key, []) if now - t < THROTTLE_WINDOW_S]
             lst.append(now)
             if len(lst) >= THROTTLE_LIMIT:
@@ -550,6 +607,7 @@ class Auth:
     def record_success_key(self, key):
         with self._lock:
             self._prune(self.clock())
+            self._resolve_inflight(key)
             self._fail.pop(key, None); self._locked.pop(key, None)
 
     # ---------------------------------------------------------- bootstrap
