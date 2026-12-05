@@ -259,3 +259,88 @@ def test_401_endpoint_change_clears_the_stored_llm_key():
     assert code == 200, (code, body)
     code, body, _h = _req('B', 'GET', '/api/config', cookie=cookie)
     assert body['llm']['api_key_set'] is True and body['llm']['endpoint'] == 'http://c.example/v1', body
+
+# ---------------------------------------------------------- item 5: per-user session epoch
+class _Skip(Exception):
+    pass
+
+def _skip(reason):
+    try:
+        import pytest
+        pytest.skip(reason)
+    except ImportError:
+        raise _Skip(reason)
+
+def test_501_password_change_bumps_epoch_and_kills_sessions():
+    a = _mk()
+    a.create_user('alice', 'alice password 1', 'viewer')
+    a.create_user('bob', 'bob password 1', 'viewer')
+    sa, _ = a.create_session('alice', 'viewer')
+    sb, _ = a.create_session('bob', 'viewer')
+    assert a.get_session(sa) is not None and a.get_session(sb) is not None
+    assert a.set_password('alice', 'alice password 2') is None
+    assert a.get_session(sa) is None      # minted before the change: dead
+    assert a.get_session(sb) is not None  # other users are unaffected
+    users = json.load(open(a.users_path()))
+    assert users['alice']['pw_epoch'] == 1 and users['bob'].get('pw_epoch', 0) == 0
+    sa2, _ = a.create_session('alice', 'viewer')
+    assert a.get_session(sa2) is not None  # new sessions carry the new epoch
+    assert a.set_password('alice', 'alice password 3') is None
+    assert a.get_session(sa2) is None
+    assert json.load(open(a.users_path()))['alice']['pw_epoch'] == 2
+
+def test_502_rehash_on_login_is_not_a_password_change():
+    import base64 as _b64, hashlib as _hl
+    auth = _auth_mod(); a = _mk()
+    a.create_user('carol', 'carol password 1', 'viewer')
+    # hand the record a stale-parameter hash of the SAME password
+    salt = os.urandom(auth.SALT_LEN)
+    dk = _hl.scrypt(b'carol password 1', salt=salt, n=2 ** 13, r=auth.SCRYPT_R, p=auth.SCRYPT_P, dklen=auth.SCRYPT_DKLEN)
+    rec = a._load_users()['carol']
+    rec['pw_hash'] = 'scrypt$%d$%d$%d$%s$%s' % (2 ** 13, auth.SCRYPT_R, auth.SCRYPT_P, _b64.b64encode(salt).decode(), _b64.b64encode(dk).decode())
+    a._save_users()
+    s, _ = a.create_session('carol', 'viewer')
+    out, rehash = a.verify_login('carol', 'carol password 1')
+    assert out is not None and rehash is True
+    # the rehash replaced the hash, not the password: no bump,
+    # and the session minted before it survives
+    assert json.load(open(a.users_path()))['carol'].get('pw_epoch', 0) == 0
+    assert a.get_session(s) is not None
+
+def test_503_cli_password_change_kills_live_sessions():
+    if os.name == 'nt':
+        _skip('the recovery CLI reads passwords via getpass, which needs a console on Windows')
+    _setup_b()
+    rcookie, rcsrf = _state['rootB']
+    code, body, _h = _req('B', 'POST', '/api/users', {'username': 'alice', 'password': 'alice password 1', 'role': 'viewer'}, cookie=rcookie, csrf=rcsrf)
+    assert code == 200, (code, body)
+    code, body, hdrs = _req('B', 'POST', '/auth/login', {'username': 'alice', 'password': 'alice password 1'})
+    assert code == 200, (code, body)
+    alice_cookie = 'air_session=' + hdrs['Set-Cookie'].split(';')[0].split('=', 1)[1]
+    code, body, _h = _req('B', 'GET', '/auth/me', cookie=alice_cookie)
+    assert code == 200, (code, body)
+    # the recovery CLI is a SEPARATE process: it cannot revoke
+    # the running server's in-memory sessions. The epoch in
+    # users.json is what makes its password change reach them
+    # (the server reloads the file on its stamp change, #291).
+    env = dict(os.environ); env['AIR_DATA_DIR'] = _state['dataB']
+    r = subprocess.run([sys.executable, os.path.join(ROOT, 'docker', 'server.py'), 'user', 'passwd', 'alice'],
+                       input='alice password 9\nalice password 9\n', capture_output=True, text=True, timeout=120, env=env, start_new_session=True)
+    assert r.returncode == 0, (r.returncode, r.stdout, r.stderr)
+    code, body, _h = _req('B', 'GET', '/auth/me', cookie=alice_cookie)
+    assert code == 401, (code, body)  # the pre-change session is dead
+    code, body, _h = _req('B', 'POST', '/auth/login', {'username': 'alice', 'password': 'alice password 9'})
+    assert code == 200, (code, body)  # and the new password works
+
+if __name__ == '__main__':
+    _fns = [(n, f) for n, f in sorted(globals().items()) if n.startswith('test_')]
+    _skipped = 0
+    for _n, _f in _fns:
+        try:
+            _f(); print('ok', _n)
+        except BaseException as e:
+            if type(e).__name__ in ('Skipped', '_Skip'):
+                _skipped += 1; print('skip', _n)
+            else:
+                raise
+    print('PASS test_backend_account_security (%d tests, %d skipped)' % (len(_fns), _skipped))

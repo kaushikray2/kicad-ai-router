@@ -317,7 +317,7 @@ class Auth:
             if username in users: return (None, 'user already exists')
             rec = {'username': username, 'role': role, 'pw_hash': hash_password(password),
                    'disabled': False, 'created': self.clock(), 'last_login': None,
-                   'must_change_pw': bool(must_change_pw)}
+                   'must_change_pw': bool(must_change_pw), 'pw_epoch': 0}
             users[username] = rec
             self._save_users()
             return (self._public(rec), None)
@@ -337,7 +337,7 @@ class Auth:
             if users or self._users_broken: return (None, 'setup is not available')
             rec = {'username': username, 'role': 'admin', 'pw_hash': hash_password(password),
                    'disabled': False, 'created': self.clock(), 'last_login': None,
-                   'must_change_pw': False}
+                   'must_change_pw': False, 'pw_epoch': 0}
             users[username] = rec
             self._save_users()
             return (self._public(rec), None)
@@ -371,13 +371,24 @@ class Auth:
             return (self._public(rec), rehash)
 
     def set_password(self, username, password, must_change_pw=False):
-        """-> error or None."""
+        """-> error or None. (#312): every password CHANGE passes
+        through here -- the web change (/auth/password), the
+        admin reset (/api/users/<name>/reset-password) and the
+        recovery CLI (server.py user passwd) -- so the session
+        epoch bump lives here and covers all three. (Creation
+        paths mint epoch 0; verify_login's rehash replaces the
+        hash of the SAME password and deliberately does NOT
+        bump.) Because the epoch persists in users.json, a CLI
+        change in a separate process reaches the running server's
+        in-memory sessions via the #291 reload + the get_session
+        check."""
         err = validate_password(password, username)
         if err: return err
         with self._lock:
             rec = self._load_users().get(username)
             if rec is None: return 'no such user'
             rec['pw_hash'] = hash_password(password)
+            rec['pw_epoch'] = int(rec.get('pw_epoch') or 0) + 1
             rec['must_change_pw'] = bool(must_change_pw)
             self._save_users()
             return None
@@ -432,9 +443,14 @@ class Auth:
             # (#273): every session also gets a NON-secret public id;
             # it is the only identifier the API ever exposes (the sid
             # itself is the HttpOnly cookie's bearer value).
+            # (#312): the session also snapshots the user's session
+            # epoch; get_session refuses it once the record's epoch
+            # has moved (a password change anywhere, CLI included).
+            rec = self._load_users().get(username)
+            epoch = int(rec.get('pw_epoch') or 0) if rec else 0
             self._sessions[sid] = {'username': username, 'role': role, 'csrf': csrf,
                                    'created': now, 'last_seen': now,
-                                   'public_id': secrets.token_hex(8)}
+                                   'public_id': secrets.token_hex(8), 'pw_epoch': epoch}
         return (sid, csrf)
 
     def get_session(self, sid):
@@ -454,6 +470,13 @@ class Auth:
             # record's role, not the login-time cache.
             rec = self._load_users().get(s['username'])
             if rec is None or rec.get('disabled'):
+                del self._sessions[sid]
+                return None
+            # (#312): a password change since this session was
+            # minted ends it -- including a change made by the
+            # recovery CLI in another process, which cannot reach
+            # this in-memory dict to revoke it directly.
+            if int(rec.get('pw_epoch') or 0) != int(s.get('pw_epoch') or 0):
                 del self._sessions[sid]
                 return None
             s['role'] = rec['role']
