@@ -1283,6 +1283,16 @@ class Handler(BaseHTTPRequestHandler):
                 uname = req.get('username', '') if isinstance(req.get('username', ''), str) else ''
                 pw = req.get('password', '') if isinstance(req.get('password', ''), str) else ''
                 store = auth_store(); ip = self._client_ip()
+                if len(uname) > _auth_mod.MAX_USERNAME_LEN:
+                    # (#312): an over-long username can never be an
+                    # account (validate_username caps creation at
+                    # 64), so refuse it as a plain credential
+                    # failure -- REJECTED, not truncated: a
+                    # truncated name could alias a real 64-char
+                    # account in the audit log and throttle keys.
+                    # The raw string reaches neither.
+                    store.audit.write('', ip, 'login_failed', 'username_too_long', False)
+                    self._send(401, {'error': 'invalid username or password'}); return
                 rem = store.lock_remaining(uname, ip)
                 if rem > 0:
                     store.audit.write(uname, ip, 'login_failed', 'locked', False)

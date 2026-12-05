@@ -51,6 +51,15 @@ THROTTLE_LOCK_S = 15 * 60
 AUDIT_MAX_BYTES = 10 * 1024 * 1024
 AUDIT_KEEP = 5
 USERNAME_RE = re.compile(r'^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$')
+# (#312): the longest username that can ever be an account --
+# validate_username enforces it at creation. A longer string can
+# only be attacker-supplied (login is the one ingress that never
+# validated), and it must never reach the audit log or become a
+# throttle key verbatim: _keys maps it to a fixed sentinel that
+# sits outside the username alphabet, so it cannot collide with
+# a real account's key.
+MAX_USERNAME_LEN = 64
+_OVERLONG_KEY = '<over-long username>'
 
 # (#311): scrypt is the deliberately expensive primitive on the
 # unauthenticated surface (login, setup, password change): each
@@ -469,16 +478,35 @@ class Auth:
 
     # ---------------------------------------------------------- throttle
     def _keys(self, username, ip):
-        return [('u', username or ''), ('ip', ip or '')]
+        u = username or ''
+        if len(u) > MAX_USERNAME_LEN: u = _OVERLONG_KEY
+        return [('u', u), ('ip', ip or '')]
+
+    def _prune(self, now):
+        # (#312): drop throttle state that can no longer bite --
+        # failure lists whose stamps all aged out of the window,
+        # and locks that expired leaving no in-window failures.
+        # Callers hold _lock. Without this, every distinct
+        # username/IP an attacker ever tried left a permanent
+        # dict entry and the store grew without bound.
+        for k in list(self._fail):
+            lst = [t for t in self._fail[k] if now - t < THROTTLE_WINDOW_S]
+            if lst: self._fail[k] = lst
+            else: del self._fail[k]
+        for k in list(self._locked):
+            if self._locked[k] <= now and k not in self._fail:
+                del self._locked[k]
 
     def lock_remaining(self, username, ip):
         now = self.clock()
         with self._lock:
+            self._prune(now)
             return max([max(0, int(self._locked.get(k, 0) - now)) for k in self._keys(username, ip)] + [0])
 
     def record_failure(self, username, ip):
         now = self.clock()
         with self._lock:
+            self._prune(now)
             for k in self._keys(username, ip):
                 lst = [t for t in self._fail.get(k, []) if now - t < THROTTLE_WINDOW_S]
                 lst.append(now)
@@ -494,7 +522,8 @@ class Auth:
         # log in as yourself, spray user B, and the per-IP lock
         # never engages. IP failures now decay with the window.
         with self._lock:
-            k = ('u', username or '')
+            self._prune(self.clock())
+            k = self._keys(username, ip)[0]
             self._fail.pop(k, None); self._locked.pop(k, None)
 
     # (#279): single-key throttle for callers without a login
@@ -503,11 +532,14 @@ class Auth:
     # by user; kept separate so wrong-current guesses cannot lock
     # the account's real logins).
     def lock_remaining_key(self, key):
-        with self._lock: return max(0, int(self._locked.get(key, 0) - self.clock()))
+        with self._lock:
+            self._prune(self.clock())
+            return max(0, int(self._locked.get(key, 0) - self.clock()))
 
     def record_failure_key(self, key):
         now = self.clock()
         with self._lock:
+            self._prune(now)
             lst = [t for t in self._fail.get(key, []) if now - t < THROTTLE_WINDOW_S]
             lst.append(now)
             if len(lst) >= THROTTLE_LIMIT:
@@ -516,7 +548,9 @@ class Auth:
             self._fail[key] = lst
 
     def record_success_key(self, key):
-        with self._lock: self._fail.pop(key, None); self._locked.pop(key, None)
+        with self._lock:
+            self._prune(self.clock())
+            self._fail.pop(key, None); self._locked.pop(key, None)
 
     # ---------------------------------------------------------- bootstrap
     def bootstrap_from_env(self, environ=None):

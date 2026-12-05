@@ -1,0 +1,133 @@
+# Copyright (C) 2026 SiliconBrane Inc.
+#
+# This file is part of KiCad AI Router.
+#
+# KiCad AI Router is free software: you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# (at your option) any later version.
+#
+# KiCad AI Router is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+# GNU General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License
+# along with KiCad AI Router. If not, see <https://www.gnu.org/licenses/>.
+#
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+"""Wave 1 account security (fourth-review programme): one
+section per item.
+
+1. The login username is capped at 64 before it can reach the
+   audit log or the throttle key space, and expired throttle
+   keys are pruned so the store cannot grow without bound.
+2. Login throttle attempts are reserved atomically under the
+   throttle lock BEFORE the password verify runs.
+3. The throttle keys on (username, IP) plus per-IP and answers
+   with a progressive delay instead of a hard lock.
+4. Changing llm.endpoint clears a stored llm.api_key (picked
+   over making the endpoint admin-only: POST /api/config is
+   operator-level in the role matrix).
+5. A per-user session epoch in users.json, bumped by every
+   password change and checked in get_session.
+6. State-changing requests authenticated by the legacy cookie
+   must be same-origin JSON (the pre-account window).
+
+HTTP tests use two in-process servers: A never gets an account
+(the pre-account window items 1 and 6 need); B is set up with
+users (items 4 and 5). Tests are order-dependent by design and
+carry numeric prefixes so pytest and the standalone runner
+agree. Run: python3 tests/test_backend_account_security.py"""
+import http.client, importlib.machinery, importlib.util, json, os
+import subprocess, sys, tempfile, threading
+from http.server import ThreadingHTTPServer
+
+ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), '..'))
+TOKEN_A = 'acctsec-a-token-0123456789abcdef0123456789abcdef'
+TOKEN_B = 'acctsec-b-token-0123456789abcdef0123456789abcdef'
+_state = {}
+
+def _load(name, rel):
+    ld = importlib.machinery.SourceFileLoader(name, os.path.join(ROOT, rel))
+    sp = importlib.util.spec_from_loader(name, ld)
+    m = importlib.util.module_from_spec(sp); ld.exec_module(m)
+    return m
+
+def _auth_mod():
+    if 'auth' not in _state: _state['auth'] = _load('air_auth_acctsec', os.path.join('docker', 'auth.py'))
+    return _state['auth']
+
+class _Clock:
+    def __init__(self): self.t = 1000000.0
+    def __call__(self): return self.t
+    def advance(self, s): self.t += s
+
+def _mk(clock=None):
+    return _auth_mod().Auth(tempfile.mkdtemp(prefix='air-acctsec-'), clock=clock or _Clock())
+
+def _server(which):
+    key = 'srv' + which
+    if key in _state: return _state[key]
+    data = tempfile.mkdtemp(prefix='air-acctsec-%s-' % which.lower())
+    os.environ['AIR_DATA_DIR'] = data
+    srv = _load('air_server_acctsec_%s' % which.lower(), os.path.join('docker', 'server.py'))
+    for _d in ('config', 'selftest', 'runs', 'tracemaker'):
+        os.makedirs(os.path.join(data, _d), exist_ok=True)
+    cfg = srv.default_config(); cfg['auth_token'] = TOKEN_A if which == 'A' else TOKEN_B; srv.save_config(cfg)
+    httpd = ThreadingHTTPServer(('127.0.0.1', 0), srv.Handler)
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    _state[key] = srv; _state['port' + which] = httpd.server_address[1]; _state['data' + which] = data
+    return srv
+
+def _req(which, method, path, body=None, cookie=None, csrf=None, token=None, raw_headers=None, content_type='application/json'):
+    _server(which)
+    conn = http.client.HTTPConnection('127.0.0.1', _state['port' + which], timeout=60)
+    headers = {}
+    payload = None
+    if body is not None:
+        payload = body if isinstance(body, str) else json.dumps(body)
+        headers['Content-Type'] = content_type
+    if cookie: headers['Cookie'] = cookie
+    if csrf: headers['X-AIR-CSRF'] = csrf
+    if token: headers['Authorization'] = 'Bearer ' + token
+    if raw_headers: headers.update(raw_headers)
+    conn.request(method, path, body=payload, headers=headers)
+    resp = conn.getresponse(); data = resp.read(); hdrs = dict(resp.getheaders())
+    conn.close()
+    try: parsed = json.loads(data)
+    except Exception: parsed = None
+    return resp.status, parsed, hdrs
+
+# ---------------------------------------------------------- item 1: username cap + throttle prune
+def test_101_expired_throttle_keys_are_pruned():
+    auth = _auth_mod(); clock = _Clock(); a = _mk(clock)
+    for _ in range(auth.THROTTLE_LIMIT):
+        a.record_failure('mallory', '10.9.9.9')
+    a.record_failure('other', '10.9.9.8')
+    assert ('u', 'mallory') in a._locked  # the lock engaged; state exists to prune
+    clock.advance(auth.THROTTLE_WINDOW_S + auth.THROTTLE_LOCK_S + 1)
+    a.lock_remaining('nobody', '10.0.0.0')  # any throttle op prunes first
+    for store in (a._fail, a._locked):
+        assert ('u', 'mallory') not in store and ('ip', '10.9.9.9') not in store, store
+        assert ('u', 'other') not in store and ('ip', '10.9.9.8') not in store, store
+
+def test_102_overlong_username_never_becomes_a_throttle_key():
+    auth = _auth_mod(); a = _mk()
+    big = 'x' * 5000
+    for _ in range(auth.THROTTLE_LIMIT):
+        a.record_failure(big, '10.0.0.1')
+    for store in (a._fail, a._locked):
+        for k in store:
+            assert big not in str(k), k
+    assert a.lock_remaining(big, '10.0.0.1') > 0  # still throttled, under a bounded key
+
+def test_103_overlong_username_never_reaches_the_audit_log():
+    big = 'z' * 5000
+    code, body, _h = _req('A', 'POST', '/auth/login', {'username': big, 'password': 'whatever password 1'})
+    assert code == 401, (code, body)  # a plain credential failure, no enumeration signal
+    with open(os.path.join(_state['dataA'], 'logs', 'audit.jsonl')) as f:
+        content = f.read()
+    assert big[:200] not in content
+    assert 'username_too_long' in content
