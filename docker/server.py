@@ -1056,12 +1056,38 @@ class Handler(BaseHTTPRequestHandler):
                 if u and u['must_change_pw']:
                     self._send(403, {'error': 'password change required', 'must_change_pw': True}); return False
             # CSRF: cookie-session state changes must carry the
-            # session's token. Bearer (plugin) and the legacy cookie
-            # are exempt -- the legacy cookie keeps today's exact
-            # behaviour while it is enabled.
+            # session's token. Bearer (plugin) is exempt (it is a
+            # header credential, not an ambient cookie). The
+            # legacy cookie cannot carry a token -- the legacy
+            # page predates sessions -- so its state changes get
+            # the header checks below instead (#312).
             if ident['kind'] == 'session' and self.command not in ('GET', 'HEAD'):
                 if not _tok_eq(self.headers.get('X-AIR-CSRF') or '', ident['csrf']):
                     self._send(403, {'error': 'missing or bad CSRF token'}); return False
+            # (#312): the legacy cookie is admin-equivalent and,
+            # pre-account, it is the ONLY credential there is --
+            # #310 retires it the moment a user account exists,
+            # but the pre-account window (fresh install, recovery)
+            # still needs a CSRF defence beyond SameSite=Strict.
+            # So, for as long as the legacy identity is accepted
+            # at all, its state-changing calls must look like
+            # what the shipped page sends: same-origin (Origin,
+            # when present, matches Host; Sec-Fetch-Site, when
+            # present, is same-origin or none) and JSON-bodied.
+            # Absent headers are accepted -- non-browser clients
+            # send none -- which keeps the token API scriptable
+            # exactly as before.
+            if ident['kind'] == 'legacy' and self.command not in ('GET', 'HEAD'):
+                origin = self.headers.get('Origin')
+                if origin is not None and urlparse(origin).netloc != (self.headers.get('Host') or ''):
+                    self._send(403, {'error': 'cross-origin request refused'}); return False
+                sfs = self.headers.get('Sec-Fetch-Site')
+                if sfs is not None and sfs not in ('same-origin', 'none'):
+                    self._send(403, {'error': 'cross-site request refused'}); return False
+                if int(self.headers.get('Content-Length') or 0) > 0:
+                    ctype = (self.headers.get('Content-Type') or '').split(';')[0].strip().lower()
+                    if ctype != 'application/json':
+                        self._send(403, {'error': 'state-changing requests must be JSON'}); return False
         return True
 
     def _legacy_page_enabled(self):

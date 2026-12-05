@@ -332,6 +332,55 @@ def test_503_cli_password_change_kills_live_sessions():
     code, body, _h = _req('B', 'POST', '/auth/login', {'username': 'alice', 'password': 'alice password 9'})
     assert code == 200, (code, body)  # and the new password works
 
+# ---------------------------------------------------------- item 6: legacy-cookie request checks (pre-account window)
+def _legacy_cookie_a():
+    if 'legacyA' in _state: return _state['legacyA']
+    code, body, hdrs = _req('A', 'POST', '/login', {'token': TOKEN_A})
+    assert code == 200, (code, body)
+    _state['legacyA'] = hdrs['Set-Cookie'].split(';')[0]
+    return _state['legacyA']
+
+def test_601_legacy_cookie_state_changes_check_origin_fetch_and_json():
+    # Server A has NO user accounts: the legacy cookie is the
+    # only credential, and it is admin-equivalent. Its only CSRF
+    # defence today is SameSite=Strict; these checks are the
+    # defence in depth for the pre-account window.
+    cookie = _legacy_cookie_a()
+    host = '127.0.0.1:%d' % _state['portA']
+    # control: a plain same-origin JSON POST (what the shipped
+    # page sends) passes
+    code, body, _h = _req('A', 'POST', '/api/config', {'llm': {'model': 'm-601'}}, cookie=cookie)
+    assert code == 200, (code, body)
+    # a cross-site Origin is refused
+    code, body, _h = _req('A', 'POST', '/api/config', {'llm': {'model': 'evil'}}, cookie=cookie, raw_headers={'Origin': 'http://evil.invalid'})
+    assert code == 403, (code, body)
+    # a cross-site fetch is refused even with no Origin games
+    code, body, _h = _req('A', 'POST', '/api/config', {'llm': {'model': 'evil'}}, cookie=cookie, raw_headers={'Sec-Fetch-Site': 'cross-site'})
+    assert code == 403, (code, body)
+    # a non-JSON content type (a cross-site form post shape) is refused
+    code, body, _h = _req('A', 'POST', '/api/config', {'llm': {'model': 'evil'}}, cookie=cookie, content_type='text/plain')
+    assert code == 403, (code, body)
+    # an Origin that matches the Host is fine, as is an explicit
+    # same-origin fetch marker
+    code, body, _h = _req('A', 'POST', '/api/config', {'llm': {'model': 'm-601'}}, cookie=cookie, raw_headers={'Origin': 'http://' + host})
+    assert code == 200, (code, body)
+    code, body, _h = _req('A', 'POST', '/api/config', {'llm': {'model': 'm-601'}}, cookie=cookie, raw_headers={'Sec-Fetch-Site': 'same-origin'})
+    assert code == 200, (code, body)
+    # reads are not state changes: an odd Origin does not block them
+    code, body, _h = _req('A', 'GET', '/api/config', cookie=cookie, raw_headers={'Origin': 'http://evil.invalid'})
+    assert code == 200, (code, body)
+
+def test_602_legacy_retirement_after_first_account_is_untouched():
+    # Runs LAST against server A: creating its first account must
+    # retire the legacy identity exactly as #310 left it -- the
+    # item-6 checks apply only while the legacy cookie is
+    # accepted at all.
+    cookie = _legacy_cookie_a()
+    code, body, _h = _req('A', 'POST', '/auth/setup', {'token': TOKEN_A, 'username': 'root', 'password': 'root password 1'})
+    assert code == 200, (code, body)
+    code, body, _h = _req('A', 'POST', '/api/config', {'llm': {'model': 'x'}}, cookie=cookie)
+    assert code == 401, (code, body)
+
 if __name__ == '__main__':
     _fns = [(n, f) for n, f in sorted(globals().items()) if n.startswith('test_')]
     _skipped = 0
