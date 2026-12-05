@@ -150,7 +150,7 @@ def test_session_revocation():
     a.revoke_all()
     assert a.list_sessions() == []
 
-def test_login_throttle_locks_and_expires():
+def test_login_throttle_delays_and_expires():
     clock = _Clock()
     a = _mk(clock)
     for _ in range(auth.THROTTLE_LIMIT - 1):
@@ -159,8 +159,8 @@ def test_login_throttle_locks_and_expires():
     a.record_failure('gina', '10.0.0.1')
     rem = a.lock_remaining('gina', '10.0.0.1')
     assert 0 < rem <= auth.THROTTLE_LOCK_S, rem
-    assert a.lock_remaining('gina', '10.0.0.2') > 0      # username key locks across IPs
-    assert a.lock_remaining('hank', '10.0.0.1') > 0      # IP key locks across usernames
+    assert a.lock_remaining('gina', '10.0.0.2') == 0     # (#312): no account-global key -- the delay follows the pair + the IP
+    assert a.lock_remaining('hank', '10.0.0.1') > 0      # IP key delays across usernames
     assert a.lock_remaining('hank', '10.0.0.2') == 0
     clock.advance(auth.THROTTLE_LOCK_S + 1)
     assert a.lock_remaining('gina', '10.0.0.1') == 0
@@ -173,7 +173,7 @@ def test_login_throttle_locks_and_expires():
     assert a.lock_remaining('gina', '10.0.0.2') == 0
     # ... but it no longer resets the IP counter: the pre-success
     # failure from 10.0.0.1 still counts, and LIMIT-1 more from
-    # that IP (against any username) engage the per-IP lock --
+    # that IP (against any username) engage the per-IP delay --
     # that reset was the password-spraying hole #299 closed.
     for _ in range(auth.THROTTLE_LIMIT - 1):
         a.record_failure('hank', '10.0.0.1')

@@ -1056,12 +1056,38 @@ class Handler(BaseHTTPRequestHandler):
                 if u and u['must_change_pw']:
                     self._send(403, {'error': 'password change required', 'must_change_pw': True}); return False
             # CSRF: cookie-session state changes must carry the
-            # session's token. Bearer (plugin) and the legacy cookie
-            # are exempt -- the legacy cookie keeps today's exact
-            # behaviour while it is enabled.
+            # session's token. Bearer (plugin) is exempt (it is a
+            # header credential, not an ambient cookie). The
+            # legacy cookie cannot carry a token -- the legacy
+            # page predates sessions -- so its state changes get
+            # the header checks below instead (#312).
             if ident['kind'] == 'session' and self.command not in ('GET', 'HEAD'):
                 if not _tok_eq(self.headers.get('X-AIR-CSRF') or '', ident['csrf']):
                     self._send(403, {'error': 'missing or bad CSRF token'}); return False
+            # (#312): the legacy cookie is admin-equivalent and,
+            # pre-account, it is the ONLY credential there is --
+            # #310 retires it the moment a user account exists,
+            # but the pre-account window (fresh install, recovery)
+            # still needs a CSRF defence beyond SameSite=Strict.
+            # So, for as long as the legacy identity is accepted
+            # at all, its state-changing calls must look like
+            # what the shipped page sends: same-origin (Origin,
+            # when present, matches Host; Sec-Fetch-Site, when
+            # present, is same-origin or none) and JSON-bodied.
+            # Absent headers are accepted -- non-browser clients
+            # send none -- which keeps the token API scriptable
+            # exactly as before.
+            if ident['kind'] == 'legacy' and self.command not in ('GET', 'HEAD'):
+                origin = self.headers.get('Origin')
+                if origin is not None and urlparse(origin).netloc != (self.headers.get('Host') or ''):
+                    self._send(403, {'error': 'cross-origin request refused'}); return False
+                sfs = self.headers.get('Sec-Fetch-Site')
+                if sfs is not None and sfs not in ('same-origin', 'none'):
+                    self._send(403, {'error': 'cross-site request refused'}); return False
+                if int(self.headers.get('Content-Length') or 0) > 0:
+                    ctype = (self.headers.get('Content-Type') or '').split(';')[0].strip().lower()
+                    if ctype != 'application/json':
+                        self._send(403, {'error': 'state-changing requests must be JSON'}); return False
         return True
 
     def _legacy_page_enabled(self):
@@ -1260,7 +1286,7 @@ class Handler(BaseHTTPRequestHandler):
                     self._send(401, {'error': 'legacy token login is disabled'}); return
                 store = auth_store(); ip = self._client_ip()
                 _lkey = ('legacy', ip)  # (#279): throttle token guesses per client IP
-                _rem = store.lock_remaining_key(_lkey)
+                _rem = store.reserve_attempt_key(_lkey)  # (#312): reserved before the token compare
                 if _rem > 0:
                     self._send(429, {'error': 'too many failed attempts; try again later', 'retry_after': _rem}, headers={'Retry-After': str(_rem)}); return
                 tok = (self._json_body() or {}).get('token', '')
@@ -1283,7 +1309,17 @@ class Handler(BaseHTTPRequestHandler):
                 uname = req.get('username', '') if isinstance(req.get('username', ''), str) else ''
                 pw = req.get('password', '') if isinstance(req.get('password', ''), str) else ''
                 store = auth_store(); ip = self._client_ip()
-                rem = store.lock_remaining(uname, ip)
+                if len(uname) > _auth_mod.MAX_USERNAME_LEN:
+                    # (#312): an over-long username can never be an
+                    # account (validate_username caps creation at
+                    # 64), so refuse it as a plain credential
+                    # failure -- REJECTED, not truncated: a
+                    # truncated name could alias a real 64-char
+                    # account in the audit log and throttle keys.
+                    # The raw string reaches neither.
+                    store.audit.write('', ip, 'login_failed', 'username_too_long', False)
+                    self._send(401, {'error': 'invalid username or password'}); return
+                rem = store.reserve_attempt(uname, ip)  # (#312): reserved atomically BEFORE the verify below
                 if rem > 0:
                     store.audit.write(uname, ip, 'login_failed', 'locked', False)
                     self._send(429, {'error': 'too many failed attempts; try again later', 'retry_after': rem}, headers={'Retry-After': str(rem)}); return
@@ -1314,7 +1350,7 @@ class Handler(BaseHTTPRequestHandler):
                 if store.users_exist():
                     self._send(403, {'error': 'setup is not available'}); return
                 _skey = ('setup', ip)  # (#279): throttle setup-token guesses per client IP
-                _rem = store.lock_remaining_key(_skey)
+                _rem = store.reserve_attempt_key(_skey)  # (#312): reserved before the token compare
                 if _rem > 0:
                     self._send(429, {'error': 'too many failed attempts; try again later', 'retry_after': _rem}, headers={'Retry-After': str(_rem)}); return
                 req = self._json_body() or {}
@@ -1343,7 +1379,7 @@ class Handler(BaseHTTPRequestHandler):
                     self._send(400, {'error': 'password change requires a user session'}); return
                 store = auth_store()
                 _pkey = ('pwchange', ident['username'])  # (#279): throttle wrong-current guesses (own bucket)
-                _rem = store.lock_remaining_key(_pkey)
+                _rem = store.reserve_attempt_key(_pkey)  # (#312): reserved before the verify below
                 if _rem > 0:
                     self._send(429, {'error': 'too many failed attempts; try again later', 'retry_after': _rem}, headers={'Retry-After': str(_rem)}); return
                 req = self._json_body() or {}
@@ -1398,7 +1434,23 @@ class Handler(BaseHTTPRequestHandler):
                 with _cfg_rmw_lock:
                     cfg = self._cfg()
                     llm = upd.get('llm') or {}
-                    if 'endpoint' in llm: cfg['llm']['endpoint'] = llm['endpoint']
+                    _key_cleared = False
+                    if 'endpoint' in llm:
+                        # (#312): a stored api_key was entered for
+                        # the endpoint it was saved with. When the
+                        # endpoint changes and the update carries
+                        # no replacement key, clear the stored one
+                        # -- it must never silently start flowing
+                        # to a different endpoint. Picked over
+                        # making llm.endpoint admin-only: POST
+                        # /api/config is operator-level in the role
+                        # matrix, so an admin-only endpoint would
+                        # split the settings form across roles;
+                        # clearing enforces the invariant for
+                        # every editor, admins included.
+                        if llm['endpoint'] != cfg['llm'].get('endpoint') and not llm.get('api_key'):
+                            cfg['llm']['api_key'] = ''; _key_cleared = True
+                        cfg['llm']['endpoint'] = llm['endpoint']
                     if 'model' in llm: cfg['llm']['model'] = llm['model']
                     if llm.get('api_key'): cfg['llm']['api_key'] = llm['api_key']
                     if llm.get('clear_api_key'): cfg['llm']['api_key'] = ''
@@ -1412,7 +1464,10 @@ class Handler(BaseHTTPRequestHandler):
                         for k in ('legacy_token_login', 'cookie_secure', 'trust_proxy'):
                             if k in upd['auth']: acfg[k] = upd['auth'][k]
                     save_config(cfg)
-                auth_store().audit.write(self._ident['username'], self._client_ip(), 'config_save', _config_change_names(upd), True)
+                _names = _config_change_names(upd)
+                if _key_cleared and 'llm.api_key' not in _names.split(','):
+                    _names = (_names + ',llm.api_key') if _names else 'llm.api_key'  # the clear is an effect of the save; audit it too
+                auth_store().audit.write(self._ident['username'], self._client_ip(), 'config_save', _names, True)
                 self._send(200, {'ok': True}); return
             if path == '/api/tracemaker/select':
                 ver = (self._json_body() or {}).get('version', '')
