@@ -106,19 +106,19 @@ def test_101_expired_throttle_keys_are_pruned():
     for _ in range(auth.THROTTLE_LIMIT):
         a.record_failure('mallory', '10.9.9.9')
     a.record_failure('other', '10.9.9.8')
-    assert ('u', 'mallory') in a._locked  # the lock engaged; state exists to prune
+    assert a.lock_remaining('mallory', '10.9.9.9') > 0  # the delay engaged; state exists to prune
     clock.advance(auth.THROTTLE_WINDOW_S + auth.THROTTLE_LOCK_S + 1)
     a.lock_remaining('nobody', '10.0.0.0')  # any throttle op prunes first
-    for store in (a._fail, a._locked):
-        assert ('u', 'mallory') not in store and ('ip', '10.9.9.9') not in store, store
-        assert ('u', 'other') not in store and ('ip', '10.9.9.8') not in store, store
+    for store in (a._fail, a._inflight):
+        assert ('uip', 'mallory', '10.9.9.9') not in store and ('ip', '10.9.9.9') not in store, store
+        assert ('uip', 'other', '10.9.9.8') not in store and ('ip', '10.9.9.8') not in store, store
 
 def test_102_overlong_username_never_becomes_a_throttle_key():
     auth = _auth_mod(); a = _mk()
     big = 'x' * 5000
     for _ in range(auth.THROTTLE_LIMIT):
         a.record_failure(big, '10.0.0.1')
-    for store in (a._fail, a._locked):
+    for store in (a._fail, a._inflight):
         for k in store:
             assert big not in str(k), k
     assert a.lock_remaining(big, '10.0.0.1') > 0  # still throttled, under a bounded key
@@ -168,3 +168,43 @@ def test_203_single_key_buckets_reserve_the_same_way():
     assert a.reserve_attempt_key(key) > 0  # 4 in flight + 1 recorded still fill the bucket
     a.record_success_key(key)
     assert a.reserve_attempt_key(key) == 0
+
+# ---------------------------------------------------------- item 3: progressive delay, (username, IP) + IP keying
+def test_301_delay_grows_with_consecutive_failures():
+    auth = _auth_mod()
+    assert auth._delay_for(auth.THROTTLE_LIMIT) == 15
+    assert auth._delay_for(auth.THROTTLE_LIMIT + 1) == 30
+    assert auth._delay_for(auth.THROTTLE_LIMIT + 2) == 60
+    assert auth._delay_for(auth.THROTTLE_LIMIT + 20) == 900  # capped -- a delay, never a permanent lock
+    clock = _Clock(); a = _mk(clock)
+    for _ in range(auth.THROTTLE_LIMIT):
+        a.record_failure('gina', '10.0.0.1')
+    assert a.lock_remaining('gina', '10.0.0.1') == 15
+    clock.advance(15)
+    assert a.lock_remaining('gina', '10.0.0.1') == 0  # the delay lapses on its own; nothing to serve out
+    a.record_failure('gina', '10.0.0.1')
+    assert a.lock_remaining('gina', '10.0.0.1') == 30  # the next failure doubles it
+    clock.advance(29)
+    assert a.lock_remaining('gina', '10.0.0.1') == 1
+    clock.advance(1)
+    assert a.lock_remaining('gina', '10.0.0.1') == 0
+
+def test_302_throttle_keys_on_pair_and_ip_not_the_account_globally():
+    auth = _auth_mod(); a = _mk()
+    for _ in range(auth.THROTTLE_LIMIT):
+        a.record_failure('gina', '10.0.0.1')
+    assert a.lock_remaining('gina', '10.0.0.1') > 0   # the (username, IP) pair
+    assert a.lock_remaining('hank', '10.0.0.1') > 0   # the IP, across usernames
+    assert a.lock_remaining('gina', '10.0.0.2') == 0  # NOT account-global: a stranger cannot delay gina from a fresh IP
+    assert a.lock_remaining('hank', '10.0.0.2') == 0
+
+def test_303_success_clears_the_pair_but_not_the_ip_failures():
+    auth = _auth_mod(); a = _mk()
+    for _ in range(auth.THROTTLE_LIMIT - 1):
+        a.record_failure('alice', '10.0.0.1')
+    a.record_success('alice', '10.0.0.1')
+    assert ('uip', 'alice', '10.0.0.1') not in a._fail  # the pair history is gone
+    assert len(a._fail[('ip', '10.0.0.1')]) == auth.THROTTLE_LIMIT - 1  # (#299): the IP failures stay
+    a.record_failure('bob', '10.0.0.1')  # one more failure from that IP, any user, reaches the limit
+    assert a.lock_remaining('carol', '10.0.0.1') == 15  # the progressive delay, not the old 900 s lock
+    assert a.lock_remaining('carol', '10.0.0.2') == 0
