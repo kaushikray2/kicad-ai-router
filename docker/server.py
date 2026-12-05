@@ -418,12 +418,46 @@ def _prune_retention():
         shutil.rmtree(job_dir(rec['id']), ignore_errors=True)
         with _jobs_lock: _jobs.pop(rec['id'], None)
 
-def _runner_exit_error(returncode):
+def _oom_kill_count():
+    # (#311): the oom_kill count of this process's own cgroup
+    # (cgroup v2 memory.events), or None where unavailable. The
+    # same probe as ai_router/oom_probe.py, carried locally: the
+    # server runs standalone from docker/, before the plugin
+    # tree is located, so it cannot import the shared module.
+    try:
+        own = None
+        with open('/proc/self/cgroup') as f:
+            for line in f:
+                parts = line.strip().split(':', 2)
+                if len(parts) == 3 and parts[0] == '0':
+                    own = parts[2]
+                    break
+        if own is None:
+            return None
+        path = '/sys/fs/cgroup' + ('' if own == '/' else own) + '/memory.events'
+        with open(path) as f:
+            for line in f:
+                kv = line.split()
+                if len(kv) == 2 and kv[0] == 'oom_kill':
+                    return int(kv[1])
+    except Exception:
+        return None
+    return None
+
+
+def _runner_exit_error(returncode, oom_baseline=None):
     # (#311): a runner that died by SIGKILL under the container
-    # memory limit was OOM-killed -- the job's error names the
-    # cause instead of a bare signal number.
-    if returncode == -signal.SIGKILL:
-        return 'runner killed by SIGKILL (out of memory: the job exceeded the container memory limit)'
+    # memory limit was OOM-killed -- but the package also sends
+    # SIGKILL itself, so the job's error names out-of-memory
+    # only when the cgroup oom_kill counter rose across the job
+    # (oom_baseline is captured at spawn); otherwise the death
+    # is "likely out of memory". -9 is a literal: signal.SIGKILL
+    # does not exist on Windows.
+    if returncode == -9:
+        now = _oom_kill_count()
+        if oom_baseline is not None and now is not None and now > oom_baseline:
+            return 'runner killed by SIGKILL (out of memory: the job exceeded the container memory limit)'
+        return 'runner killed by SIGKILL (likely out of memory)'
     return 'runner exited %d without a result' % returncode
 
 def _worker_loop():
@@ -446,6 +480,7 @@ def _worker_loop():
         _write_status(jid)
         jd = job_dir(jid)
         logf = open(os.path.join(jd, 'job.log'), 'ab')
+        _oom_base = _oom_kill_count()  # (#311): OOM-confirmation baseline for _runner_exit_error below
         proc = subprocess.Popen(['python3', os.path.join(HERE, 'run_job.py'), '--data', DATA, '--job-dir', jd],
                                 stdout=logf, stderr=subprocess.STDOUT, start_new_session=True)
         # (#311): make the job tree the cgroup OOM killer's
@@ -477,7 +512,7 @@ def _worker_loop():
             # status -- the runner's 'done' is adopted only when no
             # cancel is on record.
             if final.get('status') in ('done', 'error') and rec.get('status') != 'cancelled': rec.update(final)
-            elif rec.get('status') != 'cancelled': rec['status'] = 'error'; rec['error'] = _runner_exit_error(proc.returncode)
+            elif rec.get('status') != 'cancelled': rec['status'] = 'error'; rec['error'] = _runner_exit_error(proc.returncode, _oom_base)
         except Exception:
             if rec.get('status') != 'cancelled': rec['status'] = 'error'; rec['error'] = 'runner produced no status'
         rec['finished'] = time.strftime('%Y-%m-%d %H:%M:%S'); _write_status(jid)
