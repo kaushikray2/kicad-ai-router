@@ -22,7 +22,7 @@
 Stdlib only. Data dir (env AIR_DATA_DIR, default /data):
   config/config.json  tracemaker/<ver>/...  runs/<jobid>/  selftest/baselines.json
 """
-import base64, binascii, hashlib, io, ipaddress, json, os, re, secrets, shutil, socket, subprocess
+import base64, binascii, hashlib, io, ipaddress, json, os, re, secrets, shutil, signal, socket, subprocess
 import sys, tarfile, threading, time, urllib.request, uuid, zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs, unquote
@@ -37,7 +37,22 @@ _STATIC_MIME = {'.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=
                 '.js': 'text/javascript; charset=utf-8', '.svg': 'image/svg+xml',
                 '.md': 'text/plain; charset=utf-8', '.txt': 'text/plain; charset=utf-8',
                 '.json': 'application/json', '.png': 'image/png', '.ico': 'image/x-icon'}
-MAX_BODY = 200 * 1024 * 1024  # stated cap: whole-board uploads, LAN v1
+# (#311): per-route request-body caps, enforced from the headers
+# before a single body byte is read (see Handler._body). Every
+# JSON route takes a small object -- credentials, config, user
+# records -- so the default cap is KB-sized; only POST /api/runs
+# takes a board, and do_POST runs _guard (auth + role) before
+# _json_body there, so the one large cap is never reachable
+# unauthenticated. The old single 200 MB cap let an
+# unauthenticated client make the server buffer up to 200 MB per
+# connection on /auth/login alone.
+BODY_CAP_SMALL = 64 * 1024           # /auth/*, /login, the JSON API
+BODY_CAP_RUNS = 64 * 1024 * 1024     # POST /api/runs only
+# RUNS sizing: the largest board ever submitted to the production
+# backend is 10,113,374 bytes (~13.5 MB once base64-wrapped in
+# the request JSON, with .kicad_pro/.dru sidecars beside it);
+# 64 MiB is ~4.7x that wire size -- raw boards to roughly 48 MB
+# still fit.
 _lock = threading.Lock()
 _STARTED_AT = time.time()
 _WORKERS = 0
@@ -403,6 +418,48 @@ def _prune_retention():
         shutil.rmtree(job_dir(rec['id']), ignore_errors=True)
         with _jobs_lock: _jobs.pop(rec['id'], None)
 
+def _oom_kill_count():
+    # (#311): the oom_kill count of this process's own cgroup
+    # (cgroup v2 memory.events), or None where unavailable. The
+    # same probe as ai_router/oom_probe.py, carried locally: the
+    # server runs standalone from docker/, before the plugin
+    # tree is located, so it cannot import the shared module.
+    try:
+        own = None
+        with open('/proc/self/cgroup') as f:
+            for line in f:
+                parts = line.strip().split(':', 2)
+                if len(parts) == 3 and parts[0] == '0':
+                    own = parts[2]
+                    break
+        if own is None:
+            return None
+        path = '/sys/fs/cgroup' + ('' if own == '/' else own) + '/memory.events'
+        with open(path) as f:
+            for line in f:
+                kv = line.split()
+                if len(kv) == 2 and kv[0] == 'oom_kill':
+                    return int(kv[1])
+    except Exception:
+        return None
+    return None
+
+
+def _runner_exit_error(returncode, oom_baseline=None):
+    # (#311): a runner that died by SIGKILL under the container
+    # memory limit was OOM-killed -- but the package also sends
+    # SIGKILL itself, so the job's error names out-of-memory
+    # only when the cgroup oom_kill counter rose across the job
+    # (oom_baseline is captured at spawn); otherwise the death
+    # is "likely out of memory". -9 is a literal: signal.SIGKILL
+    # does not exist on Windows.
+    if returncode == -9:
+        now = _oom_kill_count()
+        if oom_baseline is not None and now is not None and now > oom_baseline:
+            return 'runner killed by SIGKILL (out of memory: the job exceeded the container memory limit)'
+        return 'runner killed by SIGKILL (likely out of memory)'
+    return 'runner exited %d without a result' % returncode
+
 def _worker_loop():
     while True:
         jid = _job_queue.get()
@@ -423,8 +480,18 @@ def _worker_loop():
         _write_status(jid)
         jd = job_dir(jid)
         logf = open(os.path.join(jd, 'job.log'), 'ab')
+        _oom_base = _oom_kill_count()  # (#311): OOM-confirmation baseline for _runner_exit_error below
         proc = subprocess.Popen(['python3', os.path.join(HERE, 'run_job.py'), '--data', DATA, '--job-dir', jd],
                                 stdout=logf, stderr=subprocess.STDOUT, start_new_session=True)
+        # (#311): make the job tree the cgroup OOM killer's
+        # preferred victim. Demonstrated on a scratch backend at
+        # a 384 MiB limit: without this the kernel killed the
+        # SERVER (container OOMKilled, exit 137) and every job
+        # with it. The runner and everything it spawns inherit
+        # the raised score; the server keeps its own.
+        try:
+            with open('/proc/%d/oom_score_adj' % proc.pid, 'w') as _of: _of.write('500')
+        except Exception: pass
         # (#297): process registration and the cancel flag move
         # under the same lock the cancel handler takes. A cancel
         # that landed while Popen was starting found no process to
@@ -445,7 +512,7 @@ def _worker_loop():
             # status -- the runner's 'done' is adopted only when no
             # cancel is on record.
             if final.get('status') in ('done', 'error') and rec.get('status') != 'cancelled': rec.update(final)
-            elif rec.get('status') != 'cancelled': rec['status'] = 'error'; rec['error'] = 'runner exited %d without a result' % proc.returncode
+            elif rec.get('status') != 'cancelled': rec['status'] = 'error'; rec['error'] = _runner_exit_error(proc.returncode, _oom_base)
         except Exception:
             if rec.get('status') != 'cancelled': rec['status'] = 'error'; rec['error'] = 'runner produced no status'
         rec['finished'] = time.strftime('%Y-%m-%d %H:%M:%S'); _write_status(jid)
@@ -753,8 +820,25 @@ class _BodyError(ValueError):
     # separately from their generic 500.
     pass
 
+class _BodyTooLarge(ValueError):
+    # (#311): the declared body exceeds the route's cap -- a 413,
+    # raised from the headers before the body is read, so an
+    # oversized body is never buffered.
+    def __init__(self, cap):
+        super().__init__('request body exceeds the %d-byte cap for this route' % cap)
+        self.cap = cap
+
 class Handler(BaseHTTPRequestHandler):
     protocol_version = 'HTTP/1.1'
+    # (#311): StreamRequestHandler applies this to the connection
+    # socket, so a stalled or drip-feeding client cannot hold a
+    # handler thread forever; it also bounds idle keep-alive
+    # connections. The timeout applies per socket operation, not
+    # per request: a client steadily uploading even the largest
+    # body (64 MiB) never trips it, but one that goes silent for
+    # 30 s loses the connection -- and with it the connection
+    # slot it was holding (see BackendHTTPServer).
+    timeout = 30
     def log_message(self, *a): pass
 
     def _cfg(self): return load_config()
@@ -885,16 +969,51 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def _refuse_te(self):
+        # (#311; the #321 HTTP-framing item, pulled forward by the
+        # owner's ruling because it is the same function): any
+        # request carrying a Transfer-Encoding header is refused
+        # 400 and the connection is closed. Chunked bodies are
+        # not decoded at all -- refusing the framing outright
+        # removes the chunked decoder and its accounting from the
+        # attack surface and leaves exactly one body framing,
+        # Content-Length, whose declared size the per-route caps
+        # check before any read. Every legitimate client of this
+        # backend (the plugin, the web UI, curl) sends a
+        # Content-Length body.
+        self.close_connection = True
+        self._send(400, {'error': 'Transfer-Encoding is not accepted; send the body with a Content-Length'},
+                   headers={'Connection': 'close'})
+
+    def _body_cap(self):
+        # (#311): only POST /api/runs may be large, and do_POST
+        # has already run _guard by the time it reads a body;
+        # everything else is a small JSON object.
+        if self.command == 'POST' and urlparse(self.path).path == '/api/runs':
+            return BODY_CAP_RUNS
+        return BODY_CAP_SMALL
+
     def _body(self):
         # (#296): a negative Content-Length passed the old
         # "n > MAX_BODY" check and rfile.read(-1) then read to
         # EOF -- the handler thread hung until the client closed,
         # on unauthenticated endpoints too. A non-integer header
         # raised ValueError into the catch-all 500. Both are 400s.
+        # (#311): the cap check runs on the DECLARED length,
+        # before any read: an over-cap body is refused 413
+        # without being buffered, authenticated or not.
+        cap = self._body_cap()
+        if self.headers.get('Transfer-Encoding') is not None:
+            # Backstop: the do_* methods refuse Transfer-Encoding
+            # before routing (see _refuse_te), so this is
+            # unreachable through the HTTP surface; it keeps
+            # _body itself from ever falling back to a second
+            # body framing if a future caller bypasses them.
+            raise _BodyError('Transfer-Encoding is not accepted; send the body with a Content-Length')
         try: n = int(self.headers.get('Content-Length') or 0)
         except (TypeError, ValueError): raise _BodyError('invalid Content-Length')
         if n < 0: raise _BodyError('invalid Content-Length')
-        if n > MAX_BODY: raise RuntimeError('body over the %d MB cap' % (MAX_BODY // 1048576))
+        if n > cap: raise _BodyTooLarge(cap)
         data = self.rfile.read(n) if n else b''
         # (#304): the body counts as taken only once its framing
         # validated and the bytes are consumed. An invalid
@@ -964,6 +1083,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         self._body_taken = False
+        if self.headers.get('Transfer-Encoding') is not None:
+            self._refuse_te(); return
         path = urlparse(self.path).path
         try:
             if path == '/health':
@@ -1123,6 +1244,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         self._body_taken = False
+        if self.headers.get('Transfer-Encoding') is not None:
+            self._refuse_te(); return
         path = urlparse(self.path).path
         try:
             if path == '/login':
@@ -1308,6 +1431,7 @@ class Handler(BaseHTTPRequestHandler):
                 # malformed JSON, a non-object body, and undecodable
                 # base64 used to fall into the catch-all below.
                 try: req = self._json_body()
+                except _BodyTooLarge: raise  # (#311): the cap refusal is a 413, not a JSON error -- do_POST's catch-all maps it
                 except Exception: self._send(400, {'error': 'request body must be valid JSON'}); return
                 if not isinstance(req, dict):
                     self._send(400, {'error': 'request body must be a JSON object'}); return
@@ -1369,11 +1493,15 @@ class Handler(BaseHTTPRequestHandler):
             self._send(404, {'error': 'not found'})
         except _BodyError as e:
             self._send(400, {'error': str(e)})
+        except _BodyTooLarge as e:
+            self._send(413, {'error': str(e), 'limit_bytes': e.cap})
         except Exception as e:
             self._send(500, {'error': str(e)[:400]})
 
     def do_PATCH(self):
         self._body_taken = False
+        if self.headers.get('Transfer-Encoding') is not None:
+            self._refuse_te(); return
         path = urlparse(self.path).path
         try:
             if not self._guard(): return
@@ -1388,11 +1516,15 @@ class Handler(BaseHTTPRequestHandler):
             self._send(404, {'error': 'not found'})
         except _BodyError as e:
             self._send(400, {'error': str(e)})
+        except _BodyTooLarge as e:
+            self._send(413, {'error': str(e), 'limit_bytes': e.cap})
         except Exception as e:
             self._send(500, {'error': str(e)[:400]})
 
     def do_DELETE(self):
         self._body_taken = False
+        if self.headers.get('Transfer-Encoding') is not None:
+            self._refuse_te(); return
         path = urlparse(self.path).path
         try:
             if not self._guard(): return
@@ -1457,6 +1589,66 @@ def _user_cli(args):
     print(('created %s (%s)' % (name, role)) if not err else ('error: %s' % err))
     sys.exit(0 if not err else 1)
 
+# (#311): bound concurrent connections. ThreadingHTTPServer
+# spawns a thread per connection with no ceiling, so a connection
+# flood is an unbounded thread/memory flood. At the cap a new
+# connection is answered 503 and closed -- it never queues a
+# thread. 64 is far above this LAN backend's real concurrency
+# (the plugin polls one run at a time; the web UI is a handful of
+# browsers); job workers are subprocesses and unaffected.
+# The global cap alone lets ONE client hold every slot: the
+# handler timeout fires only on silence, so a slow (not silent)
+# client keeps its slots alive indefinitely and the plugin is
+# locked out with 503s. A per-client cap of 16 under the global
+# 64, keyed on the socket peer address -- never the spoofable
+# X-Forwarded-For -- means no single client can hold more than
+# a quarter of the slots. Accounting is exact: a slot (global
+# and per-IP) is taken in process_request before the handler
+# thread starts and released in process_request_thread's finally,
+# or in process_request itself if the thread never starts.
+MAX_CONNECTIONS = 64
+MAX_CONNECTIONS_PER_IP = 16
+
+class BackendHTTPServer(ThreadingHTTPServer):
+    daemon_threads = True
+    def __init__(self, *a, **kw):
+        self._conn_slots = threading.BoundedSemaphore(MAX_CONNECTIONS)
+        self._ip_lock = threading.Lock()
+        self._ip_counts = {}
+        super().__init__(*a, **kw)
+    def _refuse_conn(self, request):
+        try:
+            body = b'{"error": "server busy: connection limit reached"}'
+            request.sendall(b'HTTP/1.1 503 Service Unavailable\r\n'
+                            b'Content-Type: application/json\r\n'
+                            b'Content-Length: ' + str(len(body)).encode('ascii') + b'\r\n'
+                            b'Retry-After: 1\r\nConnection: close\r\n\r\n' + body)
+        except OSError: pass
+        self.shutdown_request(request)
+    def _release_conn(self, client_address):
+        ip = client_address[0] if client_address else ''
+        with self._ip_lock:
+            n = self._ip_counts.get(ip, 0)
+            if n <= 1: self._ip_counts.pop(ip, None)
+            else: self._ip_counts[ip] = n - 1
+        self._conn_slots.release()
+    def process_request(self, request, client_address):
+        ip = client_address[0] if client_address else ''
+        if not self._conn_slots.acquire(blocking=False):
+            self._refuse_conn(request); return
+        with self._ip_lock:
+            over_ip = self._ip_counts.get(ip, 0) >= MAX_CONNECTIONS_PER_IP
+            if not over_ip: self._ip_counts[ip] = self._ip_counts.get(ip, 0) + 1
+        if over_ip:
+            self._conn_slots.release()
+            self._refuse_conn(request); return
+        try: super().process_request(request, client_address)
+        except Exception:
+            self._release_conn(client_address); raise
+    def process_request_thread(self, request, client_address):
+        try: super().process_request_thread(request, client_address)
+        finally: self._release_conn(client_address)
+
 def main():
     global _WORKERS
     os.makedirs(os.path.join(DATA, 'config'), exist_ok=True)
@@ -1488,7 +1680,7 @@ def main():
     for _ in range(nworkers):
         threading.Thread(target=_worker_loop, daemon=True).start()
     print('job workers: %d' % nworkers, flush=True)
-    srv = ThreadingHTTPServer(('0.0.0.0', PORT), Handler)
+    srv = BackendHTTPServer(('0.0.0.0', PORT), Handler)
     print('ai-router backend %s on :%d (data %s)' % (BACKEND_VERSION, PORT, DATA), flush=True)
     srv.serve_forever()
 

@@ -22,7 +22,7 @@
 Every tool works on FILES in a work directory; the user's open board is
 never modified. The gate is kicad-cli DRC after a zone refill — the same
 gate used to validate the method by hand."""
-import copy, hashlib, json, math, os, re, shutil, subprocess, sys, time
+import copy, hashlib, json, math, os, re, shutil, signal, subprocess, sys, time
 from collections import Counter
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -104,6 +104,12 @@ try:
     from . import engine_run
 except Exception:
     import engine_run
+# (#311): cgroup OOM-kill confirmation for the SIGKILL naming
+# surfaces (_worker, the gate DRC, engine_error callers).
+try:
+    from . import oom_probe
+except Exception:
+    import oom_probe
 
 def resolve_ban_names(raw, aliases):
     # v1.10.1 (#49): the ONE layer-law resolution point. raw config
@@ -712,6 +718,7 @@ class Pipeline:
             # gate's summary) are quick and fit inside it.
             timeout = min(timeout, max(_rem, 0.0) + 300)
         cmdline = [py, WORKER, cmd] + list(args) + ['--result', result_path]
+        _oom_base = oom_probe.oom_kill_count()  # (#311): baseline for the SIGKILL naming below
         p = subprocess.run(cmdline, capture_output=True, text=True, timeout=timeout)  # v1.10.1 (#55): per-command -- engine commands pass 3900 so the worker outlives the engines' own 2400/3600 s timeouts
         if os.path.exists(result_path):
             try:
@@ -721,6 +728,12 @@ class Pipeline:
         lines = [l for l in p.stdout.strip().splitlines() if l.strip()]
         marked = [l for l in lines if l.startswith('AIR_RESULT ')]
         if not marked:
+            if p.returncode == -9:  # -SIGKILL (literal: signal.SIGKILL does not exist on Windows -- evaluating it crashed every no-result worker failure there)
+                # (#311): a SIGKILLed worker. The confirmed
+                # out-of-memory wording prints only when the
+                # cgroup oom_kill counter rose across the call
+                # (oom_probe); our own kills say "likely".
+                raise PipelineError(oom_probe.killed_by_sigkill_text('worker %s' % cmd, _oom_base))
             raise PipelineError('worker %s produced no result line: %s' % (cmd, (lines[-1] if lines else p.stderr[-400:])[:300]))
         try:
             return json.loads(marked[-1][len('AIR_RESULT '):])
@@ -792,10 +805,11 @@ class Pipeline:
         _timeout = engine_run.scaled_timeout(3900, work or self.cfg.get('work', 40000000))  # v1.12.2 (#176): scales with the work budget
         if _rem is not None:
             _timeout = min(_timeout, max(_rem, 0.0) + 300)
+        _oom_base = oom_probe.oom_kill_count()  # (#311): baseline for engine_error SIGKILL wording below
         with open(log_path, 'w') as lf:
             p = subprocess.run(cmdline, stdout=lf, stderr=subprocess.STDOUT, timeout=_timeout)
         if not os.path.exists(outp):
-            _err = engine_run.engine_error(p.returncode, None)
+            _err = engine_run.engine_error(p.returncode, None, oom_baseline=_oom_base)
             if _err:
                 _tail = ''
                 try: _tail = open(log_path).read().strip().splitlines()[-1][:200]
@@ -844,7 +858,7 @@ class Pipeline:
         # first and raised afterwards, so the failed board became
         # current, overwrote a prior valid last_route, and could
         # be delivered by the orchestrator's best-is-None path.
-        _err = engine_run.engine_error(p.returncode, rj)
+        _err = engine_run.engine_error(p.returncode, rj, oom_baseline=_oom_base)
         if _err:
             _tail = ''
             try: _tail = text.strip().splitlines()[-1][:200]
@@ -1398,6 +1412,7 @@ class Pipeline:
         if _rem is not None:
             _vtimeout = min(_vtimeout, max(_rem, 0.0) + 300)
         log_path = outp + '.tm.log'
+        _oom_base = oom_probe.oom_kill_count()  # (#311): baseline for engine_error SIGKILL wording below
         with open(log_path, 'w') as lf:
             _rc = subprocess.run(cmdline, stdout=lf, stderr=subprocess.STDOUT, timeout=_vtimeout).returncode
         if _rc not in (0, 3):
@@ -1408,7 +1423,7 @@ class Pipeline:
             # refusal text (it sat unread in the .tm.log; the
             # deterministic tm_relax refusal hid there on every
             # Reproducible run until #184).
-            _err = engine_run.engine_error(_rc, None)
+            _err = engine_run.engine_error(_rc, None, oom_baseline=_oom_base)
             if _err:
                 _tail = ''
                 try: _tail = open(log_path).read().strip().splitlines()[-1][:200]
@@ -1431,7 +1446,7 @@ class Pipeline:
         # win seeded last_route with the failed record. A failed
         # variant is a failed leg: raise, and tool_portfolio's
         # per-leg catch logs it with the engine's message.
-        _err = engine_run.engine_error(_rc, _rj)
+        _err = engine_run.engine_error(_rc, _rj, oom_baseline=_oom_base)
         if _err:
             _tail = ''
             try: _tail = open(log_path).read().strip().splitlines()[-1][:200]
@@ -1465,6 +1480,7 @@ class Pipeline:
         # malformed; a failed DRC still raises (v1.8.2 #15).
         self._gseq += 1
         seq = self._gseq
+        _oom_base = oom_probe.oom_kill_count()  # (#311): baseline for the SIGKILL naming in the text path below
         jp = os.path.join(self.workdir, 'gate-%03d.drc.json' % seq)
         try:
             p = subprocess.run([self.cfg.get('kicad_cli', 'kicad-cli'), 'pcb', 'drc', '--refill-zones',
@@ -1490,6 +1506,12 @@ class Pipeline:
         p = subprocess.run([self.cfg.get('kicad_cli', 'kicad-cli'), 'pcb', 'drc', '--refill-zones',
                             '--output', tp, board], capture_output=True, text=True, timeout=900)
         if p.returncode != 0 or not os.path.exists(tp):
+            if p.returncode == -9:  # -SIGKILL ('signal' is a local list in this method)
+                # (#311): the gate's kicad-cli died by SIGKILL;
+                # the confirmed out-of-memory wording prints
+                # only when the cgroup oom_kill counter rose
+                # across the measure (oom_probe).
+                raise PipelineError(oom_probe.killed_by_sigkill_text('kicad-cli DRC', _oom_base) + ' on ' + os.path.basename(board))
             raise PipelineError('kicad-cli DRC failed (rc=%s) on %s: %s' % (p.returncode, os.path.basename(board), (p.stderr or '')[-300:]))
         d = open(tp).read()
         total = int(re.search(r'Found (\d+) DRC violations', d).group(1))
@@ -1960,6 +1982,7 @@ class Pipeline:
         if _cost: cmdline += ['--layer-cost', _cost]
         cmdline += engine_run.route_flags(self.cfg, self.cfg.get('work', 40000000), 1800, open_only=False)  # v1.12.2 (#170/#171): --route-open-only does not apply to a --reroute call
         log_path = os.path.join(self.workdir, 'tm-rw-%d.log' % self._oseq)
+        _oom_base = oom_probe.oom_kill_count()  # (#311): baseline for engine_error SIGKILL wording below
         _rc = None
         try:
             with open(log_path, 'w') as lf:
@@ -1976,7 +1999,7 @@ class Pipeline:
         _rwj = {}
         try: _rwj = json.load(open(os.path.join(self.workdir, 'route-rw-%d.json' % self._oseq)))
         except Exception: pass
-        _err = engine_run.engine_error(_rc, _rwj)
+        _err = engine_run.engine_error(_rc, _rwj, oom_baseline=_oom_base)
         if _err:
             _tail = ''
             try: _tail = open(log_path).read().strip().splitlines()[-1][:200]

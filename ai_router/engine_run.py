@@ -41,6 +41,11 @@ Verified against the binary built at fork tag phase-2-end (commit
   bound ever binds, the engine reports deterministic: false).
 """
 
+try:
+    from . import oom_probe
+except Exception:
+    import oom_probe
+
 
 def route_flags(cfg, work, time_s=3600, open_only=True, relax=False):
     """The work/mode tail of an engine route command line.
@@ -136,11 +141,13 @@ def scaled_timeout(base_seconds, work, ref_work=20000000):
     return int(round(base_seconds * max(1.0, w / float(ref_work))))
 
 
-def engine_error(rc, summary=None):
+def engine_error(rc, summary=None, oom_baseline=None):
     """Error text when an engine route run failed, else None.
 
     The summary JSON's exit_code wins over the process return
     code when both exist. 0 and 3 are results, not errors.
+    oom_baseline is the caller's oom_probe.oom_kill_count() from
+    before the run; it gates the SIGKILL wording (see oom_probe).
     """
     code = None
     if isinstance(summary, dict):
@@ -153,6 +160,13 @@ def engine_error(rc, summary=None):
         return 'TraceMaker refused the run (usage error, exit 2)'
     if code == 1:
         return 'TraceMaker run failed (exit 1)'
+    if code == -9:
+        # (#311): -9 is a SIGKILLed engine. The confirmed
+        # out-of-memory wording prints only when the cgroup
+        # oom_kill counter rose across the run (oom_probe;
+        # baseline passed by the caller) -- our own timeout
+        # and watchdog kills say "likely" instead.
+        return oom_probe.killed_by_sigkill_text('TraceMaker', oom_baseline)
     return 'TraceMaker exited with unexpected code %r' % (code,)
 
 

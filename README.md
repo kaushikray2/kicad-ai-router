@@ -248,6 +248,42 @@ got done by then depends on machine speed. A deadline that
 never binds changes nothing and labels nothing, and
 deadline-free runs keep the usual determinism contract.
 
+#### Memory limit
+
+The compose service carries a container memory limit,
+`mem_limit: ${AIR_MEM_LIMIT:-24g}` -- override it in the
+environment (`AIR_MEM_LIMIT=32g docker compose up -d`). The
+limit covers the whole container: the HTTP server plus every
+job worker it spawns. It exists so a memory runaway kills a
+job, not the host; a job that hits it is marked `error` and
+the server keeps serving.
+
+Size the limit from the per-job peak, times the concurrency
+you configure. Measured on the largest board ever submitted
+to the production backend (10,113,374 bytes,
+`e3w2q_Kasumigasane-keypad__0.kicad_pcb`), a full AUTO job at
+`max_concurrent_jobs` 1 peaked at 22,030,303,232 bytes
+(~20.5 GiB, the container cgroup's `memory.peak` on a scratch
+backend; the idle server is ~80 MB). The 24g default covers
+that board class at concurrency 1 with about 3.5 GiB of
+headroom. Ordinary boards are smaller (the largest engine
+peak observed on the dev set is ~5.1 GiB), but size from
+the largest board you actually route -- and multiply the
+per-job figure by
+`max_concurrent_jobs` (config `max_concurrent_jobs`, clamped
+to a ceiling of 64): the worst case is one peak per concurrent
+job.
+
+One stage deserves its own warning: AUTO *can* reach the
+finisher's ladder. After the route passes, `run_auto` calls
+`tool_finish_leg` for every still-split signal net (up to
+`finish_signal_cap`, default 8), and `cmd_finish_leg` runs the
+`finish_attempt` ladder -- so a job's peak is not bounded by
+the routing passes alone. That ladder has peaked at 14.3 GB
+on a single gate board in engine testing -- one reason the
+per-job figure to size from is the measured whole-job peak,
+not a routing-pass number.
+
 ---
 
 ## Backend web UI & accounts
