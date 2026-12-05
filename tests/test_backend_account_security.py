@@ -208,3 +208,54 @@ def test_303_success_clears_the_pair_but_not_the_ip_failures():
     a.record_failure('bob', '10.0.0.1')  # one more failure from that IP, any user, reaches the limit
     assert a.lock_remaining('carol', '10.0.0.1') == 15  # the progressive delay, not the old 900 s lock
     assert a.lock_remaining('carol', '10.0.0.2') == 0
+
+# ---------------------------------------------------------- item 4: llm key cleared when the endpoint changes
+def _setup_b():
+    # Idempotent: the first caller performs first-run setup on
+    # server B and creates an operator; later callers reuse the
+    # stored sessions.
+    if 'rootB' in _state: return
+    code, body, hdrs = _req('B', 'POST', '/auth/setup', {'token': TOKEN_B, 'username': 'root', 'password': 'root password 1'})
+    assert code == 200, (code, body)
+    _state['rootB'] = ('air_session=' + hdrs['Set-Cookie'].split(';')[0].split('=', 1)[1], body['csrf'])
+    cookie, csrf = _state['rootB']
+    code, body, _h = _req('B', 'POST', '/api/users', {'username': 'op', 'password': 'op password 1', 'role': 'operator'}, cookie=cookie, csrf=csrf)
+    assert code == 200, (code, body)
+    code, body, hdrs = _req('B', 'POST', '/auth/login', {'username': 'op', 'password': 'op password 1'})
+    assert code == 200, (code, body)
+    osid = hdrs['Set-Cookie'].split(';')[0].split('=', 1)[1]
+    # an admin-created user must change password before the
+    # session can do anything else (#274 guard)
+    code, body, hdrs = _req('B', 'POST', '/auth/password', {'current': 'op password 1', 'new': 'op password 2'}, cookie='air_session=' + osid, csrf=body['csrf'])
+    assert code == 200, (code, body)
+    _state['opB'] = ('air_session=' + hdrs['Set-Cookie'].split(';')[0].split('=', 1)[1], body['csrf'])
+
+def test_401_endpoint_change_clears_the_stored_llm_key():
+    _setup_b()
+    cookie, csrf = _state['opB']  # an OPERATOR session: POST /api/config is operator-level in the matrix
+    code, body, _h = _req('B', 'POST', '/api/config', {'llm': {'endpoint': 'http://a.example/v1', 'api_key': 'secret-key-1'}}, cookie=cookie, csrf=csrf)
+    assert code == 200, (code, body)
+    code, body, _h = _req('B', 'GET', '/api/config', cookie=cookie)
+    assert body['llm']['api_key_set'] is True and body['llm']['endpoint'] == 'http://a.example/v1', body
+    # the endpoint moves and the update carries no replacement
+    # key: the stored key was entered for a.example and must not
+    # silently start flowing to b.example
+    code, body, _h = _req('B', 'POST', '/api/config', {'llm': {'endpoint': 'http://b.example/v1'}}, cookie=cookie, csrf=csrf)
+    assert code == 200, (code, body)
+    code, body, _h = _req('B', 'GET', '/api/config', cookie=cookie)
+    assert body['llm']['endpoint'] == 'http://b.example/v1' and body['llm']['api_key_set'] is False, body
+    cfg = json.load(open(os.path.join(_state['dataB'], 'config', 'config.json')))
+    assert cfg['llm']['api_key'] == '', cfg['llm']  # cleared in the stored config, not just masked in the view
+    # control: an unrelated llm edit does not clear a key
+    code, body, _h = _req('B', 'POST', '/api/config', {'llm': {'endpoint': 'http://b.example/v1', 'api_key': 'secret-key-2'}}, cookie=cookie, csrf=csrf)
+    assert code == 200, (code, body)
+    code, body, _h = _req('B', 'POST', '/api/config', {'llm': {'model': 'other-model'}}, cookie=cookie, csrf=csrf)
+    assert code == 200, (code, body)
+    code, body, _h = _req('B', 'GET', '/api/config', cookie=cookie)
+    assert body['llm']['api_key_set'] is True, body
+    # and a key supplied WITH the endpoint change was entered
+    # for the new endpoint: it is kept
+    code, body, _h = _req('B', 'POST', '/api/config', {'llm': {'endpoint': 'http://c.example/v1', 'api_key': 'secret-key-3'}}, cookie=cookie, csrf=csrf)
+    assert code == 200, (code, body)
+    code, body, _h = _req('B', 'GET', '/api/config', cookie=cookie)
+    assert body['llm']['api_key_set'] is True and body['llm']['endpoint'] == 'http://c.example/v1', body

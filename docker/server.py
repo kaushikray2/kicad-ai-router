@@ -1408,7 +1408,23 @@ class Handler(BaseHTTPRequestHandler):
                 with _cfg_rmw_lock:
                     cfg = self._cfg()
                     llm = upd.get('llm') or {}
-                    if 'endpoint' in llm: cfg['llm']['endpoint'] = llm['endpoint']
+                    _key_cleared = False
+                    if 'endpoint' in llm:
+                        # (#312): a stored api_key was entered for
+                        # the endpoint it was saved with. When the
+                        # endpoint changes and the update carries
+                        # no replacement key, clear the stored one
+                        # -- it must never silently start flowing
+                        # to a different endpoint. Picked over
+                        # making llm.endpoint admin-only: POST
+                        # /api/config is operator-level in the role
+                        # matrix, so an admin-only endpoint would
+                        # split the settings form across roles;
+                        # clearing enforces the invariant for
+                        # every editor, admins included.
+                        if llm['endpoint'] != cfg['llm'].get('endpoint') and not llm.get('api_key'):
+                            cfg['llm']['api_key'] = ''; _key_cleared = True
+                        cfg['llm']['endpoint'] = llm['endpoint']
                     if 'model' in llm: cfg['llm']['model'] = llm['model']
                     if llm.get('api_key'): cfg['llm']['api_key'] = llm['api_key']
                     if llm.get('clear_api_key'): cfg['llm']['api_key'] = ''
@@ -1422,7 +1438,10 @@ class Handler(BaseHTTPRequestHandler):
                         for k in ('legacy_token_login', 'cookie_secure', 'trust_proxy'):
                             if k in upd['auth']: acfg[k] = upd['auth'][k]
                     save_config(cfg)
-                auth_store().audit.write(self._ident['username'], self._client_ip(), 'config_save', _config_change_names(upd), True)
+                _names = _config_change_names(upd)
+                if _key_cleared and 'llm.api_key' not in _names.split(','):
+                    _names = (_names + ',llm.api_key') if _names else 'llm.api_key'  # the clear is an effect of the save; audit it too
+                auth_store().audit.write(self._ident['username'], self._client_ip(), 'config_save', _names, True)
                 self._send(200, {'ok': True}); return
             if path == '/api/tracemaker/select':
                 ver = (self._json_body() or {}).get('version', '')
