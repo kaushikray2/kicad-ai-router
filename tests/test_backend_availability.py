@@ -288,6 +288,38 @@ def test_302_failed_preview_is_negatively_cached_for_a_short_ttl():
         srv._render_board_svg = old
 
 
+def test_303_preview_render_wait_is_bounded():
+    srv, _data = _load('pb')
+    if not hasattr(srv, '_PREVIEW_ACQUIRE_TIMEOUT_S'):
+        raise AssertionError('preview render wait is unbounded: no acquire timeout')
+    jd = srv.job_dir('busy'); os.makedirs(jd)
+    with open(os.path.join(jd, 'input.kicad_pcb'), 'wb') as f: f.write(b'(kicad_pcb busy)')
+    calls = {'n': 0}
+    def _ok(src, out):
+        calls['n'] += 1
+        with open(out, 'w') as f: f.write('<svg/>')
+    old = srv._render_board_svg; old_to = srv._PREVIEW_ACQUIRE_TIMEOUT_S
+    srv._render_board_svg = _ok; srv._PREVIEW_ACQUIRE_TIMEOUT_S = 0.3
+    sem = srv._preview_render_sem
+    assert sem.acquire(timeout=5) and sem.acquire(timeout=5)
+    try:
+        t0 = time.monotonic()
+        svg, err = srv._preview_svg_bytes(jd)
+        waited = time.monotonic() - t0
+        assert svg is None and err and err[0] == 503, err
+        assert calls['n'] == 0, 'the renderer ran without a slot'
+        assert waited < 10, waited
+        sem.release(); sem.release()
+        # A busy answer is not a render failure: it must NOT
+        # be negatively cached -- with a slot free, the same
+        # board renders on the very next poll.
+        svg, err = srv._preview_svg_bytes(jd)
+        assert err is None and svg == b'<svg/>', err
+        assert calls['n'] == 1
+    finally:
+        srv._render_board_svg = old; srv._PREVIEW_ACQUIRE_TIMEOUT_S = old_to
+
+
 def _load_entrypoint():
     name = 'air_entrypoint_avail'
     ld = importlib.machinery.SourceFileLoader(name, os.path.join(ROOT, 'docker', 'entrypoint.py'))

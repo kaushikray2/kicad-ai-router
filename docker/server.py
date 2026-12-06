@@ -666,6 +666,12 @@ def _preview_lock_for(jd):
 _PREVIEW_MAX_CONCURRENT_RENDERS = 2
 _preview_render_sem = threading.BoundedSemaphore(_PREVIEW_MAX_CONCURRENT_RENDERS)
 _PREVIEW_NEG_TTL_S = 30
+# (refs #313 review): a preview request may not queue behind
+# two 60 s renders indefinitely -- if no render slot frees
+# within this bound the answer is 503, not a hung request
+# thread. A busy answer is NOT negatively cached: the next
+# poll may find a free slot.
+_PREVIEW_ACQUIRE_TIMEOUT_S = 10
 _preview_neg = {}            # job dir -> (expires_monotonic, source key, status, error)
 _preview_neg_lock = threading.Lock()
 
@@ -717,9 +723,10 @@ def _preview_svg_bytes(jd):
             neg = _preview_neg_get(jd, key)
             if neg is not None: return None, neg
             tmp = cache + '.tmp-%d' % os.getpid()
+            if not _preview_render_sem.acquire(timeout=_PREVIEW_ACQUIRE_TIMEOUT_S):
+                return None, (503, 'preview render busy: no render slot free within %ds' % _PREVIEW_ACQUIRE_TIMEOUT_S)
             try:
-                with _preview_render_sem:
-                    _render_board_svg(src, tmp)
+                _render_board_svg(src, tmp)
                 os.replace(tmp, cache)
                 _atomic_write(meta_p, json.dumps(key).encode())
                 _preview_neg_clear(jd)
@@ -729,6 +736,8 @@ def _preview_svg_bytes(jd):
                 err = (500, 'preview render failed: %s' % str(e)[:200])
                 _preview_neg_put(jd, key, err)
                 return None, err
+            finally:
+                _preview_render_sem.release()
     with open(cache, 'rb') as f: return f.read(), None
 
 # ------------------------------------------------------------- self-test
