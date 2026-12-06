@@ -23,7 +23,7 @@ Stdlib only. Data dir (env AIR_DATA_DIR, default /data):
   config/config.json  tracemaker/<ver>/...  runs/<jobid>/  selftest/baselines.json
 """
 import base64, binascii, hashlib, io, ipaddress, json, os, re, secrets, shutil, signal, socket, subprocess
-import sys, tarfile, threading, time, urllib.request, uuid, zipfile
+import sys, tarfile, tempfile, threading, time, urllib.request, uuid, zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs, unquote
 
@@ -87,9 +87,22 @@ def _kicad_cli_version():
     return _KC_VERSION
 
 def _atomic_write(path, data_bytes):
-    tmp = path + '.tmp-%d' % os.getpid()
-    with open(tmp, 'wb') as f: f.write(data_bytes)
-    os.replace(tmp, path)
+    # (#313): the temp file used to be path + '.tmp-<pid>' -- one
+    # name per PROCESS, so two threads writing the same path in
+    # this server collided on it: interleaved writes into one
+    # file, and os.replace stealing the name from under the other
+    # writer (its replace then raised, or worse, published a
+    # mixed file). mkstemp in the target directory gives every
+    # call its own temp file on the same filesystem, so the
+    # replace stays atomic and writers can never mix.
+    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path) or '.', prefix=os.path.basename(path) + '.tmp-')
+    try:
+        with os.fdopen(fd, 'wb') as f: f.write(data_bytes)
+        os.replace(tmp, path)
+    except BaseException:
+        try: os.unlink(tmp)
+        except OSError: pass
+        raise
 
 def cfg_path(): return os.path.join(DATA, 'config', 'config.json')
 

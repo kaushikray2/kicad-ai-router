@@ -146,6 +146,30 @@ def test_101_worker_survives_a_job_exception():
         srv.subprocess = old_subprocess
 
 
+def test_201_atomic_write_concurrent_writers_never_mix():
+    srv, _data = _load('aw')
+    d = tempfile.mkdtemp(prefix='air-avail-write-')
+    target = os.path.join(d, 'shared.json')
+    payloads = [('writer-%d ' % i).encode() * (300 * (i + 1)) for i in range(8)]
+    errors = []
+    barrier = threading.Barrier(len(payloads))
+    def _writer(payload):
+        try:
+            barrier.wait(timeout=30)
+            for _ in range(25):
+                srv._atomic_write(target, payload)
+        except Exception as e:
+            errors.append(e)
+    threads = [threading.Thread(target=_writer, args=(pl,)) for pl in payloads]
+    for t in threads: t.start()
+    for t in threads: t.join(timeout=60)
+    assert not any(t.is_alive() for t in threads), 'a writer thread hung'
+    assert not errors, 'concurrent _atomic_write raised: %r' % (errors[:3],)
+    with open(target, 'rb') as f: final = f.read()
+    assert final in payloads, 'final content is a mix of writers (%d bytes)' % len(final)
+    assert sorted(os.listdir(d)) == ['shared.json'], 'temp litter left behind: %r' % (os.listdir(d),)
+
+
 if __name__ == '__main__':
     _fns = [(n, f) for n, f in sorted(globals().items()) if n.startswith('test_')]
     _skipped = 0
