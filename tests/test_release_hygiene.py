@@ -42,7 +42,12 @@ assert '\nUSER ' not in df, 'a USER directive contradicts the entrypoint privile
 assert '--uid 1001' in df, 'airuser uid not pinned to 1001 in the Dockerfile'
 assert 'ENTRYPOINT ["/opt/ai-router/entrypoint.py"]' in df, 'no entrypoint to drop privileges before the server starts'
 _ep = open(os.path.join(ROOT, 'docker', 'entrypoint.py')).read()
-assert 'AIR_UID = 1001' in _ep and 'os.setuid(AIR_UID)' in _ep, 'entrypoint does not drop to uid 1001'
+# (refs #313 review): the drop itself moved into the shared
+# docker/privdrop.py (the recovery CLI drops through it too);
+# pin the shared helper and the entrypoint's use of it.
+_pd = open(os.path.join(ROOT, 'docker', 'privdrop.py')).read()
+assert 'AIR_UID = 1001' in _pd and 'os.setuid(uid)' in _pd, 'shared privdrop does not drop to uid 1001'
+assert 'drop_privileges()' in _ep, 'entrypoint does not drop privileges through the shared helper'
 assert 'HEALTHCHECK' in df and '/health' in df, 'no HEALTHCHECK against /health'
 sv = open(os.path.join(ROOT, 'docker', 'server.py')).read()
 health = sv.split("if path == '/health':")[1][:700]

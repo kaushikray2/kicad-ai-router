@@ -53,6 +53,22 @@ now answers 429 + Retry-After once the pending queue reaches
 its configured cap (max_queued_per_worker x workers)
 (test_501).
 
+Owner review round (refs #313): four follow-ups on the items
+above. (1) docker exec defaults to root with no USER
+directive, so the README recovery CLI rewrote users.json as
+root:root 0600 and broke every account; the CLI now drops to
+uid 1001 through the entrypoint's shared helper before
+touching /data (test_402). (2) mkstemp made every
+_atomic_write target 0600; non-secret files are 0644 again,
+while config.json (and users.json, via auth.py's own writer)
+stays 0600 (test_202). (3) The entrypoint chown walks only
+the subtrees the server itself creates, logs anything else,
+and refuses the filesystem root (test_403). (4) The preview
+render wait is bounded: no slot within the timeout answers
+503 instead of queueing behind 60 s renders (test_303).
+test_201 and test_401 skip on Windows with named reasons --
+the backend is Linux-only.
+
 Run: python3 tests/test_backend_availability.py"""
 import base64, http.client, importlib.machinery, importlib.util, json, os
 import subprocess, sys, tempfile, threading, time
@@ -313,6 +329,59 @@ def test_501_pending_queue_cap_returns_429_with_retry_after():
     finally:
         httpd.shutdown()
 
+
+
+def test_402_user_cli_drops_privileges_before_touching_data():
+    if os.name == 'nt':
+        _skip('the privilege drop is POSIX-only (no getuid/setuid on Windows); the recovery CLI runs in the Linux container')
+    srv, data = _load('cli')
+    pd = srv._privdrop
+    # (a) The shared drop itself: as root it drops groups ->
+    # gid -> uid, in that order, to the pinned ids; as a
+    # non-root caller it is a no-op.
+    calls = []
+    real = (os.getuid, os.setgroups, os.setgid, os.setuid)
+    try:
+        os.getuid = lambda: 0
+        os.setgroups = lambda g: calls.append(('groups', tuple(g)))
+        os.setgid = lambda g: calls.append(('gid', g))
+        os.setuid = lambda u: calls.append(('uid', u))
+        assert pd.drop_privileges() is True
+    finally:
+        os.getuid, os.setgroups, os.setgid, os.setuid = real
+    assert calls == [('groups', (1001,)), ('gid', 1001), ('uid', 1001)], calls
+    assert pd.AIR_UID == 1001 and pd.AIR_GID == 1001
+    if os.geteuid() != 0:
+        assert pd.drop_privileges() is False, 'a non-root caller must not be dropped'
+    # (b) The CLI path drops BEFORE the first account write,
+    # and the users.json it writes is owned by the current
+    # (dropped-to) uid at mode 0600 -- readable by the server.
+    import getpass
+    events = []
+    real_drop = pd.drop_privileges
+    real_save = srv._auth_mod.Auth._save_users
+    real_getpass = getpass.getpass
+    def _drop_rec(*a, **kw):
+        events.append('drop'); return real_drop(*a, **kw)
+    def _save_rec(self):
+        events.append('save'); return real_save(self)
+    try:
+        pd.drop_privileges = _drop_rec
+        srv._auth_mod.Auth._save_users = _save_rec
+        getpass.getpass = lambda prompt: 'cli password 1'
+        try:
+            srv._user_cli(['add', 'cliuser', '--role', 'viewer'])
+            raise AssertionError('user add did not exit')
+        except SystemExit as e:
+            assert e.code == 0, e.code
+    finally:
+        pd.drop_privileges = real_drop
+        srv._auth_mod.Auth._save_users = real_save
+        getpass.getpass = real_getpass
+    assert events and events[0] == 'drop' and 'save' in events, events
+    st = os.stat(os.path.join(data, 'config', 'users.json'))
+    assert st.st_uid == os.geteuid(), (st.st_uid, os.geteuid())
+    assert (st.st_mode & 0o777) == 0o600, oct(st.st_mode)
 
 if __name__ == '__main__':
     _fns = [(n, f) for n, f in sorted(globals().items()) if n.startswith('test_')]

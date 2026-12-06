@@ -35,7 +35,7 @@ COPY ai_router /opt/ai-router/ai_router
 COPY native /opt/ai-router/native
 RUN g++ -O2 -std=c++17 -ffp-contract=off -fno-fast-math -fPIC -shared \
       /opt/ai-router/native/astar_kernel.cpp -o /opt/ai-router/ai_router/_astar_kernel.so
-COPY docker/server.py docker/run_job.py docker/config_page.html docker/auth.py /opt/ai-router/
+COPY docker/server.py docker/run_job.py docker/config_page.html docker/auth.py docker/privdrop.py /opt/ai-router/
 COPY docker/entrypoint.py /opt/ai-router/entrypoint.py
 # Phase 2 (backend-ui): the new web UI's static tree (index.html,
 # app.js, app.css, vendored libraries) -- served at / and /static/*.

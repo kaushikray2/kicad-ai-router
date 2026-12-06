@@ -69,6 +69,18 @@ except ImportError:
     _sp = _ilu.spec_from_loader('air_auth', _ld)
     _auth_mod = _ilu.module_from_spec(_sp); _ld.exec_module(_auth_mod)
 
+# (refs #313 review): the privilege drop is shared with the
+# entrypoint via docker/privdrop.py -- the recovery CLI below
+# drops through it before touching /data. Same load pattern
+# as auth.py above.
+try:
+    import privdrop as _privdrop
+except ImportError:
+    import importlib.machinery as _ilm_p, importlib.util as _ilu_p
+    _ldp = _ilm_p.SourceFileLoader('air_privdrop', os.path.join(HERE, 'privdrop.py'))
+    _spp = _ilu_p.spec_from_loader('air_privdrop', _ldp)
+    _privdrop = _ilu_p.module_from_spec(_spp); _ldp.exec_module(_privdrop)
+
 _auth = None
 def auth_store():
     global _auth
@@ -1729,6 +1741,15 @@ def _user_cli(args):
     # Recovery CLI (Phase 1): python3 server.py user add <name>
     # [--role R] | user passwd <name> | user list | user disable
     # <name>. Passwords are read via getpass, never from argv.
+    # (refs #313 review): docker exec defaults to root now
+    # that the image has no USER directive. A root-run CLI
+    # rewrote users.json as root:root 0600; the server (uid
+    # 1001) could not read it, #285 failed every login closed,
+    # and the next server-side account write set the
+    # unreadable file aside and lost every other account.
+    # Drop to the server's uid BEFORE touching /data -- the
+    # entrypoint's drop, shared via docker/privdrop.py.
+    _privdrop.drop_privileges()
     import getpass
     store = auth_store()
     def _usage():

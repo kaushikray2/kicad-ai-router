@@ -343,8 +343,8 @@ server.
   `<data>/config/config.json`) as proof of host access, then
   creates the first administrator.
 - *Recovery CLI* (works any time, from the host):
-  `docker exec ai-router-backend python3 /opt/ai-router/server.py user add|passwd|list|disable <name>`
-  -- the password is read from the terminal, never from argv.
+  `docker exec -u airuser ai-router-backend python3 /opt/ai-router/server.py user add|passwd|list|disable <name>`
+  -- the password is read from the terminal, never from argv. The CLI also drops to uid 1001 itself when started as root, so users.json always stays readable by the server.
 
 Admins manage users, sessions and the API token from the
 **Security** page; an admin-created or admin-reset account must

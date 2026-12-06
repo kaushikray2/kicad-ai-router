@@ -35,8 +35,22 @@ chown. Started as a non-root user (a pinned --user), the
 entrypoint skips the fix and execs directly."""
 import os, sys
 
-AIR_UID = 1001
-AIR_GID = 1001
+# The privilege drop is shared with the server (the recovery
+# CLI drops through the same helper -- docker/privdrop.py);
+# load it as a sibling, with the path-based fallback
+# server.py uses for auth.py (test loaders exec this file
+# with docker/ off sys.path).
+try:
+    import privdrop as _privdrop
+except ImportError:
+    import importlib.machinery as _ilm, importlib.util as _ilu
+    _ld = _ilm.SourceFileLoader('air_privdrop', os.path.join(os.path.dirname(os.path.abspath(__file__)), 'privdrop.py'))
+    _sp = _ilu.spec_from_loader('air_privdrop', _ld)
+    _privdrop = _ilu.module_from_spec(_sp); _ld.exec_module(_privdrop)
+
+AIR_UID = _privdrop.AIR_UID
+AIR_GID = _privdrop.AIR_GID
+drop_privileges = _privdrop.drop_privileges
 
 
 def _fix_ownership(data_dir, uid=AIR_UID, gid=AIR_GID):
@@ -70,9 +84,7 @@ def main(argv):
     if os.getuid() == 0:
         _fix_ownership(os.environ.get('AIR_DATA_DIR', '/data'))
         os.environ['HOME'] = '/home/airuser'
-        os.setgroups([AIR_GID])
-        os.setgid(AIR_GID)
-        os.setuid(AIR_UID)
+        drop_privileges()
     os.execvp(argv[1], argv[1:])
     return 0  # unreachable: execvp replaces the process
 
