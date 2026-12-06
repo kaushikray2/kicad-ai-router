@@ -133,6 +133,7 @@ def default_config():
                         'no_tracks_on': 'In1.Cu', 'strip_existing': True,
                         'time_limit_s': 0},  # #61: best-so-far deadline for a run, seconds; 0 = no limit
             'max_concurrent_jobs': 1,
+            'max_queued_per_worker': 32,  # (#313): pending-queue cap per worker (see _pending_cap)
             'selftest_tolerance': {'unconnected': 2, 'split_nets': 0},
             'tracemaker': {'url': os.environ.get('TRACEMAKER_URL', ''), 'selected_version': '', 'sha256': {}},
             'retention': {'keep_runs': 200},
@@ -555,12 +556,42 @@ def _worker_loop():
         finally:
             _job_queue.task_done()
 
+class _QueueFull(Exception):
+    # (#313): the pending-job queue is at its configured cap;
+    # the submission handlers map it to 429 + Retry-After.
+    pass
+
+_QUEUED_PER_WORKER_DEFAULT = 32  # fallback for a config.json written before the key existed
+_QUEUE_RETRY_AFTER_S = 5
+
+def _pending_cap():
+    # (#313): how many jobs may sit pending (queued, not yet
+    # running) before submissions are refused with 429.
+    # Configured per worker -- config max_queued_per_worker
+    # (default 32) times the worker count -- so the cap scales
+    # with max_concurrent_jobs exactly the way the memory limit
+    # does. 32 per worker queues two of the 16-job grid batches
+    # this server has carried, per worker, while still bounding
+    # the job dirs and the jobs table a submission flood can
+    # grow.
+    cfg = load_config()
+    workers = _WORKERS or max(1, min(64, int(cfg.get('max_concurrent_jobs', 1))))
+    try: per = int(cfg.get('max_queued_per_worker', _QUEUED_PER_WORKER_DEFAULT))
+    except (TypeError, ValueError): per = _QUEUED_PER_WORKER_DEFAULT
+    return max(1, per) * workers
+
+def _raise_if_queue_full():
+    cap = _pending_cap()
+    if _job_queue.qsize() >= cap:
+        raise _QueueFull('job queue is full: %d jobs pending (cap %d); try again later' % (_job_queue.qsize(), cap))
+
 def submit_job(board_bytes, pro_bytes, board_name, overrides, kind='route', dru_bytes=None):
     digest = hashlib.sha256(board_bytes + json.dumps(overrides or {}, sort_keys=True).encode()).hexdigest()
     with _jobs_lock:
         for rec in _jobs.values():
             if rec.get('digest') == digest and rec.get('status') in ('queued', 'running') and rec.get('kind') == kind:
                 return rec['id'], True
+    _raise_if_queue_full()
     jid = uuid.uuid4().hex
     jd = job_dir(jid); os.makedirs(jd)
     with open(os.path.join(jd, 'input.kicad_pcb'), 'wb') as f: f.write(board_bytes)
@@ -571,9 +602,19 @@ def submit_job(board_bytes, pro_bytes, board_name, overrides, kind='route', dru_
     rec = {'id': jid, 'kind': kind, 'status': 'queued', 'board_name': board_name,
            'created': time.strftime('%Y-%m-%d %H:%M:%S'), 'digest': digest,
            'overrides': overrides or {}}
-    with _jobs_lock: _jobs[jid] = rec
+    with _jobs_lock:
+        # Re-check under the lock, with the insert and the put
+        # in the same critical section: the early check above
+        # keeps a refused submission from writing its board
+        # files; this one makes the cap exact under concurrent
+        # submissions (and removes the job dir it created).
+        try: _raise_if_queue_full()
+        except _QueueFull:
+            shutil.rmtree(jd, ignore_errors=True)
+            raise
+        _jobs[jid] = rec
+        _job_queue.put(jid)
     _write_status(jid)
-    _job_queue.put(jid)
     return jid, False
 
 # ------------------------------------------------------------- job preview (Phase 3)
@@ -880,7 +921,7 @@ def _config_change_names(upd):
         for sec in ('llm', 'routing'):
             sub = upd.get(sec)
             if isinstance(sub, dict): names += ['%s.%s' % (sec, k) for k in sub]
-        for sec in ('allowed_hosts', 'retention', 'auth', 'max_concurrent_jobs'):
+        for sec in ('allowed_hosts', 'retention', 'auth', 'max_concurrent_jobs', 'max_queued_per_worker'):
             if sec in upd: names.append(sec)
     return ','.join(sorted(names))
 
@@ -1570,7 +1611,10 @@ class Handler(BaseHTTPRequestHandler):
                 _ov = req.get('overrides') or {}
                 if not isinstance(_ov, dict):
                     self._send(400, {'error': 'overrides must be a JSON object'}); return
-                jid, dup = submit_job(board, pro, req.get('board_name', 'board.kicad_pcb'), _ov, dru_bytes=dru)
+                try:
+                    jid, dup = submit_job(board, pro, req.get('board_name', 'board.kicad_pcb'), _ov, dru_bytes=dru)
+                except _QueueFull as e:
+                    self._send(429, {'error': str(e), 'retry_after': _QUEUE_RETRY_AFTER_S}, headers={'Retry-After': str(_QUEUE_RETRY_AFTER_S)}); return
                 self._send(200, {'job_id': jid, 'duplicate': dup}); return
             if path.startswith('/api/runs/') and path.endswith('/cancel'):
                 jid = path.split('/')[3]; rec = _jobs.get(jid)
@@ -1599,14 +1643,17 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(200, {'ok': True}); return
             if path == '/api/selftest/run':
                 ids = []
-                for f in sorted(os.listdir(selftest_dir())):
-                    if f.endswith('.kicad_pcb'):
-                        b = open(os.path.join(selftest_dir(), f), 'rb').read()
-                        pro = None
-                        pp = os.path.join(selftest_dir(), f.replace('.kicad_pcb', '.kicad_pro'))
-                        if os.path.exists(pp): pro = open(pp, 'rb').read()
-                        jid, _d = submit_job(b, pro, f, {'max_passes': 2}, kind='selftest')
-                        ids.append(jid)
+                try:
+                    for f in sorted(os.listdir(selftest_dir())):
+                        if f.endswith('.kicad_pcb'):
+                            b = open(os.path.join(selftest_dir(), f), 'rb').read()
+                            pro = None
+                            pp = os.path.join(selftest_dir(), f.replace('.kicad_pcb', '.kicad_pro'))
+                            if os.path.exists(pp): pro = open(pp, 'rb').read()
+                            jid, _d = submit_job(b, pro, f, {'max_passes': 2}, kind='selftest')
+                            ids.append(jid)
+                except _QueueFull as e:
+                    self._send(429, {'error': str(e), 'retry_after': _QUEUE_RETRY_AFTER_S}, headers={'Retry-After': str(_QUEUE_RETRY_AFTER_S)}); return
                 self._send(200, {'job_ids': ids}); return
             if path == '/api/selftest/record':
                 base = {}

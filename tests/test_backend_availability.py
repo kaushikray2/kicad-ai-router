@@ -275,6 +275,45 @@ def test_401_data_dir_ownership_entrypoint():
         assert os.stat(victim).st_uid == 1001
 
 
+def test_501_pending_queue_cap_returns_429_with_retry_after():
+    srv, _data = _load('qc')
+    cfg = srv.default_config(); cfg['auth_token'] = TOKEN
+    cfg['max_queued_per_worker'] = 2
+    srv.save_config(cfg)
+    srv._WORKERS = 1
+    assert srv._pending_cap() == 2
+    httpd = srv.BackendHTTPServer(('127.0.0.1', 0), srv.Handler)
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    port = httpd.server_address[1]
+    def _post(i):
+        conn = http.client.HTTPConnection('127.0.0.1', port, timeout=30)
+        body = json.dumps({'board_b64': base64.b64encode(b'(kicad_pcb job %d)' % i).decode(),
+                           'board_name': 'job%d.kicad_pcb' % i})
+        conn.request('POST', '/api/runs', body=body,
+                     headers={'Authorization': 'Bearer ' + TOKEN, 'Content-Type': 'application/json'})
+        r = conn.getresponse(); data = r.read(); conn.close()
+        return r.status, dict(r.getheaders()), data
+    try:
+        st, _h, b = _post(1); assert st == 200, (st, b)
+        st, _h, b = _post(2); assert st == 200, (st, b)
+        st, hdrs, body = _post(3)
+        assert st == 429, (st, body)
+        ra = hdrs.get('Retry-After')
+        assert ra is not None and int(ra) > 0, hdrs
+        assert 'queue' in body.decode().lower(), body
+        assert len(os.listdir(srv.runs_root())) == 2, 'a refused submission left a job dir behind'
+        # Drain one pending job the way a worker would; the next
+        # submission is accepted again.
+        _jid = srv._job_queue.get(); srv._job_queue.task_done()
+        st, _h, b = _post(4); assert st == 200, (st, b)
+        # The shipped default: 32 pending per worker.
+        cfg['max_queued_per_worker'] = 32; srv.save_config(cfg)
+        assert srv._pending_cap() == 32
+        assert srv.default_config()['max_queued_per_worker'] == 32
+    finally:
+        httpd.shutdown()
+
+
 if __name__ == '__main__':
     _fns = [(n, f) for n, f in sorted(globals().items()) if n.startswith('test_')]
     _skipped = 0
