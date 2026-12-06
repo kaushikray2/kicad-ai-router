@@ -589,6 +589,34 @@ def _preview_lock_for(jd):
         if lk is None:
             lk = threading.Lock(); _preview_locks[jd] = lk
         return lk
+# (#313): the per-job locks above serialize renders of ONE
+# board, but N boards still meant N concurrent 60 s kicad-cli
+# renders -- a preview poll storm could starve the job workers
+# of CPU. A global semaphore bounds concurrent renders
+# server-wide (the compose service is limited to 3 CPUs; two
+# renders leave room for the server and a running job), and a
+# failed render is negatively cached for a short TTL so
+# repeated polls of a broken board return the recorded failure
+# instead of re-rendering on every request.
+_PREVIEW_MAX_CONCURRENT_RENDERS = 2
+_preview_render_sem = threading.BoundedSemaphore(_PREVIEW_MAX_CONCURRENT_RENDERS)
+_PREVIEW_NEG_TTL_S = 30
+_preview_neg = {}            # job dir -> (expires_monotonic, source key, status, error)
+_preview_neg_lock = threading.Lock()
+
+def _preview_neg_get(jd, key):
+    with _preview_neg_lock: ent = _preview_neg.get(jd)
+    if ent is not None and ent[1] == key and time.monotonic() < ent[0]:
+        return (ent[2], ent[3])
+    return None
+
+def _preview_neg_put(jd, key, err):
+    with _preview_neg_lock:
+        _preview_neg[jd] = (time.monotonic() + _PREVIEW_NEG_TTL_S, key, err[0], err[1])
+
+def _preview_neg_clear(jd):
+    with _preview_neg_lock: _preview_neg.pop(jd, None)
+
 _PREVIEW_LAYERS = 'F.Cu,In1.Cu,In2.Cu,In3.Cu,In4.Cu,In5.Cu,In6.Cu,B.Cu,F.SilkS,B.SilkS,Edge.Cuts'
 
 def _render_board_svg(board_path, out_path):
@@ -621,15 +649,21 @@ def _preview_svg_bytes(jd):
             try: fresh = json.load(open(meta_p)) == key
             except Exception: fresh = False
         if not fresh:
+            neg = _preview_neg_get(jd, key)
+            if neg is not None: return None, neg
             tmp = cache + '.tmp-%d' % os.getpid()
             try:
-                _render_board_svg(src, tmp)
+                with _preview_render_sem:
+                    _render_board_svg(src, tmp)
                 os.replace(tmp, cache)
                 _atomic_write(meta_p, json.dumps(key).encode())
+                _preview_neg_clear(jd)
             except Exception as e:
                 try: os.unlink(tmp)
                 except OSError: pass
-                return None, (500, 'preview render failed: %s' % str(e)[:200])
+                err = (500, 'preview render failed: %s' % str(e)[:200])
+                _preview_neg_put(jd, key, err)
+                return None, err
     with open(cache, 'rb') as f: return f.read(), None
 
 # ------------------------------------------------------------- self-test

@@ -170,6 +170,82 @@ def test_201_atomic_write_concurrent_writers_never_mix():
     assert sorted(os.listdir(d)) == ['shared.json'], 'temp litter left behind: %r' % (os.listdir(d),)
 
 
+def test_301_preview_renders_are_bounded_globally():
+    srv, _data = _load('pv')
+    class _Probe:
+        def __init__(self):
+            self.cur = 0; self.peak = 0; self.calls = 0
+            self.lock = threading.Lock(); self.two_inside = threading.Event()
+        def __call__(self, src, out):
+            with self.lock:
+                self.cur += 1; self.calls += 1; self.peak = max(self.peak, self.cur)
+                if self.cur >= 2: self.two_inside.set()
+            self.two_inside.wait(timeout=10)
+            with open(out, 'w') as f: f.write('<svg/>')
+            with self.lock: self.cur -= 1
+    probe = _Probe()
+    old = srv._render_board_svg
+    srv._render_board_svg = probe
+    try:
+        jds = []
+        for i in range(6):
+            jd = srv.job_dir('prev%d' % i); os.makedirs(jd)
+            with open(os.path.join(jd, 'input.kicad_pcb'), 'wb') as f: f.write(b'(kicad_pcb %d)' % i)
+            jds.append(jd)
+        results = {}
+        def _ask(k, jd): results[k] = srv._preview_svg_bytes(jd)
+        threads = [threading.Thread(target=_ask, args=(i, jd)) for i, jd in enumerate(jds)]
+        for t in threads: t.start()
+        for t in threads: t.join(timeout=60)
+        assert not any(t.is_alive() for t in threads), 'a preview request hung'
+        for k, (svg, err) in results.items():
+            assert err is None and svg == b'<svg/>', (k, err)
+        assert probe.calls == 6, probe.calls
+        assert probe.peak == 2, 'peak concurrent renders %d, expected the global bound 2' % probe.peak
+        assert srv._PREVIEW_MAX_CONCURRENT_RENDERS == 2
+    finally:
+        srv._render_board_svg = old
+
+
+def test_302_failed_preview_is_negatively_cached_for_a_short_ttl():
+    srv, _data = _load('pn')
+    jd = srv.job_dir('broken'); os.makedirs(jd)
+    board = os.path.join(jd, 'input.kicad_pcb')
+    with open(board, 'wb') as f: f.write(b'(kicad_pcb broken)')
+    calls = {'n': 0}
+    def _boom(src, out):
+        calls['n'] += 1
+        raise RuntimeError('render boom')
+    old = srv._render_board_svg
+    srv._render_board_svg = _boom
+    try:
+        svg, err = srv._preview_svg_bytes(jd)
+        assert svg is None and err and err[0] == 500 and 'render boom' in err[1], err
+        assert calls['n'] == 1
+        svg, err2 = srv._preview_svg_bytes(jd)
+        assert svg is None and err2 == err, err2
+        assert calls['n'] == 1, 'failed render was re-attempted inside the negative-cache TTL'
+        # Age the entry past its TTL: the retry must happen.
+        ent = srv._preview_neg[jd]
+        srv._preview_neg[jd] = (0.0,) + tuple(ent[1:])
+        svg, err3 = srv._preview_svg_bytes(jd)
+        assert svg is None and err3 and err3[0] == 500
+        assert calls['n'] == 2, 'failed render was not retried after the TTL'
+        # A changed source is a different cache key: the negative
+        # entry must not suppress its render.
+        with open(board, 'wb') as f: f.write(b'(kicad_pcb fixed and longer)')
+        def _ok(src, out):
+            calls['n'] += 1
+            with open(out, 'w') as f: f.write('<svg>fixed</svg>')
+        srv._render_board_svg = _ok
+        svg, err4 = srv._preview_svg_bytes(jd)
+        assert err4 is None and svg == b'<svg>fixed</svg>', err4
+        assert calls['n'] == 3
+        assert srv._PREVIEW_NEG_TTL_S == 30
+    finally:
+        srv._render_board_svg = old
+
+
 if __name__ == '__main__':
     _fns = [(n, f) for n, f in sorted(globals().items()) if n.startswith('test_')]
     _skipped = 0
