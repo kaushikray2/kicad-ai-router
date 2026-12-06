@@ -27,8 +27,9 @@ a host bind mount that typically arrives owned by root or by
 the host user, so a fresh deployment's server -- already
 dropped to uid 1001 by the old USER directive -- could not
 write its own data directory. The container therefore starts
-as root: this entrypoint chowns everything under /data that is
-not already owned by uid 1001, then drops to uid 1001 and
+as root: this entrypoint chowns the /data subtrees the server
+owns that are not already owned by uid 1001, then drops to
+uid 1001 and
 execs the server. The server itself never runs as root, and a
 fresh data directory works on first start with no host-side
 chown. Started as a non-root user (a pinned --user), the
@@ -53,16 +54,35 @@ AIR_GID = _privdrop.AIR_GID
 drop_privileges = _privdrop.drop_privileges
 
 
+# (refs #313 review): the only top-level subtrees the server
+# itself creates under the data dir -- config (config.json,
+# users.json), runs (job dirs), logs (audit.jsonl),
+# tracemaker (engine installs), selftest (baselines). The
+# ownership fix walks ONLY these: the data dir is a host bind
+# mount, and a mis-mounted host path (a home directory, say)
+# must never be recursively reassigned to uid 1001 -- that
+# cannot be undone.
+_OWNED_SUBTREES = ('config', 'runs', 'logs', 'tracemaker', 'selftest')
+
+
 def _fix_ownership(data_dir, uid=AIR_UID, gid=AIR_GID):
-    """Chown every entry under data_dir that is not already
-    owned by uid:gid; return how many entries changed. Only
-    what is wrong is touched, so a production tree already
-    owned by the uid costs one stat walk and no chowns.
-    Symlinks are chowned themselves, never followed out of the
-    tree. A missing data dir is a no-op (the server creates
-    what it needs at startup)."""
+    """Chown the data dir itself and, inside the subtrees the
+    server owns (_OWNED_SUBTREES), every entry that is not
+    already owned by uid:gid; return how many entries
+    changed, or -1 when the fix is REFUSED (the resolved
+    path is the filesystem root). Any other top-level entry
+    is logged and left untouched. Only what is wrong is
+    touched, so a production tree already owned by the uid
+    costs one stat walk and no chowns. Symlinks are chowned
+    themselves, never followed out of the tree. A missing
+    data dir is a no-op (the server creates what it needs at
+    startup)."""
     changed = 0
-    if not os.path.isdir(data_dir):
+    resolved = os.path.realpath(data_dir)
+    if resolved == os.path.abspath(os.sep):
+        sys.stderr.write('entrypoint: REFUSING to fix ownership of %r: it resolves to the filesystem root\n' % (data_dir,))
+        return -1
+    if not os.path.isdir(resolved):
         return 0
     def _one(path):
         nonlocal changed
@@ -70,10 +90,17 @@ def _fix_ownership(data_dir, uid=AIR_UID, gid=AIR_GID):
         if (st.st_uid, st.st_gid) != (uid, gid):
             os.chown(path, uid, gid, follow_symlinks=False)
             changed += 1
-    _one(data_dir)
-    for root, dirs, files in os.walk(data_dir):
-        for name in dirs + files:
-            _one(os.path.join(root, name))
+    _one(resolved)
+    for name in sorted(os.listdir(resolved)):
+        path = os.path.join(resolved, name)
+        if name not in _OWNED_SUBTREES:
+            sys.stderr.write('entrypoint: leaving %s untouched (not a server-owned subtree)\n' % (path,))
+            continue
+        _one(path)
+        if os.path.isdir(path) and not os.path.islink(path):
+            for root, dirs, files in os.walk(path):
+                for entry in dirs + files:
+                    _one(os.path.join(root, entry))
     return changed
 
 
@@ -82,7 +109,8 @@ def main(argv):
         sys.stderr.write('usage: entrypoint.py CMD [ARGS...]\n')
         return 2
     if os.getuid() == 0:
-        _fix_ownership(os.environ.get('AIR_DATA_DIR', '/data'))
+        if _fix_ownership(os.environ.get('AIR_DATA_DIR', '/data')) < 0:
+            return 2  # refused (see _fix_ownership): do not start
         os.environ['HOME'] = '/home/airuser'
         drop_privileges()
     os.execvp(argv[1], argv[1:])

@@ -288,12 +288,17 @@ def test_302_failed_preview_is_negatively_cached_for_a_short_ttl():
         srv._render_board_svg = old
 
 
-def test_401_data_dir_ownership_entrypoint():
-    # The fixed uid, and the places that must agree about it.
+def _load_entrypoint():
     name = 'air_entrypoint_avail'
     ld = importlib.machinery.SourceFileLoader(name, os.path.join(ROOT, 'docker', 'entrypoint.py'))
     sp = importlib.util.spec_from_loader(name, ld)
     ep = importlib.util.module_from_spec(sp); ld.exec_module(ep)
+    return ep
+
+
+def test_401_data_dir_ownership_entrypoint():
+    # The fixed uid, and the places that must agree about it.
+    ep = _load_entrypoint()
     assert ep.AIR_UID == 1001 and ep.AIR_GID == 1001
     dockerfile = open(os.path.join(ROOT, 'docker', 'Dockerfile')).read()
     assert '--uid 1001' in dockerfile, 'Dockerfile does not pin airuser to uid 1001'
@@ -315,6 +320,52 @@ def test_401_data_dir_ownership_entrypoint():
         os.chown(victim, 0, 0)
         assert ep._fix_ownership(d) >= 1
         assert os.stat(victim).st_uid == 1001
+
+
+def test_403_entrypoint_chown_is_scoped_to_server_subtrees():
+    if os.name == 'nt':
+        _skip('the entrypoint ownership walk is POSIX-only (chown/lstat semantics); the backend runs in the Linux container')
+    ep = _load_entrypoint()
+    # The complete list of subtrees the server itself creates
+    # under the data dir (server.py main + auth.py): config
+    # (config.json, users.json), runs (job dirs), logs
+    # (audit.jsonl), tracemaker (engine installs), selftest
+    # (baselines). Nothing else may be walked.
+    assert ep._OWNED_SUBTREES == ('config', 'runs', 'logs', 'tracemaker', 'selftest'), ep._OWNED_SUBTREES
+    d = tempfile.mkdtemp(prefix='air-avail-scope-')
+    for sub in ep._OWNED_SUBTREES:
+        os.makedirs(os.path.join(d, sub))
+        with open(os.path.join(d, sub, 'f.txt'), 'w') as f: f.write('x')
+    os.makedirs(os.path.join(d, 'home-backup'))
+    with open(os.path.join(d, 'home-backup', 'precious.txt'), 'w') as f: f.write('x')
+    real_chown = os.chown
+    def _recorder(calls):
+        def _rec(path, uid, gid, follow_symlinks=True):
+            calls.append(path)
+            if len(calls) > 1000: raise RuntimeError('ownership walk escaped its scope')
+        return _rec
+    # A recording chown (never delegated: the test is not
+    # root) -- with uid 0 as the target every entry appears
+    # wrong-owned, so the recorder sees every path the walk
+    # WOULD touch.
+    calls = []
+    try:
+        os.chown = _recorder(calls)
+        n = ep._fix_ownership(d, uid=0, gid=0)
+    finally:
+        os.chown = real_chown
+    assert n == len(calls) and n > 0, (n, calls)
+    assert not any('home-backup' in p for p in calls), calls
+    assert any(p.endswith(os.sep + 'runs') for p in calls), calls
+    assert any(p.endswith(os.sep + 'config') for p in calls), calls
+    # The filesystem root is refused outright: nothing chowned.
+    calls2 = []
+    try:
+        os.chown = _recorder(calls2)
+        assert ep._fix_ownership('/', uid=0, gid=0) == -1
+    finally:
+        os.chown = real_chown
+    assert calls2 == [], calls2[:5]
 
 
 def test_501_pending_queue_cap_returns_429_with_retry_after():

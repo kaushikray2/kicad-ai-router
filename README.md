@@ -221,8 +221,11 @@ never as root. `/data` is a host directory bind-mounted into
 the container, and on a fresh deployment it is typically owned
 by root or by your host user, which the server could not
 write. The image's entrypoint handles this: the container
-starts as root, the entrypoint chowns everything under `/data`
-that is not already owned by uid 1001, then drops to uid 1001
+starts as root, the entrypoint chowns `/data` and the subtrees
+the server itself uses (`config`, `runs`, `logs`, `tracemaker`,
+`selftest`) that are not already owned by uid 1001 -- anything
+else mounted there is logged and left untouched -- then drops
+to uid 1001
 and starts the server. A fresh data directory therefore works
 on first start with no manual step. (If you run the image
 with your own `--user`, the entrypoint cannot chown; run
