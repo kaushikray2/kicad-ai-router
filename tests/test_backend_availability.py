@@ -186,6 +186,32 @@ def test_201_atomic_write_concurrent_writers_never_mix():
     assert sorted(os.listdir(d)) == ['shared.json'], 'temp litter left behind: %r' % (os.listdir(d),)
 
 
+def test_202_atomic_write_modes_by_target_class():
+    if os.name == 'nt':
+        _skip('POSIX file modes: os.fchmod does not exist on Windows; the backend is Linux-only')
+    srv, data = _load('modes')
+    d = tempfile.mkdtemp(prefix='air-avail-modes-')
+    # Default class (status.json, preview metadata, baselines):
+    # 0644, as before #313 -- mkstemp's 0600 must not leak.
+    t = os.path.join(d, 'status.json')
+    srv._atomic_write(t, b'{}')
+    assert (os.stat(t).st_mode & 0o777) == 0o644, oct(os.stat(t).st_mode)
+    # The mode argument is honoured per call.
+    t2 = os.path.join(d, 'secret.json')
+    srv._atomic_write(t2, b'{}', 0o600)
+    assert (os.stat(t2).st_mode & 0o777) == 0o600, oct(os.stat(t2).st_mode)
+    # Secret class: config.json (auth token + LLM key) goes
+    # through save_config and stays 0600.
+    cfgp = srv.cfg_path()
+    assert (os.stat(cfgp).st_mode & 0o777) == 0o600, oct(os.stat(cfgp).st_mode)
+    # users.json does NOT flow through _atomic_write: auth.py's
+    # _save_users has its own writer, which pins 0600 itself.
+    rec, err = srv.auth_store().create_user('modeuser', 'mode password 1', 'viewer')
+    assert not err, err
+    upath = os.path.join(data, 'config', 'users.json')
+    assert (os.stat(upath).st_mode & 0o777) == 0o600, oct(os.stat(upath).st_mode)
+
+
 def test_301_preview_renders_are_bounded_globally():
     srv, _data = _load('pv')
     class _Probe:

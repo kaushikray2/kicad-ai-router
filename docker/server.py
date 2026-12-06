@@ -98,7 +98,7 @@ def _kicad_cli_version():
         except Exception: _KC_VERSION = ''
     return _KC_VERSION
 
-def _atomic_write(path, data_bytes):
+def _atomic_write(path, data_bytes, mode=0o644):
     # (#313): the temp file used to be path + '.tmp-<pid>' -- one
     # name per PROCESS, so two threads writing the same path in
     # this server collided on it: interleaved writes into one
@@ -107,8 +107,19 @@ def _atomic_write(path, data_bytes):
     # mixed file). mkstemp in the target directory gives every
     # call its own temp file on the same filesystem, so the
     # replace stays atomic and writers can never mix.
+    # (refs #313 review): mkstemp creates the temp file 0600,
+    # which silently made EVERY target owner-only (status.json,
+    # preview metadata and baselines were 0644 under the umask
+    # before #313). The mode is now explicit per target class:
+    # 0644 by default; secret-bearing files pass 0600 --
+    # config.json (auth token + LLM key) via save_config.
+    # users.json never flows through here: auth.py's
+    # _save_users has its own writer and pins 0600 itself.
+    # fchmod is POSIX-only; elsewhere the platform default
+    # stands (the backend is Linux-only regardless).
     fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path) or '.', prefix=os.path.basename(path) + '.tmp-')
     try:
+        if hasattr(os, 'fchmod'): os.fchmod(fd, mode)
         with os.fdopen(fd, 'wb') as f: f.write(data_bytes)
         os.replace(tmp, path)
     except BaseException:
@@ -209,7 +220,8 @@ def _load_config_uncached():
     return cfg
 
 def save_config(cfg):
-    _atomic_write(cfg_path(), json.dumps(cfg, indent=1).encode())
+    # config.json holds the auth token and the LLM key: 0600.
+    _atomic_write(cfg_path(), json.dumps(cfg, indent=1).encode(), 0o600)
     _cache_store(cfg)
 
 def _tok_eq(given, expected):
