@@ -463,61 +463,84 @@ def _runner_exit_error(returncode, oom_baseline=None):
 def _worker_loop():
     while True:
         jid = _job_queue.get()
-        rec = _jobs.get(jid)
-        if not rec:
-            _job_queue.task_done(); continue
-        # (#297 residual): the cancelled check lives INSIDE the
-        # same critical section that marks the job running. An
-        # outside check raced the cancel handler: the handler
-        # flipped a queued job to 'cancelled' (no process to kill
-        # yet, 200 returned), the worker then overwrote it with
-        # 'running', the post-Popen re-check saw 'running' and
-        # killed nothing, and the run finished 'done'.
-        with _jobs_lock:
-            if rec.get('status') == 'cancelled':
-                _job_queue.task_done(); continue
-            rec['status'] = 'running'; rec['started'] = time.strftime('%Y-%m-%d %H:%M:%S')
-        _write_status(jid)
-        jd = job_dir(jid)
-        logf = open(os.path.join(jd, 'job.log'), 'ab')
-        _oom_base = _oom_kill_count()  # (#311): OOM-confirmation baseline for _runner_exit_error below
-        proc = subprocess.Popen(['python3', os.path.join(HERE, 'run_job.py'), '--data', DATA, '--job-dir', jd],
-                                stdout=logf, stderr=subprocess.STDOUT, start_new_session=True)
-        # (#311): make the job tree the cgroup OOM killer's
-        # preferred victim. Demonstrated on a scratch backend at
-        # a 384 MiB limit: without this the kernel killed the
-        # SERVER (container OOMKilled, exit 137) and every job
-        # with it. The runner and everything it spawns inherit
-        # the raised score; the server keeps its own.
+        # (#313): the per-job body runs under try/except/finally.
+        # An exception in it (a job dir deleted under the worker,
+        # a failed spawn, a retention error) used to propagate
+        # out of the loop and silently kill the worker thread,
+        # stranding every later job in 'queued'. Now the failing
+        # job is marked error with the reason, task_done always
+        # runs, and the thread serves the next job.
+        rec = None
         try:
-            with open('/proc/%d/oom_score_adj' % proc.pid, 'w') as _of: _of.write('500')
-        except Exception: pass
-        # (#297): process registration and the cancel flag move
-        # under the same lock the cancel handler takes. A cancel
-        # that landed while Popen was starting found no process to
-        # kill and was then overwritten by the run's own status
-        # writes; re-check for it here and kill the process now.
-        with _jobs_lock:
-            _procs[jid] = proc
-            _pending_cancel = rec.get('status') == 'cancelled'
-        if _pending_cancel:
-            try: os.killpg(os.getpgid(proc.pid), 15)
+            rec = _jobs.get(jid)
+            if not rec:
+                continue
+            # (#297 residual): the cancelled check lives INSIDE the
+            # same critical section that marks the job running. An
+            # outside check raced the cancel handler: the handler
+            # flipped a queued job to 'cancelled' (no process to kill
+            # yet, 200 returned), the worker then overwrote it with
+            # 'running', the post-Popen re-check saw 'running' and
+            # killed nothing, and the run finished 'done'.
+            with _jobs_lock:
+                if rec.get('status') == 'cancelled':
+                    continue
+                rec['status'] = 'running'; rec['started'] = time.strftime('%Y-%m-%d %H:%M:%S')
+            _write_status(jid)
+            jd = job_dir(jid)
+            logf = open(os.path.join(jd, 'job.log'), 'ab')
+            _oom_base = _oom_kill_count()  # (#311): OOM-confirmation baseline for _runner_exit_error below
+            proc = subprocess.Popen(['python3', os.path.join(HERE, 'run_job.py'), '--data', DATA, '--job-dir', jd],
+                                    stdout=logf, stderr=subprocess.STDOUT, start_new_session=True)
+            # (#311): make the job tree the cgroup OOM killer's
+            # preferred victim. Demonstrated on a scratch backend at
+            # a 384 MiB limit: without this the kernel killed the
+            # SERVER (container OOMKilled, exit 137) and every job
+            # with it. The runner and everything it spawns inherit
+            # the raised score; the server keeps its own.
+            try:
+                with open('/proc/%d/oom_score_adj' % proc.pid, 'w') as _of: _of.write('500')
             except Exception: pass
-        proc.wait(); logf.close()
-        with _jobs_lock: _procs.pop(jid, None)
-        # run_job.py writes the terminal status into status.json; adopt it
-        try:
-            final = json.load(open(os.path.join(jd, 'status.json')))
-            # (#297): a finished job never overwrites a 'cancelled'
-            # status -- the runner's 'done' is adopted only when no
-            # cancel is on record.
-            if final.get('status') in ('done', 'error') and rec.get('status') != 'cancelled': rec.update(final)
-            elif rec.get('status') != 'cancelled': rec['status'] = 'error'; rec['error'] = _runner_exit_error(proc.returncode, _oom_base)
-        except Exception:
-            if rec.get('status') != 'cancelled': rec['status'] = 'error'; rec['error'] = 'runner produced no status'
-        rec['finished'] = time.strftime('%Y-%m-%d %H:%M:%S'); _write_status(jid)
-        _prune_retention()
-        _job_queue.task_done()
+            # (#297): process registration and the cancel flag move
+            # under the same lock the cancel handler takes. A cancel
+            # that landed while Popen was starting found no process to
+            # kill and was then overwritten by the run's own status
+            # writes; re-check for it here and kill the process now.
+            with _jobs_lock:
+                _procs[jid] = proc
+                _pending_cancel = rec.get('status') == 'cancelled'
+            if _pending_cancel:
+                try: os.killpg(os.getpgid(proc.pid), 15)
+                except Exception: pass
+            proc.wait(); logf.close()
+            with _jobs_lock: _procs.pop(jid, None)
+            # run_job.py writes the terminal status into status.json; adopt it
+            try:
+                final = json.load(open(os.path.join(jd, 'status.json')))
+                # (#297): a finished job never overwrites a 'cancelled'
+                # status -- the runner's 'done' is adopted only when no
+                # cancel is on record.
+                if final.get('status') in ('done', 'error') and rec.get('status') != 'cancelled': rec.update(final)
+                elif rec.get('status') != 'cancelled': rec['status'] = 'error'; rec['error'] = _runner_exit_error(proc.returncode, _oom_base)
+            except Exception:
+                if rec.get('status') != 'cancelled': rec['status'] = 'error'; rec['error'] = 'runner produced no status'
+            rec['finished'] = time.strftime('%Y-%m-%d %H:%M:%S'); _write_status(jid)
+            _prune_retention()
+        except Exception as e:
+            # A job that already reached a terminal state keeps
+            # it (a retention failure after a completed run must
+            # not overwrite the run's own outcome), and a cancelled
+            # job stays cancelled; anything else is this job's
+            # failure, recorded with its reason.
+            if rec is not None and rec.get('status') not in ('done', 'error', 'cancelled', 'interrupted'):
+                with _jobs_lock:
+                    rec['status'] = 'error'
+                    rec['error'] = ('worker failed: %s: %s' % (type(e).__name__, e))[:300]
+                rec['finished'] = time.strftime('%Y-%m-%d %H:%M:%S')
+                try: _write_status(jid)
+                except Exception: pass
+        finally:
+            _job_queue.task_done()
 
 def submit_job(board_bytes, pro_bytes, board_name, overrides, kind='route', dru_bytes=None):
     digest = hashlib.sha256(board_bytes + json.dumps(overrides or {}, sort_keys=True).encode()).hexdigest()
