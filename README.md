@@ -214,6 +214,20 @@ On first startup the backend creates:
 - Authentication token
 - Runtime directories
 
+#### Data directory ownership
+
+The server runs as a fixed user, `airuser`, uid **1001** --
+never as root. `/data` is a host directory bind-mounted into
+the container, and on a fresh deployment it is typically owned
+by root or by your host user, which the server could not
+write. The image's entrypoint handles this: the container
+starts as root, the entrypoint chowns everything under `/data`
+that is not already owned by uid 1001, then drops to uid 1001
+and starts the server. A fresh data directory therefore works
+on first start with no manual step. (If you run the image
+with your own `--user`, the entrypoint cannot chown; run
+`sudo chown -R 1001:1001 <data dir>` on the host once instead.)
+
 The backend also includes built-in self-tests using public sample boards.
 
 Tests can be run through:

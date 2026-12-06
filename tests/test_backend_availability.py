@@ -246,6 +246,35 @@ def test_302_failed_preview_is_negatively_cached_for_a_short_ttl():
         srv._render_board_svg = old
 
 
+def test_401_data_dir_ownership_entrypoint():
+    # The fixed uid, and the places that must agree about it.
+    name = 'air_entrypoint_avail'
+    ld = importlib.machinery.SourceFileLoader(name, os.path.join(ROOT, 'docker', 'entrypoint.py'))
+    sp = importlib.util.spec_from_loader(name, ld)
+    ep = importlib.util.module_from_spec(sp); ld.exec_module(ep)
+    assert ep.AIR_UID == 1001 and ep.AIR_GID == 1001
+    dockerfile = open(os.path.join(ROOT, 'docker', 'Dockerfile')).read()
+    assert '--uid 1001' in dockerfile, 'Dockerfile does not pin airuser to uid 1001'
+    assert 'entrypoint.py' in dockerfile and 'ENTRYPOINT' in dockerfile, 'Dockerfile does not install the entrypoint'
+    compose = open(os.path.join(ROOT, 'docker', 'docker-compose.yaml')).read()
+    assert '1001' in compose, 'compose does not document the /data uid'
+    # The ownership walk on a conforming tree changes nothing,
+    # and a missing data dir is a no-op (the server creates it).
+    d = tempfile.mkdtemp(prefix='air-avail-data-')
+    os.makedirs(os.path.join(d, 'runs', 'job1'))
+    with open(os.path.join(d, 'runs', 'job1', 'status.json'), 'w') as f: f.write('{}')
+    assert ep._fix_ownership(d, uid=os.geteuid(), gid=os.getegid()) == 0
+    assert ep._fix_ownership(os.path.join(d, 'not-there')) == 0
+    if os.geteuid() == 0:
+        # Root leg (also covered end-to-end by the fresh-volume
+        # first-start demonstration in the #313 record): a
+        # wrong-owned tree is re-owned to the fixed uid.
+        victim = os.path.join(d, 'runs', 'job1', 'status.json')
+        os.chown(victim, 0, 0)
+        assert ep._fix_ownership(d) >= 1
+        assert os.stat(victim).st_uid == 1001
+
+
 if __name__ == '__main__':
     _fns = [(n, f) for n, f in sorted(globals().items()) if n.startswith('test_')]
     _skipped = 0
