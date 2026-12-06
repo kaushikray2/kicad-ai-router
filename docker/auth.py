@@ -33,8 +33,10 @@ library only, like server.py.
 - Sessions are server-side and IN MEMORY ONLY: a backend restart
   signs everyone out (accepted, documented). Idle timeout 12 h,
   absolute lifetime 7 d. The clock is injectable for tests.
-- Login throttling: 5 failures per username and per client IP
-  within 15 minutes lock that key for 15 minutes.
+- Login throttling (#312): attempts key on (username, IP)
+  plus per-IP; from the 5th attempt spoken for in 15 minutes
+  the next one waits out a progressive delay (15 s, doubling,
+  capped at 15 minutes) instead of a hard lock.
 - AuditLog appends JSON lines to <data>/logs/audit.jsonl (rotate
   at 10 MB, keep 5). Callers must never pass secrets to it.
 """
@@ -47,10 +49,34 @@ SESSION_IDLE_S = 12 * 3600
 SESSION_ABS_S = 7 * 24 * 3600
 THROTTLE_LIMIT = 5
 THROTTLE_WINDOW_S = 15 * 60
-THROTTLE_LOCK_S = 15 * 60
+# (#312): the hard 15-minute lock is replaced by a progressive
+# delay (see _delay_for). THROTTLE_LOCK_S survives as the name
+# for the delay CAP -- the longest wait a key can ever be given.
+THROTTLE_DELAY_BASE_S = 15
+THROTTLE_DELAY_MAX_S = 15 * 60
+THROTTLE_LOCK_S = THROTTLE_DELAY_MAX_S
+
+def _delay_for(count):
+    """Seconds the next attempt on a key must wait when `count`
+    attempts are spoken for (recorded failures + reservations in
+    flight). Zero below THROTTLE_LIMIT; doubles with every
+    further attempt, capped at THROTTLE_DELAY_MAX_S. A delay,
+    never a lock: it lapses on its own, and nothing can extend
+    it but another failed attempt."""
+    if count < THROTTLE_LIMIT: return 0
+    return min(THROTTLE_DELAY_MAX_S, THROTTLE_DELAY_BASE_S * 2 ** (count - THROTTLE_LIMIT))
 AUDIT_MAX_BYTES = 10 * 1024 * 1024
 AUDIT_KEEP = 5
 USERNAME_RE = re.compile(r'^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$')
+# (#312): the longest username that can ever be an account --
+# validate_username enforces it at creation. A longer string can
+# only be attacker-supplied (login is the one ingress that never
+# validated), and it must never reach the audit log or become a
+# throttle key verbatim: _keys maps it to a fixed sentinel that
+# sits outside the username alphabet, so it cannot collide with
+# a real account's key.
+MAX_USERNAME_LEN = 64
+_OVERLONG_KEY = '<over-long username>'
 
 # (#311): scrypt is the deliberately expensive primitive on the
 # unauthenticated surface (login, setup, password change): each
@@ -190,8 +216,8 @@ class Auth:
         self._users_file_stamp = None  # (mtime_ns, size) of users.json as loaded (#291)
         self._users_broken = False  # (#285): users.json exists but does not parse
         self._sessions = {}         # sid -> {username, role, csrf, created, last_seen}
-        self._fail = {}             # ('u'|'ip', key) -> [failure epochs]
-        self._locked = {}           # ('u'|'ip', key) -> locked-until epoch
+        self._fail = {}             # key -> [failure epochs]; keys: ('uip', user, ip), ('ip', ip), (#279) buckets
+        self._inflight = {}         # key -> [reserve epochs] (#312): attempts reserved, not yet resolved
         self.audit = AuditLog(os.path.join(data_dir, 'logs', 'audit.jsonl'))
 
     # ---------------------------------------------------------- users
@@ -291,7 +317,7 @@ class Auth:
             if username in users: return (None, 'user already exists')
             rec = {'username': username, 'role': role, 'pw_hash': hash_password(password),
                    'disabled': False, 'created': self.clock(), 'last_login': None,
-                   'must_change_pw': bool(must_change_pw)}
+                   'must_change_pw': bool(must_change_pw), 'pw_epoch': 0}
             users[username] = rec
             self._save_users()
             return (self._public(rec), None)
@@ -311,7 +337,7 @@ class Auth:
             if users or self._users_broken: return (None, 'setup is not available')
             rec = {'username': username, 'role': 'admin', 'pw_hash': hash_password(password),
                    'disabled': False, 'created': self.clock(), 'last_login': None,
-                   'must_change_pw': False}
+                   'must_change_pw': False, 'pw_epoch': 0}
             users[username] = rec
             self._save_users()
             return (self._public(rec), None)
@@ -345,13 +371,24 @@ class Auth:
             return (self._public(rec), rehash)
 
     def set_password(self, username, password, must_change_pw=False):
-        """-> error or None."""
+        """-> error or None. (#312): every password CHANGE passes
+        through here -- the web change (/auth/password), the
+        admin reset (/api/users/<name>/reset-password) and the
+        recovery CLI (server.py user passwd) -- so the session
+        epoch bump lives here and covers all three. (Creation
+        paths mint epoch 0; verify_login's rehash replaces the
+        hash of the SAME password and deliberately does NOT
+        bump.) Because the epoch persists in users.json, a CLI
+        change in a separate process reaches the running server's
+        in-memory sessions via the #291 reload + the get_session
+        check."""
         err = validate_password(password, username)
         if err: return err
         with self._lock:
             rec = self._load_users().get(username)
             if rec is None: return 'no such user'
             rec['pw_hash'] = hash_password(password)
+            rec['pw_epoch'] = int(rec.get('pw_epoch') or 0) + 1
             rec['must_change_pw'] = bool(must_change_pw)
             self._save_users()
             return None
@@ -406,9 +443,14 @@ class Auth:
             # (#273): every session also gets a NON-secret public id;
             # it is the only identifier the API ever exposes (the sid
             # itself is the HttpOnly cookie's bearer value).
+            # (#312): the session also snapshots the user's session
+            # epoch; get_session refuses it once the record's epoch
+            # has moved (a password change anywhere, CLI included).
+            rec = self._load_users().get(username)
+            epoch = int(rec.get('pw_epoch') or 0) if rec else 0
             self._sessions[sid] = {'username': username, 'role': role, 'csrf': csrf,
                                    'created': now, 'last_seen': now,
-                                   'public_id': secrets.token_hex(8)}
+                                   'public_id': secrets.token_hex(8), 'pw_epoch': epoch}
         return (sid, csrf)
 
     def get_session(self, sid):
@@ -428,6 +470,13 @@ class Auth:
             # record's role, not the login-time cache.
             rec = self._load_users().get(s['username'])
             if rec is None or rec.get('disabled'):
+                del self._sessions[sid]
+                return None
+            # (#312): a password change since this session was
+            # minted ends it -- including a change made by the
+            # recovery CLI in another process, which cannot reach
+            # this in-memory dict to revoke it directly.
+            if int(rec.get('pw_epoch') or 0) != int(s.get('pw_epoch') or 0):
                 del self._sessions[sid]
                 return None
             s['role'] = rec['role']
@@ -469,33 +518,109 @@ class Auth:
 
     # ---------------------------------------------------------- throttle
     def _keys(self, username, ip):
-        return [('u', username or ''), ('ip', ip or '')]
+        u = username or ''
+        if len(u) > MAX_USERNAME_LEN: u = _OVERLONG_KEY
+        # (#312): the pair key and the IP key. There is no
+        # account-global ('u', username) key any more: it let any
+        # stranger impose the throttle on a victim account from
+        # anywhere. The pair key ties the delay to the
+        # (username, IP) actually failing, and the IP key still
+        # catches one source spraying many accounts.
+        return [('uip', u, ip or ''), ('ip', ip or '')]
 
-    def lock_remaining(self, username, ip):
+    def _prune(self, now):
+        # (#312): drop throttle state that can no longer bite --
+        # failure lists whose stamps all aged out of the window
+        # and reservations that never resolved.
+        # Callers hold _lock. Without this, every distinct
+        # username/IP an attacker ever tried left a permanent
+        # dict entry and the store grew without bound.
+        for k in list(self._fail):
+            lst = [t for t in self._fail[k] if now - t < THROTTLE_WINDOW_S]
+            if lst: self._fail[k] = lst
+            else: del self._fail[k]
+        for k in list(self._inflight):
+            lst = [t for t in self._inflight[k] if now - t < THROTTLE_WINDOW_S]
+            if lst: self._inflight[k] = lst
+            else: del self._inflight[k]
+
+    def _wait_for(self, key, now):
+        # (#312): attempts spoken for on this key = failures
+        # recorded in the window + reservations still in flight
+        # (the in-flight term is what closes the check-then-verify
+        # race: a concurrent burst cannot all pass the gate
+        # before any failure lands). The wait runs from the most
+        # recent attempt on the key.
+        stamps = self._fail.get(key, [])
+        inflight = self._inflight.get(key, [])
+        delay = _delay_for(len(stamps) + len(inflight))
+        if delay == 0: return 0
+        return max(0, int(max(stamps + inflight) + delay - now))
+
+    def _gate_wait(self, keys, now):
+        return max([self._wait_for(k, now) for k in keys] + [0])
+
+    def reserve_attempt(self, username, ip):
+        """-> wait seconds (0 = attempt reserved; the caller may
+        verify). The reservation is taken under the lock BEFORE
+        the caller's scrypt verify runs; the caller resolves it
+        with record_failure / record_success."""
         now = self.clock()
         with self._lock:
-            return max([max(0, int(self._locked.get(k, 0) - now)) for k in self._keys(username, ip)] + [0])
+            self._prune(now)
+            keys = self._keys(username, ip)
+            wait = self._gate_wait(keys, now)
+            if wait > 0: return wait
+            for k in keys: self._inflight.setdefault(k, []).append(now)
+            return 0
+
+    def reserve_attempt_key(self, key):
+        """Single-key variant (the #279 buckets)."""
+        now = self.clock()
+        with self._lock:
+            self._prune(now)
+            wait = self._gate_wait([key], now)
+            if wait > 0: return wait
+            self._inflight.setdefault(key, []).append(now)
+            return 0
+
+    def _resolve_inflight(self, key):
+        # Caller holds _lock. A resolved attempt gives its slot
+        # back; record_failure additionally leaves a failure stamp.
+        lst = self._inflight.get(key)
+        if lst:
+            lst.pop(0)
+            if not lst: del self._inflight[key]
+
+    def lock_remaining(self, username, ip):
+        """Seconds the next attempt for this pair/IP must wait
+        (0 = no wait). Read-only: reserving is reserve_attempt."""
+        now = self.clock()
+        with self._lock:
+            self._prune(now)
+            return self._gate_wait(self._keys(username, ip), now)
 
     def record_failure(self, username, ip):
         now = self.clock()
         with self._lock:
+            self._prune(now)
             for k in self._keys(username, ip):
+                self._resolve_inflight(k)
                 lst = [t for t in self._fail.get(k, []) if now - t < THROTTLE_WINDOW_S]
                 lst.append(now)
-                if len(lst) >= THROTTLE_LIMIT:
-                    self._locked[k] = now + THROTTLE_LOCK_S
-                    lst = []
                 self._fail[k] = lst
 
     def record_success(self, username, ip):
-        # (#299): clear ONLY the username key. Clearing the IP key
-        # too let anyone holding one valid account reset their
-        # IP's failure count at will -- spray 4 guesses at user A,
-        # log in as yourself, spray user B, and the per-IP lock
-        # never engages. IP failures now decay with the window.
+        # (#299, keying updated by #312): clear ONLY the pair
+        # key. Clearing the IP key too let anyone holding one
+        # valid account reset their IP's failure count at will --
+        # spray 4 guesses at user A, log in as yourself, spray
+        # user B, and the per-IP delay never engages. IP failures
+        # decay with the window instead.
         with self._lock:
-            k = ('u', username or '')
-            self._fail.pop(k, None); self._locked.pop(k, None)
+            self._prune(self.clock())
+            for kk in self._keys(username, ip): self._resolve_inflight(kk)
+            self._fail.pop(self._keys(username, ip)[0], None)
 
     # (#279): single-key throttle for callers without a login
     # username -- the legacy token endpoint and first-run setup
@@ -503,20 +628,24 @@ class Auth:
     # by user; kept separate so wrong-current guesses cannot lock
     # the account's real logins).
     def lock_remaining_key(self, key):
-        with self._lock: return max(0, int(self._locked.get(key, 0) - self.clock()))
+        with self._lock:
+            self._prune(self.clock())
+            return self._wait_for(key, self.clock())
 
     def record_failure_key(self, key):
         now = self.clock()
         with self._lock:
+            self._prune(now)
+            self._resolve_inflight(key)
             lst = [t for t in self._fail.get(key, []) if now - t < THROTTLE_WINDOW_S]
             lst.append(now)
-            if len(lst) >= THROTTLE_LIMIT:
-                self._locked[key] = now + THROTTLE_LOCK_S
-                lst = []
             self._fail[key] = lst
 
     def record_success_key(self, key):
-        with self._lock: self._fail.pop(key, None); self._locked.pop(key, None)
+        with self._lock:
+            self._prune(self.clock())
+            self._resolve_inflight(key)
+            self._fail.pop(key, None)
 
     # ---------------------------------------------------------- bootstrap
     def bootstrap_from_env(self, environ=None):
