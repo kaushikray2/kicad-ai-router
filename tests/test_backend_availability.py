@@ -163,6 +163,8 @@ def test_101_worker_survives_a_job_exception():
 
 
 def test_201_atomic_write_concurrent_writers_never_mix():
+    if os.name == 'nt':
+        _skip('concurrent os.replace onto one target is refused by Windows (PermissionError 13); the backend is Linux-only')
     srv, _data = _load('aw')
     d = tempfile.mkdtemp(prefix='air-avail-write-')
     target = os.path.join(d, 'shared.json')
@@ -329,6 +331,8 @@ def _load_entrypoint():
 
 
 def test_401_data_dir_ownership_entrypoint():
+    if os.name == 'nt':
+        _skip('os.geteuid does not exist on Windows and the entrypoint drop is POSIX-only; the backend runs in the Linux container')
     # The fixed uid, and the places that must agree about it.
     ep = _load_entrypoint()
     assert ep.AIR_UID == 1001 and ep.AIR_GID == 1001
