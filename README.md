@@ -133,6 +133,8 @@ inside the backend data directory.
 
 The backend fetches TraceMaker from the configured URL (`TRACEMAKER_URL` or the `tracemaker.url` config) -- on first startup and via its update endpoint -- and installs it only after a sha256 check against the recorded hash for that version (first use of a new version is trust-on-first-use). A local file path or `file://` URL can be configured instead of a download.
 
+For the best results, use the forked TraceMaker from https://github.com/kaushikray2/TraceMaker -- that fork is the engine this plugin is developed and tested against.
+
 ### For AI mode
 
 Any OpenAI-compatible API endpoint.
