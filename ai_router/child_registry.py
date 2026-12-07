@@ -1,0 +1,202 @@
+#!/usr/bin/env python3
+# Copyright (C) 2026 SiliconBrane Inc.
+#
+# This file is part of KiCad AI Router.
+#
+# KiCad AI Router is free software: you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# (at your option) any later version.
+#
+# KiCad AI Router is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+# GNU General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program. If not, see <https://www.gnu.org/licenses/>.
+#
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+"""refs #314: the backend job runner's child-process registry.
+
+A cancel reaches the runner (docker/run_job.py) as a SIGTERM to
+its own process group (docker/server.py kills the runner's
+group). Everything the job spawned in that group dies with it,
+but the tree's heavy children deliberately root their OWN
+sessions -- race legs (pipeline._spawn_leg), worker coordinators
+(worker._worker_child) and the KRT / Freerouting engine groups
+(worker._run_group) -- so a group TERM used to leave them
+running as orphans in the container.
+
+Two mechanisms close the hole, and this module is the shared
+half of both:
+
+- Registration: run_job.py points REGISTRY_ENV at a per-job
+  file (<job-dir>/child_groups.jsonl); the path travels by
+  environment to every descendant (worker subprocesses, race
+  legs and their pipelines). Each detached spawn site appends
+  one JSON line naming the process group it created.
+  run_job.py's SIGTERM handler calls kill_registered() and the
+  whole tree goes down before the runner exits. Registration
+  is a no-op when the env var is unset (the desktop plugin
+  path), and every function here swallows its own errors -- a
+  registry failure must never fail a routing run.
+- PR_SET_PDEATHSIG: spawn_kwargs() hands every spawn site a
+  preexec_fn (Linux only) that arms the kernel death signal on
+  the child, so a child whose parent dies -- runner, worker or
+  leg -- is SIGKILLed by the kernel even if the registry path
+  never runs. The signal is SIGKILL on purpose: it cannot be
+  caught or ignored, and a pdeathsig death is the kernel's, not
+  the OOM killer's, so the #311 naming surfaces never see a
+  confirmed out-of-memory in it (the cgroup oom_kill counter
+  does not move for it).
+
+Windows: process groups, killpg and PR_SET_PDEATHSIG are POSIX
+concepts; spawn_kwargs() returns {} and kill_registered() is a
+no-op there. The backend runner is Linux-only (the container);
+the desktop paths that share these spawn sites are unaffected.
+"""
+import json, os, sys, time
+
+REGISTRY_ENV = 'AIR_CHILD_REGISTRY'
+
+_PR_SET_PDEATHSIG = 1
+_SIGKILL = 9
+
+
+def registry_path():
+    return os.environ.get(REGISTRY_ENV) or None
+
+
+def register_group(pgid, label=''):
+    # Append one line naming a detached process group this job
+    # created. Called by the spawn sites right after Popen, in
+    # whichever process spawned the child (runner, worker, leg).
+    path = registry_path()
+    if not path:
+        return
+    try:
+        pgid = int(pgid)
+    except Exception:
+        return
+    if pgid <= 0:
+        return
+    try:
+        with open(path, 'a') as f:
+            f.write(json.dumps({'pgid': pgid, 'pid': os.getpid(),
+                                'label': str(label)}) + '\n')
+    except Exception:
+        pass
+
+
+def registered_groups(path=None):
+    # The unique registered pgids, in first-seen order. A torn
+    # last line (a writer killed mid-append) is skipped, never
+    # fatal: the reader is usually the cancel path itself.
+    path = path or registry_path()
+    out = []
+    if not path:
+        return out
+    try:
+        with open(path) as f:
+            lines = f.read().splitlines()
+    except Exception:
+        return out
+    for line in lines:
+        try:
+            pgid = int(json.loads(line)['pgid'])
+        except Exception:
+            continue
+        if pgid > 0 and pgid not in out:
+            out.append(pgid)
+    return out
+
+
+_prctl = None
+
+
+def spawn_kwargs():
+    # Popen/subprocess.run kwargs arming PR_SET_PDEATHSIG, or {}
+    # off Linux. The libc handle is resolved HERE, in the parent,
+    # so the preexec does no loading work after the fork -- it
+    # makes exactly one prctl syscall. The preexec also closes
+    # the spawn race: it captures the spawner's pid (this process,
+    # before the fork) and, after arming the signal, takes the
+    # same signal at once if the child has already been
+    # reparented -- a changed ppid means the parent died before
+    # the prctl landed and the armed signal would never fire.
+    # (Comparing against the expected pid, not ppid 1: a spawner
+    # that legitimately IS pid 1 -- a container's main process --
+    # must not have its children kill themselves.)
+    global _prctl
+    if sys.platform != 'linux':
+        return {}
+    if _prctl is None:
+        try:
+            import ctypes
+            fn = ctypes.CDLL('libc.so.6', use_errno=True).prctl
+            fn.restype = ctypes.c_int
+            fn.argtypes = [ctypes.c_ulong] * 5
+            _prctl = fn
+        except Exception:
+            _prctl = False
+    if not _prctl:
+        return {}
+    parent = os.getpid()
+
+    def _preexec():
+        try:
+            _prctl(_PR_SET_PDEATHSIG, _SIGKILL, 0, 0, 0)
+            if os.getppid() != parent:
+                os.kill(os.getpid(), _SIGKILL)
+        except Exception:
+            pass
+
+    return {'preexec_fn': _preexec}
+
+
+def _group_alive(pgid):
+    try:
+        os.killpg(pgid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except Exception:
+        return False
+    return True
+
+
+def kill_registered(grace_s=5.0, poll_s=0.05, path=None):
+    # SIGTERM every registered group, wait (bounded polling) for
+    # the groups to empty, then SIGKILL the survivors. The
+    # caller's own group is never signalled: the runner shares
+    # its group with its synchronous children, which its exit
+    # (and their pdeathsig) already covers. TERM first, so a
+    # cancel is a SIGTERM death at every surface -- the #311 OOM
+    # naming keys on SIGKILL, and the escalation only reaches
+    # groups that ignored the TERM. Returns the pgids signalled.
+    if os.name == 'nt':
+        return []
+    import signal as _signal
+    own = os.getpgrp()
+    targets = [g for g in registered_groups(path) if g != own]
+    live = []
+    for g in targets:
+        try:
+            os.killpg(g, _signal.SIGTERM)
+            live.append(g)
+        except Exception:
+            pass
+    deadline = time.time() + grace_s
+    while live and time.time() < deadline:
+        live = [g for g in live if _group_alive(g)]
+        if live:
+            time.sleep(poll_s)
+    for g in live:
+        try:
+            os.killpg(g, _signal.SIGKILL)
+        except Exception:
+            pass
+    return targets
