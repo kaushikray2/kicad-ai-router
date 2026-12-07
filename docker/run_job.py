@@ -23,6 +23,35 @@ ai_router Pipeline + orchestrator on the job's input board; writes the
 terminal status to <job-dir>/status.json and the result board beside it."""
 import argparse, json, os, shutil, subprocess, sys, time
 
+_cancel_seen = False
+
+def _sigterm_handler(signum, frame):
+    # (#314): a cancel reaches this runner as SIGTERM (server.py
+    # kills the runner's process group; docker stop arrives the
+    # same way). Take the job's whole tree down with it: kill
+    # every child group the job registered, then exit. The exit
+    # is a plain SystemExit(143) -- never a signal death -- so
+    # the server's runner-exit surface (#311) reports a plain
+    # exit code and can never name a cancel out of memory. A
+    # second SIGTERM during the cleanup exits at once.
+    global _cancel_seen
+    if _cancel_seen:
+        os._exit(143)
+    _cancel_seen = True
+    try:
+        import child_registry
+        child_registry.kill_registered()
+    except Exception:
+        pass
+    raise SystemExit(143)
+
+def _install_cancel_handler():
+    import signal
+    try:
+        signal.signal(signal.SIGTERM, _sigterm_handler)
+    except Exception:
+        pass
+
 def find_plugin():
     cands = [os.path.dirname(os.path.abspath(__file__)),
              os.path.dirname(os.path.dirname(os.path.abspath(__file__)))]
@@ -163,6 +192,18 @@ def main():
         cfg = build_cfg(rt, llm, tm_exe)
         sys.path.insert(0, find_plugin())
         sys.path.insert(0, os.path.join(find_plugin(), 'ai_router'))
+        # (#314): the child-process registry for this job. Every
+        # detached child spawned below (worker coordinators, race
+        # legs, the KRT / Freerouting engine groups) registers its
+        # process group in <job-dir>/child_groups.jsonl -- the
+        # path travels by environment to the worker and race-leg
+        # processes -- and the SIGTERM handler above takes every
+        # registered group down before this runner exits, so a
+        # cancel kills the whole tree instead of only the
+        # processes that happen to share this runner's group.
+        import child_registry
+        os.environ[child_registry.REGISTRY_ENV] = os.path.join(jd, 'child_groups.jsonl')
+        _install_cancel_handler()
         # v1.11.2 (#108): forwarding lives in build_cfg alone since
         # #74 -- it starts from the full plugin DEFAULTS and copies
         # every remaining job-set key. The v1.8.2 generic loop that

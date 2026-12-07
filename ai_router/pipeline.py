@@ -110,6 +110,14 @@ try:
     from . import oom_probe
 except Exception:
     import oom_probe
+# (#314): the backend runner's child-process registry -- detached
+# children register their process groups so a cancel reaches the
+# whole tree; spawn_kwargs arms PR_SET_PDEATHSIG on Linux when
+# the registry is configured.
+try:
+    from . import child_registry
+except Exception:
+    import child_registry
 
 def resolve_ban_names(raw, aliases):
     # v1.10.1 (#49): the ONE layer-law resolution point. raw config
@@ -719,7 +727,7 @@ class Pipeline:
             timeout = min(timeout, max(_rem, 0.0) + 300)
         cmdline = [py, WORKER, cmd] + list(args) + ['--result', result_path]
         _oom_base = oom_probe.oom_kill_count()  # (#311): baseline for the SIGKILL naming below
-        p = subprocess.run(cmdline, capture_output=True, text=True, timeout=timeout)  # v1.10.1 (#55): per-command -- engine commands pass 3900 so the worker outlives the engines' own 2400/3600 s timeouts
+        p = subprocess.run(cmdline, capture_output=True, text=True, timeout=timeout, **child_registry.spawn_kwargs())  # v1.10.1 (#55): per-command -- engine commands pass 3900 so the worker outlives the engines' own 2400/3600 s timeouts
         if os.path.exists(result_path):
             try:
                 with open(result_path) as f: return json.load(f)
@@ -807,7 +815,7 @@ class Pipeline:
             _timeout = min(_timeout, max(_rem, 0.0) + 300)
         _oom_base = oom_probe.oom_kill_count()  # (#311): baseline for engine_error SIGKILL wording below
         with open(log_path, 'w') as lf:
-            p = subprocess.run(cmdline, stdout=lf, stderr=subprocess.STDOUT, timeout=_timeout)
+            p = subprocess.run(cmdline, stdout=lf, stderr=subprocess.STDOUT, timeout=_timeout, **child_registry.spawn_kwargs())
         if not os.path.exists(outp):
             _err = engine_run.engine_error(p.returncode, None, oom_baseline=_oom_base)
             if _err:
@@ -1332,7 +1340,13 @@ class Pipeline:
         with open(out_path, 'ab') as out:
             proc = subprocess.Popen([sys.executable, RACE_LEG, job_path],
                                     stdout=out, stderr=subprocess.STDOUT,
-                                    start_new_session=True)
+                                    start_new_session=True,
+                                    **child_registry.spawn_kwargs())
+        # (#314): the leg roots its own session, out of reach of
+        # the runner's process-group SIGTERM -- register its group
+        # so the runner's cancel handler takes the whole leg tree
+        # down with the job.
+        child_registry.register_group(proc.pid, 'race-leg:%s' % eng)
         return {'engine': eng, 'dir': legdir, 'proc': proc, 'stdout_path': out_path}
 
     def _poll_leg(self, h):
@@ -1414,7 +1428,7 @@ class Pipeline:
         log_path = outp + '.tm.log'
         _oom_base = oom_probe.oom_kill_count()  # (#311): baseline for engine_error SIGKILL wording below
         with open(log_path, 'w') as lf:
-            _rc = subprocess.run(cmdline, stdout=lf, stderr=subprocess.STDOUT, timeout=_vtimeout).returncode
+            _rc = subprocess.run(cmdline, stdout=lf, stderr=subprocess.STDOUT, timeout=_vtimeout, **child_registry.spawn_kwargs()).returncode
         if _rc not in (0, 3):
             self.log('TraceMaker variant %s exited with code %d (log: %s)' % (eng, _rc, log_path))  # v1.9.6 (#40); #188: rc 3 is a normal partial result, not an error
         if not os.path.exists(outp):
@@ -1484,7 +1498,7 @@ class Pipeline:
         jp = os.path.join(self.workdir, 'gate-%03d.drc.json' % seq)
         try:
             p = subprocess.run([self.cfg.get('kicad_cli', 'kicad-cli'), 'pcb', 'drc', '--refill-zones',
-                                '--format', 'json', '--output', jp, board], capture_output=True, text=True, timeout=900)
+                                '--format', 'json', '--output', jp, board], capture_output=True, text=True, timeout=900, **child_registry.spawn_kwargs())
             if p.returncode == 0 and os.path.exists(jp):
                 doc = json.load(open(jp))
                 viols = doc['violations']; uncs = doc['unconnected_items']
@@ -1504,7 +1518,7 @@ class Pipeline:
             pass
         tp = os.path.join(self.workdir, 'gate-%03d.drc.txt' % seq)
         p = subprocess.run([self.cfg.get('kicad_cli', 'kicad-cli'), 'pcb', 'drc', '--refill-zones',
-                            '--output', tp, board], capture_output=True, text=True, timeout=900)
+                            '--output', tp, board], capture_output=True, text=True, timeout=900, **child_registry.spawn_kwargs())
         if p.returncode != 0 or not os.path.exists(tp):
             if p.returncode == -9:  # -SIGKILL ('signal' is a local list in this method)
                 # (#311): the gate's kicad-cli died by SIGKILL;
@@ -1856,7 +1870,7 @@ class Pipeline:
         self._gseq += 1
         jp = os.path.join(self.workdir, 'fix-%03d.drc.json' % self._gseq)
         p = subprocess.run([self.cfg.get('kicad_cli', 'kicad-cli'), 'pcb', 'drc', '--refill-zones',
-                            '--format', 'json', '--output', jp, board], capture_output=True, text=True, timeout=900)
+                            '--format', 'json', '--output', jp, board], capture_output=True, text=True, timeout=900, **child_registry.spawn_kwargs())
         if p.returncode != 0 or not os.path.exists(jp):
             raise PipelineError('kicad-cli DRC (fault items) failed (rc=%s) on %s: %s' % (p.returncode, os.path.basename(board), (p.stderr or '')[-300:]))
         doc = json.load(open(jp))
@@ -1986,7 +2000,7 @@ class Pipeline:
         _rc = None
         try:
             with open(log_path, 'w') as lf:
-                _rc = subprocess.run(cmdline, stdout=lf, stderr=subprocess.STDOUT, timeout=engine_run.scaled_timeout(1900, self.cfg.get('work', 40000000))).returncode  # v1.12.2 (#176)
+                _rc = subprocess.run(cmdline, stdout=lf, stderr=subprocess.STDOUT, timeout=engine_run.scaled_timeout(1900, self.cfg.get('work', 40000000)), **child_registry.spawn_kwargs()).returncode  # v1.12.2 (#176)
         except Exception as e:
             self._record('reroute_window', {'net': net, 'status': 'error', 'detail': str(e)[:200]})
             return {'status': 'error', 'net': net}
