@@ -42,15 +42,35 @@ half of both:
   is a no-op when the env var is unset (the desktop plugin
   path), and every function here swallows its own errors -- a
   registry failure must never fail a routing run.
-- PR_SET_PDEATHSIG: spawn_kwargs() hands every spawn site a
-  preexec_fn (Linux only) that arms the kernel death signal on
-  the child, so a child whose parent dies -- runner, worker or
-  leg -- is SIGKILLed by the kernel even if the registry path
-  never runs. The signal is SIGKILL on purpose: it cannot be
-  caught or ignored, and a pdeathsig death is the kernel's, not
-  the OOM killer's, so the #311 naming surfaces never see a
+- PR_SET_PDEATHSIG: when the registry is configured,
+  spawn_kwargs() hands every spawn site a preexec_fn (Linux
+  only) that arms the kernel death signal on the child, so a
+  child whose parent dies -- runner, worker or leg -- is
+  SIGKILLed by the kernel even if the registry path never
+  runs. The signal is SIGKILL on purpose: it cannot be caught
+  or ignored, and a pdeathsig death is the kernel's, not the
+  OOM killer's, so the #311 naming surfaces never see a
   confirmed out-of-memory in it (the cgroup oom_kill counter
   does not move for it).
+
+  Arming is gated on the registry because the death signal
+  is tied to the spawning THREAD, not the process: the
+  kernel delivers it when the thread that created the child
+  exits. Every spawn site here spawns from the thread that
+  waits on the child, and the backend runner's processes
+  are single-purpose and short-lived per job, so those are
+  the semantics wanted there -- keep the spawn sites that
+  way. In a multi-threaded host process the semantics turn
+  hostile: the desktop plugin runs inside KiCad's process,
+  whose worker threads come and go while the process lives,
+  so an armed child could be killed by its spawning thread's
+  exit. Python also documents preexec_fn itself as unsafe in
+  multi-threaded processes (and it disables the
+  vfork/posix_spawn fast path on every spawn). So with no
+  registry configured, spawn_kwargs() returns {} and the
+  desktop path spawns exactly as it did before this module
+  existed -- it gains nothing from arming anyway, since no
+  registry means no cancel cleanup through this module.
 
 Windows: process groups, killpg and PR_SET_PDEATHSIG are POSIX
 concepts; spawn_kwargs() returns {} and kill_registered() is a
@@ -118,7 +138,10 @@ _prctl = None
 
 def spawn_kwargs():
     # Popen/subprocess.run kwargs arming PR_SET_PDEATHSIG, or {}
-    # off Linux. The libc handle is resolved HERE, in the parent,
+    # off Linux -- and {} whenever no job registry is
+    # configured (arming is a backend-only behaviour; the
+    # module docstring gives the thread semantics behind the
+    # gate). The libc handle is resolved HERE, in the parent,
     # so the preexec does no loading work after the fork -- it
     # makes exactly one prctl syscall. The preexec also closes
     # the spawn race: it captures the spawner's pid (this process,
@@ -130,6 +153,8 @@ def spawn_kwargs():
     # that legitimately IS pid 1 -- a container's main process --
     # must not have its children kill themselves.)
     global _prctl
+    if registry_path() is None:
+        return {}
     if sys.platform != 'linux':
         return {}
     if _prctl is None:

@@ -112,7 +112,8 @@ except Exception:
     import oom_probe
 # (#314): the backend runner's child-process registry -- detached
 # children register their process groups so a cancel reaches the
-# whole tree; spawn_kwargs arms PR_SET_PDEATHSIG on Linux.
+# whole tree; spawn_kwargs arms PR_SET_PDEATHSIG on Linux when
+# the registry is configured.
 try:
     from . import child_registry
 except Exception:

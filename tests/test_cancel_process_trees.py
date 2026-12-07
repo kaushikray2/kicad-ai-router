@@ -28,9 +28,11 @@ in the container. The fix: every detached spawn registers its
 process group in the per-job registry (ai_router/
 child_registry.py, path via AIR_CHILD_REGISTRY), the runner's
 SIGTERM handler kills every registered group before exiting,
-and every spawn arms PR_SET_PDEATHSIG on Linux so a child whose
-parent dies is taken by the kernel even if the registry path
-never runs.
+and every registry-configured spawn arms PR_SET_PDEATHSIG on
+Linux so a child whose parent dies is taken by the kernel even
+if the registry path never runs (with no registry configured,
+spawn_kwargs() returns {} and the spawn is exactly the
+pre-#314 spawn -- the desktop plugin path).
 
 The acceptance test drives the REAL spawn sites end to end: a
 driver subprocess standing in for run_job.py (its real SIGTERM
@@ -188,12 +190,41 @@ def test_kill_registered_term_then_kill():
     assert all(g != own for (g, s) in calls), calls  # own group never signalled
 
 
-def test_spawn_kwargs_platform():
-    kw = cr.spawn_kwargs()
-    if sys.platform == 'linux':
-        assert callable(kw.get('preexec_fn')), kw
-    else:
-        assert kw == {}, kw  # no POSIX-only kwarg is ever passed off Linux
+def test_spawn_kwargs_no_registry_spawns_as_before():
+    # Owner review (PR #352): with no job registry configured --
+    # the desktop plugin path -- spawn_kwargs() returns {} on
+    # every platform, Linux included, so those spawns are exactly
+    # the pre-#314 spawns: no preexec_fn, no PR_SET_PDEATHSIG.
+    # Arming is a backend-only behaviour (run_job sets the
+    # registry for its jobs).
+    old = os.environ.pop(cr.REGISTRY_ENV, None)
+    try:
+        assert cr.registry_path() is None
+        kw = cr.spawn_kwargs()
+        assert kw == {}, kw
+    finally:
+        if old is not None:
+            os.environ[cr.REGISTRY_ENV] = old
+
+
+def test_spawn_kwargs_registry_arms_pdeathsig():
+    # With a registry configured, Linux spawns get the preexec_fn
+    # that arms PR_SET_PDEATHSIG; off Linux nothing is armed (no
+    # POSIX-only kwarg is ever passed there). Registration into
+    # the configured file still records the group.
+    d = tempfile.mkdtemp(prefix='air314-kwargs-')
+    path = os.path.join(d, 'child_groups.jsonl')
+    old = _with_registry(path)
+    try:
+        kw = cr.spawn_kwargs()
+        if sys.platform == 'linux':
+            assert callable(kw.get('preexec_fn')), kw
+        else:
+            assert kw == {}, kw
+        cr.register_group(4321, 'kwargs-check')
+        assert cr.registered_groups() == [4321], cr.registered_groups()
+    finally:
+        _restore_registry(old)
 
 
 def test_pdeathsig_child_dies_with_parent():
@@ -210,7 +241,13 @@ p = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(300)'], **c
 with open(%r, 'w') as fh: fh.write(str(p.pid))
 time.sleep(300)
 ''' % (os.path.abspath(AI_DIR), pidfile))
+    # the driver stands in for a backend spawn site, so it runs
+    # with the registry configured, exactly as run_job configures
+    # it; with no registry, spawn_kwargs() returns {} by design
+    # and there is nothing armed for this test to observe
+    old = _with_registry(os.path.join(d, 'child_groups.jsonl'))
     proc = subprocess.Popen([sys.executable, driver], start_new_session=True)
+    _restore_registry(old)
     child = None
     try:
         _wait_for(lambda: os.path.exists(pidfile), 20, 'the driver to spawn its child')
