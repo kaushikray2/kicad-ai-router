@@ -2557,14 +2557,39 @@ def _plan_path(board_path, net, victims, bump=0.0):
 
 # ------------------------------------------------------------------
 # #262 (Phase 1 item 5): the shared attempt tabu. A failed
-# (board sha256, net, victims) triple is never re-executed in the
-# same run. finish_leg and ilp_repair run as separate worker
+# (board sha256, net, victims) attempt is never re-executed in the
+# same run UNDER THE ENVIRONMENT IT FAILED IN (refs #315): the key
+# also carries the attempt environment (_tabu_env) -- the
+# pour-skeleton reservation state, the banned-layer law and the
+# layer-cost spec the attempt was planned and priced under. Before
+# #315 the key was the bare triple, so a failure caused only by the
+# reservation (the leg plans in both states; the victim re-bridge
+# inside the attempt cannot cross a reserved corridor) was recorded
+# against the attempt in every environment, and the _with_yield
+# retry -- which stands the reservation down precisely so the
+# attempt can run unreserved -- filtered the attempt out before
+# executing it. finish_leg and ilp_repair run as separate worker
 # processes, so the set is persisted to a JSON file the pipeline
 # passes to both (--tabu-file, one per run); with no file it is
 # process-local (still shared across the rounds of one call, and
 # across stages when a caller drives both in one process).
 TABU_FILE = None
 _TABU = None
+
+
+def _tabu_env():
+    # refs #315: the environment component of the tabu key. The
+    # reservation state is the component the _with_yield retry
+    # changes; the ban law (--no-tracks-on) and the layer-cost spec
+    # (--layer-cost) are the rest of the per-leg environment the
+    # pipeline hands this process -- they constrain and price
+    # planning exactly as the reservation does, so a failure under
+    # one combination is not evidence under another. JSON-encoded
+    # so the persisted rows stay plain data, the in-memory keys
+    # stay sortable, and None (flag absent) stays distinct from
+    # the explicit empty law (an empty string, #104).
+    return json.dumps([bool(SKELETON_ON), NO_TRACKS_ON_RAW, LAYER_COST_RAW],
+                      separators=(',', ':'))
 
 
 def _board_sha(path):
@@ -2582,25 +2607,31 @@ def _tabu_set():
         if TABU_FILE and os.path.exists(TABU_FILE):
             try:
                 for row in json.load(open(TABU_FILE)):
-                    _TABU.add((row[0], row[1], tuple(row[2])))
+                    # refs #315: rows carry the environment as a 4th
+                    # field; a 3-field row (a pre-#315 file -- the
+                    # file is per-run, so this is belt and braces)
+                    # loads with an empty environment no live key
+                    # ever encodes to, i.e. inert.
+                    _TABU.add((row[0], row[1], tuple(row[2]),
+                               row[3] if len(row) > 3 else ''))
             except Exception:
                 pass
     return _TABU
 
 
 def _tabu_contains(board_sha, net, victims):
-    return (board_sha, net, tuple(victims)) in _tabu_set()
+    return (board_sha, net, tuple(victims), _tabu_env()) in _tabu_set()
 
 
 def _tabu_add(board_sha, net, victims):
     t = _tabu_set()
-    key = (board_sha, net, tuple(victims))
+    key = (board_sha, net, tuple(victims), _tabu_env())
     if key in t: return
     t.add(key)
     if TABU_FILE:
         try:
             with open(TABU_FILE, 'w') as f:
-                json.dump([[s, n, list(v)] for (s, n, v) in sorted(t)], f)
+                json.dump([[s, n, list(v), e] for (s, n, v, e) in sorted(t)], f)
         except Exception:
             pass
 
@@ -4686,6 +4717,24 @@ def cmd_design_fingerprint(board_path):
             'zones': sorted(zones), 'edges': sorted(edges)}
 
 
+def _merge_timeout_fields(dst, src):
+    # refs #315: a yield runs the command twice; whichever result is
+    # returned must carry BOTH runs' timeout evidence. A timeout is
+    # a property of the command's execution, not of the run whose
+    # result happened to be picked -- the pipeline labels the run
+    # non-deterministic from these fields (the #269/#302 channel),
+    # so dropping the first run's timeout_hit on a clean retry (or
+    # the retry's when both runs fail) silently unlabelled a
+    # wall-clock-decided leg. Returns dst itself when there is
+    # nothing to merge; never mutates either argument.
+    if not src or not src.get('timeout_hit'): return dst
+    out = dict(dst); out['timeout_hit'] = True
+    kids = sorted(set(out.get('timeout_children') or ()) |
+                  set(src.get('timeout_children') or ()))
+    if kids: out['timeout_children'] = kids
+    return out
+
+
 def _with_yield(fn, is_fail):
     # #63 yield: the reservation is a planning preference, not a
     # veto -- the ticket's own rule is that it 'yields first under
@@ -4707,7 +4756,8 @@ def _with_yield(fn, is_fail):
             SKELETON_ON = True
         if not is_fail(res2):
             res2 = dict(res2); res2['skeleton_yield'] = True
-            return res2
+            return _merge_timeout_fields(res2, res)
+        return _merge_timeout_fields(res, res2)
     return res
 
 def _ban_arg(a):

@@ -22,8 +22,10 @@ Before the tabu, a failed (board, net, victims) attempt could be
 re-executed by later rounds and later stages of the same run --
 ilp_repair replays finish_leg's already-failed attempts on an
 unchanged board by construction (the #262 B1 finding). Now a
-failed triple (board sha256, net, frozenset(victims)) is recorded
-once and never re-executed in the run: the set is shared between
+failed attempt -- (board sha256, net, frozenset(victims)) plus the
+environment it ran under (refs #315: reservation state, ban law,
+layer-cost spec) -- is recorded once and never re-executed in the
+run under that environment: the set is shared between
 cmd_finish_leg and cmd_ilp_repair through a per-run JSON file the
 pipeline passes to both worker processes (--tabu-file), and
 process-locally when no file is given. Skips/drops are recorded
@@ -107,7 +109,9 @@ def test_tabu_file_roundtrip_across_processes():
         w._TABU = None  # simulate a fresh worker process
         assert w._tabu_contains('sha1', 'NET', ('A', 'B'))
         import json; rows = json.load(open(tf))
-        assert rows == [['sha1', 'NET', ['A', 'B']]], rows
+        # refs #315: each row carries the attempt environment as a
+        # 4th field (here the module defaults at add time).
+        assert rows == [['sha1', 'NET', ['A', 'B'], w._tabu_env()]], rows
 
 
 def test_finish_leg_skips_tabu_attempt():
