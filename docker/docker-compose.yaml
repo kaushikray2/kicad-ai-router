@@ -12,6 +12,11 @@ services:
       TRACEMAKER_URL: ""
       TZ: America/Toronto
     volumes:
+      # /data ownership needs no host step: the image entrypoint
+      # starts as root, chowns anything under /data that is not
+      # already owned by the backend's fixed uid 1001 (airuser),
+      # then drops to that uid and starts the server. A fresh
+      # host directory therefore works on first start.
       - ../data:/data
     cpus: 3.0
     # (#311): bound the whole container (the HTTP server plus the

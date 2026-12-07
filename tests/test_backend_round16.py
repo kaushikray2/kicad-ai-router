@@ -467,12 +467,15 @@ def test_286_config_rmw_does_not_clobber_token_rotation():
     ck, csrf = _setup_admin('s286')
     entered = threading.Event(); release = threading.Event(); state = {'blocked': False}
     orig_write = srv._atomic_write
-    def blocking_write(path, data):
+    def blocking_write(path, data, *a, **k):
+        # (refs #313 review): _atomic_write grew a mode
+        # argument (save_config passes 0o600 for config.json);
+        # the wrapper forwards it untouched.
         if not state['blocked'] and path == srv.cfg_path():
             state['blocked'] = True
             entered.set()
             release.wait(30)
-        return orig_write(path, data)
+        return orig_write(path, data, *a, **k)
     srv._atomic_write = blocking_write
     results = {}
     def do_config():

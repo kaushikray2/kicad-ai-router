@@ -19,7 +19,9 @@
 
 """Issue #126 (code half): the Dockerfile must pin the KRT
 grid_router binary's sha256 (the Freerouting download was already
-pinned; KRT's was not), run the service as a non-root USER, and
+pinned; KRT's was not), keep the service off root (a USER
+directive at #126; since #313, the privilege-dropping
+entrypoint), and
 carry a HEALTHCHECK; server.py must not shell out to kicad-cli
 --version per /health request (L12) -- the version is probed once
 and cached. The git-tag half of #126 is repo state, verified by
@@ -30,7 +32,22 @@ ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), '..'))
 df = open(os.path.join(ROOT, 'docker', 'Dockerfile')).read()
 KRT_SHA = '0d3e028c392081a0266f3f7e5f967ba89c9aafc92559e355e541d5c3b2ea52f2'  # v0.24.2 grid_router-linux-x86_64.so, GitHub API digest
 assert KRT_SHA in df and 'grid_router.so" | sha256sum -c' in df, 'KRT binary not hash-pinned in the Dockerfile'
-assert '\nUSER airuser' in df, 'container still runs as root (no USER)'
+# (#313): the non-root guarantee moved from a USER directive to
+# the entrypoint -- the container starts as root only so the
+# entrypoint can fix /data ownership; it drops to the pinned
+# uid 1001 before exec'ing the server, which never runs as
+# root. Pin the new shape, including that no USER directive
+# bypasses or contradicts the drop.
+assert '\nUSER ' not in df, 'a USER directive contradicts the entrypoint privilege drop'
+assert '--uid 1001' in df, 'airuser uid not pinned to 1001 in the Dockerfile'
+assert 'ENTRYPOINT ["/opt/ai-router/entrypoint.py"]' in df, 'no entrypoint to drop privileges before the server starts'
+_ep = open(os.path.join(ROOT, 'docker', 'entrypoint.py')).read()
+# (refs #313 review): the drop itself moved into the shared
+# docker/privdrop.py (the recovery CLI drops through it too);
+# pin the shared helper and the entrypoint's use of it.
+_pd = open(os.path.join(ROOT, 'docker', 'privdrop.py')).read()
+assert 'AIR_UID = 1001' in _pd and 'os.setuid(uid)' in _pd, 'shared privdrop does not drop to uid 1001'
+assert 'drop_privileges()' in _ep, 'entrypoint does not drop privileges through the shared helper'
 assert 'HEALTHCHECK' in df and '/health' in df, 'no HEALTHCHECK against /health'
 sv = open(os.path.join(ROOT, 'docker', 'server.py')).read()
 health = sv.split("if path == '/health':")[1][:700]

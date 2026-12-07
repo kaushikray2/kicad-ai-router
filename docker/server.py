@@ -23,7 +23,7 @@ Stdlib only. Data dir (env AIR_DATA_DIR, default /data):
   config/config.json  tracemaker/<ver>/...  runs/<jobid>/  selftest/baselines.json
 """
 import base64, binascii, hashlib, io, ipaddress, json, os, re, secrets, shutil, signal, socket, subprocess
-import sys, tarfile, threading, time, urllib.request, uuid, zipfile
+import sys, tarfile, tempfile, threading, time, urllib.request, uuid, zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs, unquote
 
@@ -69,6 +69,18 @@ except ImportError:
     _sp = _ilu.spec_from_loader('air_auth', _ld)
     _auth_mod = _ilu.module_from_spec(_sp); _ld.exec_module(_auth_mod)
 
+# (refs #313 review): the privilege drop is shared with the
+# entrypoint via docker/privdrop.py -- the recovery CLI below
+# drops through it before touching /data. Same load pattern
+# as auth.py above.
+try:
+    import privdrop as _privdrop
+except ImportError:
+    import importlib.machinery as _ilm_p, importlib.util as _ilu_p
+    _ldp = _ilm_p.SourceFileLoader('air_privdrop', os.path.join(HERE, 'privdrop.py'))
+    _spp = _ilu_p.spec_from_loader('air_privdrop', _ldp)
+    _privdrop = _ilu_p.module_from_spec(_spp); _ldp.exec_module(_privdrop)
+
 _auth = None
 def auth_store():
     global _auth
@@ -86,10 +98,34 @@ def _kicad_cli_version():
         except Exception: _KC_VERSION = ''
     return _KC_VERSION
 
-def _atomic_write(path, data_bytes):
-    tmp = path + '.tmp-%d' % os.getpid()
-    with open(tmp, 'wb') as f: f.write(data_bytes)
-    os.replace(tmp, path)
+def _atomic_write(path, data_bytes, mode=0o644):
+    # (#313): the temp file used to be path + '.tmp-<pid>' -- one
+    # name per PROCESS, so two threads writing the same path in
+    # this server collided on it: interleaved writes into one
+    # file, and os.replace stealing the name from under the other
+    # writer (its replace then raised, or worse, published a
+    # mixed file). mkstemp in the target directory gives every
+    # call its own temp file on the same filesystem, so the
+    # replace stays atomic and writers can never mix.
+    # (refs #313 review): mkstemp creates the temp file 0600,
+    # which silently made EVERY target owner-only (status.json,
+    # preview metadata and baselines were 0644 under the umask
+    # before #313). The mode is now explicit per target class:
+    # 0644 by default; secret-bearing files pass 0600 --
+    # config.json (auth token + LLM key) via save_config.
+    # users.json never flows through here: auth.py's
+    # _save_users has its own writer and pins 0600 itself.
+    # fchmod is POSIX-only; elsewhere the platform default
+    # stands (the backend is Linux-only regardless).
+    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path) or '.', prefix=os.path.basename(path) + '.tmp-')
+    try:
+        if hasattr(os, 'fchmod'): os.fchmod(fd, mode)
+        with os.fdopen(fd, 'wb') as f: f.write(data_bytes)
+        os.replace(tmp, path)
+    except BaseException:
+        try: os.unlink(tmp)
+        except OSError: pass
+        raise
 
 def cfg_path(): return os.path.join(DATA, 'config', 'config.json')
 
@@ -120,6 +156,7 @@ def default_config():
                         'no_tracks_on': 'In1.Cu', 'strip_existing': True,
                         'time_limit_s': 0},  # #61: best-so-far deadline for a run, seconds; 0 = no limit
             'max_concurrent_jobs': 1,
+            'max_queued_per_worker': 32,  # (#313): pending-queue cap per worker (see _pending_cap)
             'selftest_tolerance': {'unconnected': 2, 'split_nets': 0},
             'tracemaker': {'url': os.environ.get('TRACEMAKER_URL', ''), 'selected_version': '', 'sha256': {}},
             'retention': {'keep_runs': 200},
@@ -183,7 +220,8 @@ def _load_config_uncached():
     return cfg
 
 def save_config(cfg):
-    _atomic_write(cfg_path(), json.dumps(cfg, indent=1).encode())
+    # config.json holds the auth token and the LLM key: 0600.
+    _atomic_write(cfg_path(), json.dumps(cfg, indent=1).encode(), 0o600)
     _cache_store(cfg)
 
 def _tok_eq(given, expected):
@@ -463,61 +501,113 @@ def _runner_exit_error(returncode, oom_baseline=None):
 def _worker_loop():
     while True:
         jid = _job_queue.get()
-        rec = _jobs.get(jid)
-        if not rec:
-            _job_queue.task_done(); continue
-        # (#297 residual): the cancelled check lives INSIDE the
-        # same critical section that marks the job running. An
-        # outside check raced the cancel handler: the handler
-        # flipped a queued job to 'cancelled' (no process to kill
-        # yet, 200 returned), the worker then overwrote it with
-        # 'running', the post-Popen re-check saw 'running' and
-        # killed nothing, and the run finished 'done'.
-        with _jobs_lock:
-            if rec.get('status') == 'cancelled':
-                _job_queue.task_done(); continue
-            rec['status'] = 'running'; rec['started'] = time.strftime('%Y-%m-%d %H:%M:%S')
-        _write_status(jid)
-        jd = job_dir(jid)
-        logf = open(os.path.join(jd, 'job.log'), 'ab')
-        _oom_base = _oom_kill_count()  # (#311): OOM-confirmation baseline for _runner_exit_error below
-        proc = subprocess.Popen(['python3', os.path.join(HERE, 'run_job.py'), '--data', DATA, '--job-dir', jd],
-                                stdout=logf, stderr=subprocess.STDOUT, start_new_session=True)
-        # (#311): make the job tree the cgroup OOM killer's
-        # preferred victim. Demonstrated on a scratch backend at
-        # a 384 MiB limit: without this the kernel killed the
-        # SERVER (container OOMKilled, exit 137) and every job
-        # with it. The runner and everything it spawns inherit
-        # the raised score; the server keeps its own.
+        # (#313): the per-job body runs under try/except/finally.
+        # An exception in it (a job dir deleted under the worker,
+        # a failed spawn, a retention error) used to propagate
+        # out of the loop and silently kill the worker thread,
+        # stranding every later job in 'queued'. Now the failing
+        # job is marked error with the reason, task_done always
+        # runs, and the thread serves the next job.
+        rec = None
         try:
-            with open('/proc/%d/oom_score_adj' % proc.pid, 'w') as _of: _of.write('500')
-        except Exception: pass
-        # (#297): process registration and the cancel flag move
-        # under the same lock the cancel handler takes. A cancel
-        # that landed while Popen was starting found no process to
-        # kill and was then overwritten by the run's own status
-        # writes; re-check for it here and kill the process now.
-        with _jobs_lock:
-            _procs[jid] = proc
-            _pending_cancel = rec.get('status') == 'cancelled'
-        if _pending_cancel:
-            try: os.killpg(os.getpgid(proc.pid), 15)
+            rec = _jobs.get(jid)
+            if not rec:
+                continue
+            # (#297 residual): the cancelled check lives INSIDE the
+            # same critical section that marks the job running. An
+            # outside check raced the cancel handler: the handler
+            # flipped a queued job to 'cancelled' (no process to kill
+            # yet, 200 returned), the worker then overwrote it with
+            # 'running', the post-Popen re-check saw 'running' and
+            # killed nothing, and the run finished 'done'.
+            with _jobs_lock:
+                if rec.get('status') == 'cancelled':
+                    continue
+                rec['status'] = 'running'; rec['started'] = time.strftime('%Y-%m-%d %H:%M:%S')
+            _write_status(jid)
+            jd = job_dir(jid)
+            logf = open(os.path.join(jd, 'job.log'), 'ab')
+            _oom_base = _oom_kill_count()  # (#311): OOM-confirmation baseline for _runner_exit_error below
+            proc = subprocess.Popen(['python3', os.path.join(HERE, 'run_job.py'), '--data', DATA, '--job-dir', jd],
+                                    stdout=logf, stderr=subprocess.STDOUT, start_new_session=True)
+            # (#311): make the job tree the cgroup OOM killer's
+            # preferred victim. Demonstrated on a scratch backend at
+            # a 384 MiB limit: without this the kernel killed the
+            # SERVER (container OOMKilled, exit 137) and every job
+            # with it. The runner and everything it spawns inherit
+            # the raised score; the server keeps its own.
+            try:
+                with open('/proc/%d/oom_score_adj' % proc.pid, 'w') as _of: _of.write('500')
             except Exception: pass
-        proc.wait(); logf.close()
-        with _jobs_lock: _procs.pop(jid, None)
-        # run_job.py writes the terminal status into status.json; adopt it
-        try:
-            final = json.load(open(os.path.join(jd, 'status.json')))
-            # (#297): a finished job never overwrites a 'cancelled'
-            # status -- the runner's 'done' is adopted only when no
-            # cancel is on record.
-            if final.get('status') in ('done', 'error') and rec.get('status') != 'cancelled': rec.update(final)
-            elif rec.get('status') != 'cancelled': rec['status'] = 'error'; rec['error'] = _runner_exit_error(proc.returncode, _oom_base)
-        except Exception:
-            if rec.get('status') != 'cancelled': rec['status'] = 'error'; rec['error'] = 'runner produced no status'
-        rec['finished'] = time.strftime('%Y-%m-%d %H:%M:%S'); _write_status(jid)
-        _prune_retention()
-        _job_queue.task_done()
+            # (#297): process registration and the cancel flag move
+            # under the same lock the cancel handler takes. A cancel
+            # that landed while Popen was starting found no process to
+            # kill and was then overwritten by the run's own status
+            # writes; re-check for it here and kill the process now.
+            with _jobs_lock:
+                _procs[jid] = proc
+                _pending_cancel = rec.get('status') == 'cancelled'
+            if _pending_cancel:
+                try: os.killpg(os.getpgid(proc.pid), 15)
+                except Exception: pass
+            proc.wait(); logf.close()
+            with _jobs_lock: _procs.pop(jid, None)
+            # run_job.py writes the terminal status into status.json; adopt it
+            try:
+                final = json.load(open(os.path.join(jd, 'status.json')))
+                # (#297): a finished job never overwrites a 'cancelled'
+                # status -- the runner's 'done' is adopted only when no
+                # cancel is on record.
+                if final.get('status') in ('done', 'error') and rec.get('status') != 'cancelled': rec.update(final)
+                elif rec.get('status') != 'cancelled': rec['status'] = 'error'; rec['error'] = _runner_exit_error(proc.returncode, _oom_base)
+            except Exception:
+                if rec.get('status') != 'cancelled': rec['status'] = 'error'; rec['error'] = 'runner produced no status'
+            rec['finished'] = time.strftime('%Y-%m-%d %H:%M:%S'); _write_status(jid)
+            _prune_retention()
+        except Exception as e:
+            # A job that already reached a terminal state keeps
+            # it (a retention failure after a completed run must
+            # not overwrite the run's own outcome), and a cancelled
+            # job stays cancelled; anything else is this job's
+            # failure, recorded with its reason.
+            if rec is not None and rec.get('status') not in ('done', 'error', 'cancelled', 'interrupted'):
+                with _jobs_lock:
+                    rec['status'] = 'error'
+                    rec['error'] = ('worker failed: %s: %s' % (type(e).__name__, e))[:300]
+                rec['finished'] = time.strftime('%Y-%m-%d %H:%M:%S')
+                try: _write_status(jid)
+                except Exception: pass
+        finally:
+            _job_queue.task_done()
+
+class _QueueFull(Exception):
+    # (#313): the pending-job queue is at its configured cap;
+    # the submission handlers map it to 429 + Retry-After.
+    pass
+
+_QUEUED_PER_WORKER_DEFAULT = 32  # fallback for a config.json written before the key existed
+_QUEUE_RETRY_AFTER_S = 5
+
+def _pending_cap():
+    # (#313): how many jobs may sit pending (queued, not yet
+    # running) before submissions are refused with 429.
+    # Configured per worker -- config max_queued_per_worker
+    # (default 32) times the worker count -- so the cap scales
+    # with max_concurrent_jobs exactly the way the memory limit
+    # does. 32 per worker queues two of the 16-job grid batches
+    # this server has carried, per worker, while still bounding
+    # the job dirs and the jobs table a submission flood can
+    # grow.
+    cfg = load_config()
+    workers = _WORKERS or max(1, min(64, int(cfg.get('max_concurrent_jobs', 1))))
+    try: per = int(cfg.get('max_queued_per_worker', _QUEUED_PER_WORKER_DEFAULT))
+    except (TypeError, ValueError): per = _QUEUED_PER_WORKER_DEFAULT
+    return max(1, per) * workers
+
+def _raise_if_queue_full():
+    cap = _pending_cap()
+    if _job_queue.qsize() >= cap:
+        raise _QueueFull('job queue is full: %d jobs pending (cap %d); try again later' % (_job_queue.qsize(), cap))
 
 def submit_job(board_bytes, pro_bytes, board_name, overrides, kind='route', dru_bytes=None):
     digest = hashlib.sha256(board_bytes + json.dumps(overrides or {}, sort_keys=True).encode()).hexdigest()
@@ -525,6 +615,7 @@ def submit_job(board_bytes, pro_bytes, board_name, overrides, kind='route', dru_
         for rec in _jobs.values():
             if rec.get('digest') == digest and rec.get('status') in ('queued', 'running') and rec.get('kind') == kind:
                 return rec['id'], True
+    _raise_if_queue_full()
     jid = uuid.uuid4().hex
     jd = job_dir(jid); os.makedirs(jd)
     with open(os.path.join(jd, 'input.kicad_pcb'), 'wb') as f: f.write(board_bytes)
@@ -535,9 +626,19 @@ def submit_job(board_bytes, pro_bytes, board_name, overrides, kind='route', dru_
     rec = {'id': jid, 'kind': kind, 'status': 'queued', 'board_name': board_name,
            'created': time.strftime('%Y-%m-%d %H:%M:%S'), 'digest': digest,
            'overrides': overrides or {}}
-    with _jobs_lock: _jobs[jid] = rec
+    with _jobs_lock:
+        # Re-check under the lock, with the insert and the put
+        # in the same critical section: the early check above
+        # keeps a refused submission from writing its board
+        # files; this one makes the cap exact under concurrent
+        # submissions (and removes the job dir it created).
+        try: _raise_if_queue_full()
+        except _QueueFull:
+            shutil.rmtree(jd, ignore_errors=True)
+            raise
+        _jobs[jid] = rec
+        _job_queue.put(jid)
     _write_status(jid)
-    _job_queue.put(jid)
     return jid, False
 
 # ------------------------------------------------------------- job preview (Phase 3)
@@ -553,6 +654,40 @@ def _preview_lock_for(jd):
         if lk is None:
             lk = threading.Lock(); _preview_locks[jd] = lk
         return lk
+# (#313): the per-job locks above serialize renders of ONE
+# board, but N boards still meant N concurrent 60 s kicad-cli
+# renders -- a preview poll storm could starve the job workers
+# of CPU. A global semaphore bounds concurrent renders
+# server-wide (the compose service is limited to 3 CPUs; two
+# renders leave room for the server and a running job), and a
+# failed render is negatively cached for a short TTL so
+# repeated polls of a broken board return the recorded failure
+# instead of re-rendering on every request.
+_PREVIEW_MAX_CONCURRENT_RENDERS = 2
+_preview_render_sem = threading.BoundedSemaphore(_PREVIEW_MAX_CONCURRENT_RENDERS)
+_PREVIEW_NEG_TTL_S = 30
+# (refs #313 review): a preview request may not queue behind
+# two 60 s renders indefinitely -- if no render slot frees
+# within this bound the answer is 503, not a hung request
+# thread. A busy answer is NOT negatively cached: the next
+# poll may find a free slot.
+_PREVIEW_ACQUIRE_TIMEOUT_S = 10
+_preview_neg = {}            # job dir -> (expires_monotonic, source key, status, error)
+_preview_neg_lock = threading.Lock()
+
+def _preview_neg_get(jd, key):
+    with _preview_neg_lock: ent = _preview_neg.get(jd)
+    if ent is not None and ent[1] == key and time.monotonic() < ent[0]:
+        return (ent[2], ent[3])
+    return None
+
+def _preview_neg_put(jd, key, err):
+    with _preview_neg_lock:
+        _preview_neg[jd] = (time.monotonic() + _PREVIEW_NEG_TTL_S, key, err[0], err[1])
+
+def _preview_neg_clear(jd):
+    with _preview_neg_lock: _preview_neg.pop(jd, None)
+
 _PREVIEW_LAYERS = 'F.Cu,In1.Cu,In2.Cu,In3.Cu,In4.Cu,In5.Cu,In6.Cu,B.Cu,F.SilkS,B.SilkS,Edge.Cuts'
 
 def _render_board_svg(board_path, out_path):
@@ -585,15 +720,24 @@ def _preview_svg_bytes(jd):
             try: fresh = json.load(open(meta_p)) == key
             except Exception: fresh = False
         if not fresh:
+            neg = _preview_neg_get(jd, key)
+            if neg is not None: return None, neg
             tmp = cache + '.tmp-%d' % os.getpid()
+            if not _preview_render_sem.acquire(timeout=_PREVIEW_ACQUIRE_TIMEOUT_S):
+                return None, (503, 'preview render busy: no render slot free within %ds' % _PREVIEW_ACQUIRE_TIMEOUT_S)
             try:
                 _render_board_svg(src, tmp)
                 os.replace(tmp, cache)
                 _atomic_write(meta_p, json.dumps(key).encode())
+                _preview_neg_clear(jd)
             except Exception as e:
                 try: os.unlink(tmp)
                 except OSError: pass
-                return None, (500, 'preview render failed: %s' % str(e)[:200])
+                err = (500, 'preview render failed: %s' % str(e)[:200])
+                _preview_neg_put(jd, key, err)
+                return None, err
+            finally:
+                _preview_render_sem.release()
     with open(cache, 'rb') as f: return f.read(), None
 
 # ------------------------------------------------------------- self-test
@@ -810,7 +954,7 @@ def _config_change_names(upd):
         for sec in ('llm', 'routing'):
             sub = upd.get(sec)
             if isinstance(sub, dict): names += ['%s.%s' % (sec, k) for k in sub]
-        for sec in ('allowed_hosts', 'retention', 'auth', 'max_concurrent_jobs'):
+        for sec in ('allowed_hosts', 'retention', 'auth', 'max_concurrent_jobs', 'max_queued_per_worker'):
             if sec in upd: names.append(sec)
     return ','.join(sorted(names))
 
@@ -1500,7 +1644,10 @@ class Handler(BaseHTTPRequestHandler):
                 _ov = req.get('overrides') or {}
                 if not isinstance(_ov, dict):
                     self._send(400, {'error': 'overrides must be a JSON object'}); return
-                jid, dup = submit_job(board, pro, req.get('board_name', 'board.kicad_pcb'), _ov, dru_bytes=dru)
+                try:
+                    jid, dup = submit_job(board, pro, req.get('board_name', 'board.kicad_pcb'), _ov, dru_bytes=dru)
+                except _QueueFull as e:
+                    self._send(429, {'error': str(e), 'retry_after': _QUEUE_RETRY_AFTER_S}, headers={'Retry-After': str(_QUEUE_RETRY_AFTER_S)}); return
                 self._send(200, {'job_id': jid, 'duplicate': dup}); return
             if path.startswith('/api/runs/') and path.endswith('/cancel'):
                 jid = path.split('/')[3]; rec = _jobs.get(jid)
@@ -1529,14 +1676,17 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(200, {'ok': True}); return
             if path == '/api/selftest/run':
                 ids = []
-                for f in sorted(os.listdir(selftest_dir())):
-                    if f.endswith('.kicad_pcb'):
-                        b = open(os.path.join(selftest_dir(), f), 'rb').read()
-                        pro = None
-                        pp = os.path.join(selftest_dir(), f.replace('.kicad_pcb', '.kicad_pro'))
-                        if os.path.exists(pp): pro = open(pp, 'rb').read()
-                        jid, _d = submit_job(b, pro, f, {'max_passes': 2}, kind='selftest')
-                        ids.append(jid)
+                try:
+                    for f in sorted(os.listdir(selftest_dir())):
+                        if f.endswith('.kicad_pcb'):
+                            b = open(os.path.join(selftest_dir(), f), 'rb').read()
+                            pro = None
+                            pp = os.path.join(selftest_dir(), f.replace('.kicad_pcb', '.kicad_pro'))
+                            if os.path.exists(pp): pro = open(pp, 'rb').read()
+                            jid, _d = submit_job(b, pro, f, {'max_passes': 2}, kind='selftest')
+                            ids.append(jid)
+                except _QueueFull as e:
+                    self._send(429, {'error': str(e), 'retry_after': _QUEUE_RETRY_AFTER_S}, headers={'Retry-After': str(_QUEUE_RETRY_AFTER_S)}); return
                 self._send(200, {'job_ids': ids}); return
             if path == '/api/selftest/record':
                 base = {}
@@ -1612,6 +1762,15 @@ def _user_cli(args):
     # Recovery CLI (Phase 1): python3 server.py user add <name>
     # [--role R] | user passwd <name> | user list | user disable
     # <name>. Passwords are read via getpass, never from argv.
+    # (refs #313 review): docker exec defaults to root now
+    # that the image has no USER directive. A root-run CLI
+    # rewrote users.json as root:root 0600; the server (uid
+    # 1001) could not read it, #285 failed every login closed,
+    # and the next server-side account write set the
+    # unreadable file aside and lost every other account.
+    # Drop to the server's uid BEFORE touching /data -- the
+    # entrypoint's drop, shared via docker/privdrop.py.
+    _privdrop.drop_privileges()
     import getpass
     store = auth_store()
     def _usage():

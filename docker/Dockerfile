@@ -35,7 +35,8 @@ COPY ai_router /opt/ai-router/ai_router
 COPY native /opt/ai-router/native
 RUN g++ -O2 -std=c++17 -ffp-contract=off -fno-fast-math -fPIC -shared \
       /opt/ai-router/native/astar_kernel.cpp -o /opt/ai-router/ai_router/_astar_kernel.so
-COPY docker/server.py docker/run_job.py docker/config_page.html docker/auth.py /opt/ai-router/
+COPY docker/server.py docker/run_job.py docker/config_page.html docker/auth.py docker/privdrop.py /opt/ai-router/
+COPY docker/entrypoint.py /opt/ai-router/entrypoint.py
 # Phase 2 (backend-ui): the new web UI's static tree (index.html,
 # app.js, app.css, vendored libraries) -- served at / and /static/*.
 COPY docker/web /opt/ai-router/web
@@ -56,10 +57,18 @@ ENV TRACEMAKER_REF=phase-2-end TRACEMAKER_COMMIT=598c4e51c2938eaf784a433afc2451a
 # non-pinned mismatch stays TOFU-refused.
 ENV TRACEMAKER_PINNED_SHA256=c6c2f89d34d713c2fada9168537728e6b15f024ad7647c3df4af62a3c14a7354
 EXPOSE 8731
-# v1.11.5 (#126): do not run as root; /data is the only writable
-# tree the service needs (job dirs, config, tracemaker installs).
-RUN useradd -m airuser && mkdir -p /data && chown airuser:airuser /data
-USER airuser
+# v1.11.5 (#126): the server does not run as root; /data is the
+# only writable tree the service needs (job dirs, config,
+# tracemaker installs). (#313): airuser's uid is PINNED to 1001
+# -- the production data tree is owned by it, and the
+# entrypoint below keys on it.
+RUN useradd -m --uid 1001 airuser && mkdir -p /data && chown airuser:airuser /data
+# (#313): no USER directive: the container starts as root so
+# the entrypoint can fix ownership of the /data bind mount
+# (which typically arrives owned by root or the host user),
+# then it drops to uid 1001 and execs the CMD -- the server
+# itself never runs as root.
+ENTRYPOINT ["/opt/ai-router/entrypoint.py"]
 HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
   CMD python3 -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8731/health', timeout=4)"
 CMD ["python3", "/opt/ai-router/server.py"]

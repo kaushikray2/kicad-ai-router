@@ -214,6 +214,23 @@ On first startup the backend creates:
 - Authentication token
 - Runtime directories
 
+#### Data directory ownership
+
+The server runs as a fixed user, `airuser`, uid **1001** --
+never as root. `/data` is a host directory bind-mounted into
+the container, and on a fresh deployment it is typically owned
+by root or by your host user, which the server could not
+write. The image's entrypoint handles this: the container
+starts as root, the entrypoint chowns `/data` and the subtrees
+the server itself uses (`config`, `runs`, `logs`, `tracemaker`,
+`selftest`) that are not already owned by uid 1001 -- anything
+else mounted there is logged and left untouched -- then drops
+to uid 1001
+and starts the server. A fresh data directory therefore works
+on first start with no manual step. (If you run the image
+with your own `--user`, the entrypoint cannot chown; run
+`sudo chown -R 1001:1001 <data dir>` on the host once instead.)
+
 The backend also includes built-in self-tests using public sample boards.
 
 Tests can be run through:
@@ -329,8 +346,8 @@ server.
   `<data>/config/config.json`) as proof of host access, then
   creates the first administrator.
 - *Recovery CLI* (works any time, from the host):
-  `docker exec ai-router-backend python3 /opt/ai-router/server.py user add|passwd|list|disable <name>`
-  -- the password is read from the terminal, never from argv.
+  `docker exec -u airuser ai-router-backend python3 /opt/ai-router/server.py user add|passwd|list|disable <name>`
+  -- the password is read from the terminal, never from argv. The CLI also drops to uid 1001 itself when started as root, so users.json always stays readable by the server.
 
 Admins manage users, sessions and the API token from the
 **Security** page; an admin-created or admin-reset account must
