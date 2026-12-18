@@ -18,7 +18,7 @@ Entries below are in a single descending order, newest first (the pre-version da
   a013f365683a14db9162172552e0315bb930fece), and
   TRACEMAKER_PINNED_SHA256 moves to the phase-4-end release
   tarball's sha256,
-  380190bc76b4e825835752c18662f16f794389165f6c7b41f8ea831773f2d246.
+  297f441339c06a75c999c6dbc00bd512669cf2a0bcee7d0f5b922b3ed7993444.
   Both generations report engine version 0.12.1; the archive
   hash is the build identity, as before. Owner ruling
   2026-12-18 (Phase 1 item 3 adoption): an accepted exception
@@ -39,6 +39,18 @@ Entries below are in a single descending order, newest first (the pre-version da
   proposed, NOT yet uploaded. Deployments keep fetching the
   engine from their configured TRACEMAKER_URL. Record:
   agent-runs/phase1-item3/RESULTS-ITEM3-ADOPT.md.
+- Hold round on the adoption (2026-12-18): the tarball was
+  rebuilt once to add the GPL-3.0 LICENSE text at its root
+  (the LICENSE file of the TraceMaker repo at the pinned
+  commit), which moved its sha256 to the value above before
+  anything was hosted; and the backend now warns when the
+  pinned engine build is not installed -- a startup
+  `TraceMaker WARNING` log line, `engine_pin_missing` on
+  /health, and a banner in both web UIs -- so a missed engine
+  upgrade (the configured URL still pointing at the previous
+  release's archive) no longer looks like a success. The
+  backend keeps running with the installed engine; the
+  warning is not a refusal.
 
 ## Unreleased -- KiCad base image (2026-12-14)
 

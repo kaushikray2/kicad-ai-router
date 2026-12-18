@@ -59,13 +59,17 @@ ENV AIR_DATA_DIR=/data AIR_PORT=8731
 # pin was phase-2-end, commit 598c4e51c2938eaf784a433afc2451a432652399.)
 # The tarball for this pin carries a PROVENANCE.txt in its root,
 # which the backend surfaces on /health next to the archive sha256.
+# It also carries the GPL-3.0 LICENSE text of the TraceMaker repo
+# at that commit. (PR #364 hold round, 2026-12-18: the tarball
+# was rebuilt once to add the LICENSE, before anything was
+# hosted; the pin below is the rebuilt tarball's sha256.)
 ENV TRACEMAKER_REF=phase-4-end TRACEMAKER_COMMIT=a013f365683a14db9162172552e0315bb930fece
 # v1.12.2 (#173): the pinned archive's sha256 -- the build identity
 # the version string cannot give (both engine generations report
 # 0.12.1). server.py trusts this hash in-band: bootstrap installs
 # it over a same-version install, and tm_update accepts it where a
 # non-pinned mismatch stays TOFU-refused.
-ENV TRACEMAKER_PINNED_SHA256=380190bc76b4e825835752c18662f16f794389165f6c7b41f8ea831773f2d246
+ENV TRACEMAKER_PINNED_SHA256=297f441339c06a75c999c6dbc00bd512669cf2a0bcee7d0f5b922b3ed7993444
 EXPOSE 8731
 # v1.11.5 (#126): the server does not run as root; /data is the
 # only writable tree the service needs (job dirs, config,
