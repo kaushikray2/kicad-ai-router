@@ -10,6 +10,36 @@ open-schematics) are named as published by their authors.
 
 Entries below are in a single descending order, newest first (the pre-version dated records from 2026-11-21 close the file).  The README-style sections that used to sit here (Install / Use / Modes / Honest limits) moved to the README appendix on 2026-11-25 (#149 D10).
 
+## Unreleased -- Phase 1 item 3: phase-4-end engine adoption (2026-12-18)
+
+- docker/Dockerfile: the pinned TraceMaker engine moves from
+  phase-2-end (commit 598c4e51c2938eaf784a433afc2451a432652399)
+  to phase-4-end (commit
+  a013f365683a14db9162172552e0315bb930fece), and
+  TRACEMAKER_PINNED_SHA256 moves to the phase-4-end release
+  tarball's sha256,
+  380190bc76b4e825835752c18662f16f794389165f6c7b41f8ea831773f2d246.
+  Both generations report engine version 0.12.1; the archive
+  hash is the build identity, as before. Owner ruling
+  2026-12-18 (Phase 1 item 3 adoption): an accepted exception
+  to 'gate triples equal or better' -- on the 22-board wider
+  A/B under KiCad 10.0.8 copper is 1,976 -> 1,987 (nearly all
+  via_dangling), against vias 2,946 -> 2,880 (-2.2%) and peak
+  memory max 20.48 -> 17.29 GiB (-16%); the Step 1 set
+  improved 14/10/355 -> 10/9/355. Carried regressions:
+  ThePurpleOne 2/2 -> 3/3 and the juniper GND refill split
+  (stays with F6). Both opt-in flags (finish_rip_walls,
+  pair_negotiate) stay off by default; the capability probe
+  and its phase-2-end tests are unchanged (a user-supplied
+  engine may still be phase-2-end). The phase-4-end tarball
+  was packaged once from the measured binary (sha256
+  17bd40107b51d084dd4aa338d05133ff3097d77d5a3c9bba22d5b6e3214974b2)
+  and is kept in the lane records; hosting as a GitHub
+  release on kaushikray2/TraceMaker at tag phase-4-end is
+  proposed, NOT yet uploaded. Deployments keep fetching the
+  engine from their configured TRACEMAKER_URL. Record:
+  agent-runs/phase1-item3/RESULTS-ITEM3-ADOPT.md.
+
 ## Unreleased -- KiCad base image (2026-12-14)
 
 - docker/Dockerfile.kicad-base (new): the KiCad layer of the
