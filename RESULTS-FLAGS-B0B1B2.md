@@ -1,6 +1,13 @@
 # Phase 1 item 3 - flag measurement B0 / B1 / B2 (RESULTS-FLAGS-B0B1B2)
 
-Measurement only; no product code changes. Run on the ML350 (192.168.1.192), serial, one run at a time behind the harness quiet gate. Question set by the owner after Step 2 merged: with the phase-4-end engine held fixed, what do the two opt-in engine flags --finish-rip-walls and --pair-negotiate buy, measured on the wideab board set under KiCad 10.0.9 - and did the KiCad 10.0.8 to 10.0.9 bump itself move the B0 baseline?
+Measurement only; no product code changes. Run on the ML350 (192.168.1.192), serial, one run at a time behind the harness quiet gate. Question set by the owner after Step 2 merged: with the phase-4-end engine held fixed, what do the two opt-in engine flags --finish-rip-walls and --pair-negotiate buy, measured on the wideab board set under KiCad 10.0.9 - and did the move from the 10.0.8 series (plugin aada014) to the 10.0.9 series (plugin 370b329) move the B0 baseline?
+
+## Errata (2026-12-18, owner-directed)
+
+Applied the same day on the records-b0b1b2 branch; the agent-runs original carries identical text.
+
+1. **Run return codes.** The Setup section as first written said "every run rc=0". Wrong: 66 of the 69 series runs have driver rc=0; the three Singularity runs (B0, B1, B2) have driver rc=124 - the `timeout 21600` wrapper in scripts/run_flags.sh - at walls of 44,848 / 44,608 / 44,754 s. Each still delivered a complete job (final gate and census on the delivered board), so the triples are complete-job results. Why the wrapper fired at ~44.7 ks rather than 21,600 s, and whether anything after delivery was cut off, is not recorded. Full treatment: RESULTS-FLAGS-DETAILS.md, correction 1. The Setup line is corrected in place.
+2. **Attribution.** The comparison section below originally framed the B0-vs-10.0.8 differences as a KiCad-bump question. The two series differ in plugin as well as KiCad: RESULTS-WIDEAB ran plugin aada014 under KiCad 10.0.8; this series ran plugin 370b329 under KiCad 10.0.9; #315 (tabu key, yield retry) and #316 (per-fault census, connectivity guard, stage budget) are among the plugin commits between them. The splits change (60 -> 67) cannot be assigned to the KiCad bump - the plugin changes are an equally open cause. Also, per the owner: B0 and B1 delivered identical triples on all 23 boards and B1 was a no-op, which is close to a repeat and argues against run-to-run noise; and the jamesturton movement is not established run-to-run variation (B0/B1 byte-identical there; it moved only under B2, where the flag also changed). The affected verdicts are rewritten in that sense.
 
 ## Setup (all verified before the series started)
 
@@ -11,7 +18,7 @@ Measurement only; no product code changes. Run on the ML350 (192.168.1.192), ser
 - **Configurations** (separate config homes phase1-item3/home-b0, home-b1, home-b2, each a copy of the wideab arm-B home): B0 = both flags off (the shipped defaults); B1 = finish_rip_walls true only; B2 = pair_negotiate true only.
 - **Pre-flight ON for every run:** through the image entrypoint, asserting the engine binary exists at the configured path and the loaded flag values match the config (b0 False/False, b1 True/False, b2 False/True); a failure aborts the run before timing. No PREFLIGHT-FAIL, ABORT or QUIET-TIMEOUT occurred anywhere in the series.
 - **Quiet gate** before every timed run (no foreign run container, no pytest process, load1 below 2.0). One standing exception, recorded: the idle local registry container air-local-registry (registry:2 on 127.0.0.1:5000, about 0% CPU, about 27 MiB) sits on the driver STANDING list; the load and pytest checks still gate real compute contention.
-- **Series window:** smoke 2026-12-15 04:21 UTC; series 2026-12-15 04:35 UTC to SERIES-DONE 2026-12-18 11:29 UTC (progress log clock is UTC). 69 series runs + 3 smoke runs, every run rc=0. Driver scripts/run_flags.sh with resume-skip; progress log flags/progress.log; walls and cgroup memory peaks come from that log.
+- **Series window:** smoke 2026-12-15 04:21 UTC; series 2026-12-15 04:35 UTC to SERIES-DONE 2026-12-18 11:29 UTC (progress log clock is UTC). 69 series runs + 3 smoke runs; 66 of the 69 series runs have driver rc=0 - the three Singularity runs are rc=124 and delivered complete jobs (errata note 1 above); all 3 smoke runs are rc=0. Driver scripts/run_flags.sh with resume-skip; progress log flags/progress.log; walls and cgroup memory peaks come from that log.
 - **Instruments:** final gate = last gate record in the delivered job ledger (the job named by the RESULT final_board line in run.log). Vias and fault counts = the independent census (kicad-cli DRC with zone refill on each delivered board, same image, sidecar staged; scripts/census_flags.py, results in flags/census.json). Per-run harvest in flags/harvest.json (scripts/harvest_flags.py).
 
 ## Flag-reach audit (the Step 2 validity check - PASS on all 72 runs)
@@ -136,7 +143,7 @@ No board moves on any measured term. All 23 boards have identical gate triples u
 
 ## via_dangling, separately
 
-**261 under B0, 261 under B1, 261 under B2** (22 boards; 263 with juniper, whose own count is 2 in all three configs). The per-board distribution is identical across the three configurations - top carriers: ANYB0DYTH3R3_OnBoard__4 62, harmalkar_satellite-prototype__2 61, sfast_ovc__7 45, the-flame-trench_Singularity__3 32, SK21_TemperatureMonitor__0 15. Neither flag touches the dangling-via population that carried the copper gap in the wider A/B. (Against 10.0.8 arm B at 253: the +8 sits on Singularity, 25 to 32, and ThePurpleOne, 11 to 12 - see the version comparison below.)
+**261 under B0, 261 under B1, 261 under B2** (22 boards; 263 with juniper, whose own count is 2 in all three configs). The per-board distribution is identical across the three configurations - top carriers: ANYB0DYTH3R3_OnBoard__4 62, harmalkar_satellite-prototype__2 61, sfast_ovc__7 45, the-flame-trench_Singularity__3 32, SK21_TemperatureMonitor__0 15. Neither flag touches the dangling-via population that carried the copper gap in the wider A/B. (Against 10.0.8 arm B at 253: the +8 sits on Singularity, 25 to 32, and ThePurpleOne, 11 to 12 - see the series comparison below.)
 
 ## Named case 1: ThePurpleOne_volumer__1 - the GND / USB1 pad 12 island
 
@@ -144,7 +151,7 @@ No board moves on any measured term. All 23 boards have identical gate triples u
 
 - All three configurations land on the same outcome: unconnected 3, splits_signal 3, splits_pour 0, copper 17, board vias 73, via_dangling 12. Delivered board shas differ; the outcomes do not.
 - The 3 residual unconnected items are item-identical in all three configs (census): net /rp2040/QSPI_SD0, U1 pad 5 to U2 pad 53; net /SWD, U2 pad 25 to J1 pad 1; net /RE1_A, U2 pad 2 to a track stub. **No GND item and no USB1 item appears in any config.**
-- Against the 10.0.8 arm-B final (unconnected 3, splits_signal 2, splits_pour 1 - the GND split holding the USB1 pad 12 island - copper 16, vias 65): the GND pour split is not present in any 10.0.9 final; a third signal split (QSPI_SD0) stands open instead, and net unconnected is unchanged at 3. So the island case reads closed at B0 under 10.0.9 - a version/run change on a knife-edge board, not a flag effect: B1 and B2 add exactly nothing on this board.
+- Against the 10.0.8 arm-B final (unconnected 3, splits_signal 2, splits_pour 1 - the GND split holding the USB1 pad 12 island - copper 16, vias 65): the GND pour split is not present in any 10.0.9 final; a third signal split (QSPI_SD0) stands open instead, and net unconnected is unchanged at 3. So the island case reads closed at B0 under 10.0.9 - a series-change (KiCad and/or plugin) or run outcome on a knife-edge board, not a flag effect: B1 and B2 add exactly nothing on this board. Which cause is unproven (RESULTS-FLAGS-DETAILS.md section 5).
 
 ## Named case 2: juniper - the refill GND split
 
@@ -152,18 +159,18 @@ No board moves on any measured term. All 23 boards have identical gate triples u
 
 All three configurations reproduce the Step 1 arm-B state exactly: unconnected 1, splits_pour 1 with split_pour_nets [GND], copper 33, board vias 127 (B0 and B1), via_dangling 2. The refill GND split survives --finish-rip-walls and --pair-negotiate alike. B2 additionally costs +3 vias (130) and 2.1x wall (645 s vs 313 s) for that same outcome; B1 wall is 318 s. Neither flag is a juniper fix; the case stays with the F6 line, where it was already named.
 
-## B0 against the 10.0.8 arm-B column - did the KiCad bump move anything?
+## B0 against the 10.0.8 arm-B column - what moved between the two series?
 
-**Verdict: nothing systematic at scale.**
+**Verdict: nothing systematic at scale - and none of the differences can be assigned to the KiCad bump alone (errata note 2: the plugin changed too, aada014 -> 370b329).**
 
 - Totals: completion 97.65% vs 97.62%; unconnected 76 vs 77; copper 1,989 vs 1,987; wall 93,364 s vs 96,877 s (-3.6%); peak memory max 17.31 vs 17.29 GiB.
 - 16 of 22 boards have identical gate triples across the version change, and 19 of 22 have an identical census fault-by-type profile.
 - The movement sits exactly on the boards already known to be outcome-variable, and it is mixed in sign: Singularity (splits 30 to 36, via_dangling 25 to 32, unconnected 44 to 42, copper 495 to 498, vias 588 to 592), RWeick (unconnected 12 to 13, vias 400 to 409), jamesturton (unconnected 8 to 9 - the knife-edge GND item above), ThePurpleOne (GND pour split out, QSPI_SD0 split in, copper +1, vias 65 to 73), offset by dbeinder (unconnected 7 to 6, splits 6 to 5) and mlab (copper 116 to 114, vias 70 to 64).
-- One honest limit: with one run per board per version, a version effect and run variance cannot be fully separated on the variable boards. Singularity under 10.0.9 gives identical triples in all three of its configs, so its shift against 10.0.8 is a different race outcome, not a per-flag mechanism. On the stable boards the version effect is exactly zero, and the aggregate deltas (splits +7, via_dangling +8, copper +2, unconnected -1) are inside the board-level variance the wideab series itself documented. B0 under 10.0.9 is a sound re-baseline of arm B.
+- One honest limit, widened by errata note 2: the two series differ in BOTH KiCad version (10.0.8 -> 10.0.9) and plugin (aada014 -> 370b329, including #315 and #316), so no per-board difference can be assigned to either cause from these records, and run variance is a third open cause on boards with a single 10.0.8 run. Against pure noise: B0 and B1 - effectively a repeat, since B1 changed no outcome anywhere - delivered identical triples on all 23 boards. On the stable boards the combined effect is exactly zero. B0 under 10.0.9 (plugin 370b329) is a sound re-baseline of arm B; what it is not is an isolated KiCad-bump measurement.
 
 ## Proposal
 
-**Adopt B0 - both flags stay off by default.** B1 (--finish-rip-walls) is a measured no-op on all 23 boards: not one gate term, fault count, via count or leg outcome moved, so there is nothing to buy. B2 (--pair-negotiate) nets to zero: its single outcome change (the jamesturton GND closure) is an item that also closed without the flag in the 10.0.8 run, so it cannot be credited to the flag, while its single cost (juniper +3 vias at 2.1x wall) is directly observed with the flag in argv; and neither flag closes either named case - ThePurpleOne is settled by the version change at B0 already, and juniper GND split survives both. Keep both flags as the opt-ins Step 2 shipped (they cost nothing when off and the probe machinery is proven), keep production on 1.10.2 as ruled, and do not spend more measurement on these two flags unless a future board set shows a rip-wall or pair-negotiation-shaped failure they plausibly address.
+**Adopt B0 - both flags stay off by default.** B1 (--finish-rip-walls) is a measured no-op on all 23 boards: not one gate term, fault count, via count or leg outcome moved, so there is nothing to buy. B2 (--pair-negotiate) nets to zero: its single outcome change (the jamesturton GND closure) is an item that also closed without the flag in the 10.0.8 run, so it cannot be credited to the flag, while its single cost (juniper +3 vias at 2.1x wall) is directly observed with the flag in argv; and neither flag closes either named case - ThePurpleOne is settled at B0 already (which of the series changes settled it is unproven), and juniper GND split survives both. Keep both flags as the opt-ins Step 2 shipped (they cost nothing when off and the probe machinery is proven), keep production on 1.10.2 as ruled, and do not spend more measurement on these two flags unless a future board set shows a rip-wall or pair-negotiation-shaped failure they plausibly address.
 
 ## Artefacts
 
