@@ -10,6 +10,48 @@ open-schematics) are named as published by their authors.
 
 Entries below are in a single descending order, newest first (the pre-version dated records from 2026-11-21 close the file).  The README-style sections that used to sit here (Install / Use / Modes / Honest limits) moved to the README appendix on 2026-11-25 (#149 D10).
 
+## Unreleased -- Phase 1 item 3: phase-4-end engine adoption (2026-12-18)
+
+- docker/Dockerfile: the pinned TraceMaker engine moves from
+  phase-2-end (commit 598c4e51c2938eaf784a433afc2451a432652399)
+  to phase-4-end (commit
+  a013f365683a14db9162172552e0315bb930fece), and
+  TRACEMAKER_PINNED_SHA256 moves to the phase-4-end release
+  tarball's sha256,
+  297f441339c06a75c999c6dbc00bd512669cf2a0bcee7d0f5b922b3ed7993444.
+  Both generations report engine version 0.12.1; the archive
+  hash is the build identity, as before. Owner ruling
+  2026-12-18 (Phase 1 item 3 adoption): an accepted exception
+  to 'gate triples equal or better' -- on the 22-board wider
+  A/B under KiCad 10.0.8 copper is 1,976 -> 1,987 (nearly all
+  via_dangling), against vias 2,946 -> 2,880 (-2.2%) and peak
+  memory max 20.48 -> 17.29 GiB (-16%); the Step 1 set
+  improved 14/10/355 -> 10/9/355. Carried regressions:
+  ThePurpleOne 2/2 -> 3/3 and the juniper GND refill split
+  (stays with F6). Both opt-in flags (finish_rip_walls,
+  pair_negotiate) stay off by default; the capability probe
+  and its phase-2-end tests are unchanged (a user-supplied
+  engine may still be phase-2-end). The phase-4-end tarball
+  was packaged once from the measured binary (sha256
+  17bd40107b51d084dd4aa338d05133ff3097d77d5a3c9bba22d5b6e3214974b2)
+  and is kept in the lane records; hosting as a GitHub
+  release on kaushikray2/TraceMaker at tag phase-4-end is
+  proposed, NOT yet uploaded. Deployments keep fetching the
+  engine from their configured TRACEMAKER_URL. Record:
+  agent-runs/phase1-item3/RESULTS-ITEM3-ADOPT.md.
+- Hold round on the adoption (2026-12-18): the tarball was
+  rebuilt once to add the GPL-3.0 LICENSE text at its root
+  (the LICENSE file of the TraceMaker repo at the pinned
+  commit), which moved its sha256 to the value above before
+  anything was hosted; and the backend now warns when the
+  pinned engine build is not installed -- a startup
+  `TraceMaker WARNING` log line, `engine_pin_missing` on
+  /health, and a banner in both web UIs -- so a missed engine
+  upgrade (the configured URL still pointing at the previous
+  release's archive) no longer looks like a success. The
+  backend keeps running with the installed engine; the
+  warning is not a refusal.
+
 ## Unreleased -- KiCad base image (2026-12-14)
 
 - docker/Dockerfile.kicad-base (new): the KiCad layer of the

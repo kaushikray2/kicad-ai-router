@@ -57,9 +57,9 @@ leg-result.json, so the _run_leg case asserts the record survives
 the JSON round-trip the race path makes.
 
 Hold round (owner review): the flags exist only on the
-phase-4-end engine; the phase-2-end engine the shipped image
-installs REJECTS them (exit 2, 'argument was not expected',
-measured 2026-12-14) and both generations report 0.12.1, so
+phase-4-end engine; the phase-2-end engine (the shipped pin
+until the phase-4-end adoption of 2026-12-18) REJECTS them
+(exit 2, 'argument was not expected', measured 2026-12-14) and both generations report 0.12.1, so
 route_flags now gates each ticked flag on a capability probe of
 the binary itself (engine_run.engine_flag_support: one
 `route --help` per binary, cached by path + sha256). A ticked

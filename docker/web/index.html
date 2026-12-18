@@ -205,6 +205,14 @@ SPDX-License-Identifier: GPL-3.0-or-later
         </div>
       </div>
 
+      <!-- PR #364 hold round: /health's engine_pin_missing -- the pinned engine build is not installed, so a missed engine upgrade must not look like success. -->
+      <div x-cloak x-show="health.engine_pin_missing">
+        <div class="alert alert-warning d-flex align-items-center gap-2" role="alert">
+          <svg class="bi"><use href="#i-exclamation-triangle-fill"/></svg>
+          <span><strong>Pinned engine build not installed.</strong> This backend is running a different TraceMaker build than the one this release pins -- an engine upgrade was likely missed. Set <code>TRACEMAKER_URL</code> to the pinned release archive and restart (README: Upgrading the engine).</span>
+        </div>
+      </div>
+
       <!-- Dashboard -->
       <section x-cloak x-show="section === 'dashboard'" aria-label="Dashboard">
         <h2 class="h5 mb-3">Dashboard</h2>

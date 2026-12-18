@@ -286,6 +286,62 @@ def tm_bootstrap_url(cfg):
         return os.environ.get('TRACEMAKER_URL', '') or cfg.get('tracemaker', {}).get('url', '')
     return cfg.get('tracemaker', {}).get('url', '') or os.environ.get('TRACEMAKER_URL', '')
 
+def _url_for_log(url):
+    # A download URL can carry credentials (userinfo) or a signed
+    # query string; neither may reach a log line. Keep scheme,
+    # host and path only. A bare local path has neither by
+    # construction and is returned as-is.
+    if not url: return ''
+    try:
+        p = urlparse(url)
+        if not p.scheme: return p.path
+        host = p.hostname or ''
+        if p.port: host = '%s:%d' % (host, p.port)
+        return '%s://%s%s' % (p.scheme, host, p.path)
+    except Exception:
+        return '(unparseable URL)'
+
+def _tm_pin_missing_warning(cfg, url, download_error=None):
+    # PR #364 hold round: after the startup bootstrap, a pinned
+    # build that is STILL not installed must not look like a
+    # success. The bootstrap line prints 'installed 0.12.1' for
+    # ANY archive the configured URL serves, both engine
+    # generations report version 0.12.1, and docker-compose ships
+    # TRACEMAKER_URL empty (so the URL stored by the previous
+    # release rules) -- an ordinary upgrade therefore re-installs
+    # the old engine on every restart, silently. This one plain
+    # warning names the pin, what is actually installed and the
+    # URL that was used. It is a warning only: the backend keeps
+    # running with the installed engine, a deliberately chosen
+    # engine is not rejected, and the TOFU hash rules are
+    # unchanged. Returns the warning text, or None when the
+    # pinned install is present (or no pin is configured).
+    if not tm_pinned_install_missing(cfg):
+        return None
+    pin = tm_pinned_sha()
+    tag = os.environ.get('TRACEMAKER_REF', '').strip() or 'the pinned release'
+    inst = tm_selected_sha256(cfg)
+    if inst:
+        inst_txt = 'installed engine archive sha256 %s' % inst
+    elif tm_versions():
+        inst_txt = 'the installed engine archive sha256 is not recorded'
+    else:
+        inst_txt = 'no engine is installed'
+    if url:
+        url_txt = 'bootstrap URL was %s' % _url_for_log(url)
+        if download_error is not None:
+            url_txt += ' and the download failed (see the bootstrap failure above)'
+    else:
+        url_txt = 'no bootstrap URL is configured'
+    msg = ('TraceMaker WARNING: the pinned engine build is NOT installed: '
+           'this release pins %s (archive sha256 %s); %s; %s. '
+           'Set TRACEMAKER_URL to the pinned release archive so the pinned '
+           'build is installed at startup; until then the backend keeps '
+           'running with the installed engine.'
+           % (tag, pin[:12], inst_txt, url_txt))
+    print(msg, flush=True)
+    return msg
+
 def tm_provenance_for(version):
     if not version: return ''
     try:
@@ -1306,6 +1362,7 @@ class Handler(BaseHTTPRequestHandler):
                                  'tracemaker_selected_sha256': tm_selected_sha256(cfg),
                                  'tracemaker_provenance': tm_provenance(cfg),
                                  'engine_flag_support': tm_flag_support(cfg),  # Step 2 hold round: {finish_rip_walls, pair_negotiate} booleans for the selected engine, or None when unprobeable
+                                 'engine_pin_missing': tm_pinned_install_missing(cfg),  # PR #364 hold round: True when a pinned engine build is configured but not installed (a missed upgrade); False when the pin is installed, and False when no pin is configured (no pinned install to be missing)
                                  'queue_depth': _job_queue.qsize(),
                                  'jobs_running': sum(1 for r in _jobs_snapshot() if r.get('status') == 'running')})
                 return
@@ -1923,11 +1980,19 @@ def main():
         # different build reporting the same version string as the
         # pin, which the empty-volume test alone would keep forever.
         url = tm_bootstrap_url(cfg)
+        dl_error = None
         if url:
             try:
                 r = tm_update(url); print('TraceMaker bootstrap: installed %s' % r['version'], flush=True)
             except Exception as e:
+                dl_error = e
                 print('TraceMaker bootstrap failed: %s' % e, flush=True)
+        # PR #364 hold round: re-check against a RELOADED config
+        # (tm_update saves its own) -- if the pinned build is
+        # still not installed, the 'installed 0.12.1' line above
+        # was the old engine, and that must not read as success.
+        cfg = load_config()
+        _tm_pin_missing_warning(cfg, url, dl_error)
     nworkers = max(1, min(64, int(cfg.get('max_concurrent_jobs', 1))))  # ceiling 64 (was 8, 2026-11-22): config is the knob
     _WORKERS = nworkers
     for _ in range(nworkers):
