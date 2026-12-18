@@ -135,6 +135,14 @@ The backend fetches TraceMaker from the configured URL (`TRACEMAKER_URL` or the 
 
 For the best results, use the forked TraceMaker from https://github.com/kaushikray2/TraceMaker -- that fork is the engine this plugin is developed and tested against.
 
+#### Upgrading the engine
+
+Each backend release pins one TraceMaker build by archive sha256. The engine's version string does **not** change between builds -- two different builds both report `0.12.1` -- so the pin, not the version, is what identifies the build a release runs.
+
+When you upgrade the backend, the download URL has to move with the pin: set `TRACEMAKER_URL` to the new release's archive. If the URL still points at the previous release's archive, the old engine is re-installed on every restart and the pinned build is never installed. The startup log prints `TraceMaker bootstrap: installed 0.12.1` either way, because that line names the version, not the build.
+
+To confirm an upgrade worked, check `/health`: `tracemaker_provenance` shows the installed build's tag and commit, and `engine_pin_missing` is `false`. If the pinned build is not installed, the backend logs a `TraceMaker WARNING: the pinned engine build is NOT installed` line at startup, `/health` reports `engine_pin_missing: true`, and both web UIs show a warning banner. The backend keeps running with the installed engine in that state -- the warning exists so a missed upgrade does not look like a success.
+
 ### For AI mode
 
 Any OpenAI-compatible API endpoint.
