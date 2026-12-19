@@ -18,7 +18,7 @@ Entries below are in a single descending order, newest first (the pre-version da
   a013f365683a14db9162172552e0315bb930fece), and
   TRACEMAKER_PINNED_SHA256 moves to the phase-4-end release
   tarball's sha256,
-  297f441339c06a75c999c6dbc00bd512669cf2a0bcee7d0f5b922b3ed7993444.
+  3e28f5fa9b15924d93cd8a4b8dc16c3958cf3a8e250d5ca72e3d3a1c363c9c51.
   Both generations report engine version 0.12.1; the archive
   hash is the build identity, as before. Owner ruling
   2026-12-18 (Phase 1 item 3 adoption): an accepted exception
@@ -51,6 +51,18 @@ Entries below are in a single descending order, newest first (the pre-version da
   release's archive) no longer looks like a success. The
   backend keeps running with the installed engine; the
   warning is not a refusal.
+- Hold round 2 on the adoption (2026-12-19): the tarball was
+  rebuilt one final time to add NOTICE (byte-identical to the
+  TraceMaker repo at the pinned commit: the GPL section 7
+  additional permission for linking NVIDIA's CUDA runtime
+  and the third-party library credits) beside LICENSE, with
+  every tar member owned by root/0, which moved its sha256
+  to the value above; nothing is hosted yet. The four
+  file://-URL bootstrap tests that cannot run on native
+  Windows (they build file:// + a Windows path, which the
+  Linux-only server cannot parse -- a test-setup limit, not
+  a server fault) are now skipped there with that reason;
+  they still run on Linux.
 
 ## Unreleased -- KiCad base image (2026-12-14)
 
