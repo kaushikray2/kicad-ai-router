@@ -32,10 +32,28 @@ both generations report 0.12.1. _tm_pin_missing_warning names
 the pin, the installed hash and the (sanitised) URL used, or
 says no URL is configured / the download failed; /health
 serialises the same check as engine_pin_missing.
+PR #364 hold round 2: the four tests that build file:// URLs
+from local paths are skipped on Windows -- there the path is a
+Windows path, which the Linux-only server cannot parse (a
+test-setup limit, not a server fault).
 Run: python3 tests/test_tm_pinned_bootstrap.py"""
-import contextlib, hashlib, importlib.machinery, importlib.util, io, os, shutil, tarfile, tempfile
+import contextlib, hashlib, importlib.machinery, importlib.util, io, os, shutil, sys, tarfile, tempfile
 
 ROOT = os.path.join(os.path.dirname(__file__), '..')
+
+class _Skip(Exception):
+    pass
+
+def _skip(reason):
+    try:
+        import pytest
+        pytest.skip(reason)
+    except ImportError:
+        raise _Skip(reason)
+
+def _skip_file_url_on_windows():
+    if sys.platform.startswith('win'):
+        _skip('builds file:// + a Windows path, which the Linux-only server cannot parse')
 
 def _fake_tarball(path, marker, provenance=None):
     exe = '#!/bin/sh\necho "tracemaker 0.12.1 (%s)"\n' % marker
@@ -77,6 +95,7 @@ def _scenario():
     return srv, data, old_tb, pin_tb, pin_sha
 
 def test_bootstrap_url_prefers_env_when_pin_missing():
+    _skip_file_url_on_windows()
     srv, data, old_tb, pin_tb, pin_sha = _scenario()
     cfg = srv.load_config()
     assert srv.tm_pinned_install_missing(cfg) is True
@@ -89,6 +108,7 @@ def test_bootstrap_url_prefers_env_when_pin_missing():
     assert 'phase-2-end' in srv.tm_provenance(cfg)
 
 def test_pinned_install_selects_its_version():
+    _skip_file_url_on_windows()
     srv, data, old_tb, pin_tb, pin_sha = _scenario()
     _install_tree(data, '0.11.0', 'fake-older')
     cfg = srv.load_config()
@@ -126,6 +146,7 @@ def _capture(fn, *a):
     return r, buf.getvalue()
 
 def test_pin_missing_old_url_warns():
+    _skip_file_url_on_windows()
     os.environ['TRACEMAKER_REF'] = 'phase-4-end'
     srv, data, old_tb, pin_tb, pin_sha = _scenario_no_env_url()
     cfg = srv.load_config()
@@ -164,6 +185,7 @@ def test_pin_missing_failed_download_warns():
     assert 'secret' not in msg and 'do-not-log' not in msg
 
 def test_pin_installed_no_warning():
+    _skip_file_url_on_windows()
     srv, data, old_tb, pin_tb, pin_sha = _scenario()
     cfg = srv.load_config()
     srv.tm_update(srv.tm_bootstrap_url(cfg))
