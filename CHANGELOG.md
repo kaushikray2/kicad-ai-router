@@ -34,10 +34,13 @@ Entries below are in a single descending order, newest first (the pre-version da
   engine may still be phase-2-end). The phase-4-end tarball
   was packaged once from the measured binary (sha256
   17bd40107b51d084dd4aa338d05133ff3097d77d5a3c9bba22d5b6e3214974b2)
-  and is kept in the lane records; hosting as a GitHub
-  release on kaushikray2/TraceMaker at tag phase-4-end is
-  proposed, NOT yet uploaded. Deployments keep fetching the
-  engine from their configured TRACEMAKER_URL. Record:
+  and is kept in the lane records. It was published on
+  2026-12-26 (UTC) as a GitHub release on kaushikray2/TraceMaker
+  at the existing tag phase-4-end, with the third-party
+  licence texts as a separate file:
+  https://github.com/kaushikray2/TraceMaker/releases/download/phase-4-end/tracemaker-0.12.1-linux-x86_64.tar.gz
+  Deployments keep fetching the engine from their configured
+  TRACEMAKER_URL, so an upgrade must point it there. Record:
   agent-runs/phase1-item3/RESULTS-ITEM3-ADOPT.md.
 - Hold round on the adoption (2026-12-18): the tarball was
   rebuilt once to add the GPL-3.0 LICENSE text at its root
@@ -57,7 +60,7 @@ Entries below are in a single descending order, newest first (the pre-version da
   additional permission for linking NVIDIA's CUDA runtime
   and the third-party library credits) beside LICENSE, with
   every tar member owned by root/0, which moved its sha256
-  to the value above; nothing is hosted yet. The four
+  to the value above, before anything was hosted. The four
   file://-URL bootstrap tests that cannot run on native
   Windows (they build file:// + a Windows path, which the
   Linux-only server cannot parse -- a test-setup limit, not
