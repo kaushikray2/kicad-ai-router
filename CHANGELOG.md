@@ -10,6 +10,28 @@ open-schematics) are named as published by their authors.
 
 Entries below are in a single descending order, newest first (the pre-version dated records from 2026-11-21 close the file).  The README-style sections that used to sit here (Install / Use / Modes / Honest limits) moved to the README appendix on 2026-11-25 (#149 D10).
 
+## Unreleased -- native kernel fails safely (2026-12-26)
+
+- Running out of memory in the native A* kernel no longer crashes the
+  worker or corrupts its memory: it frees its workspace and the Python
+  search answers instead (refs #318). After a very large window, that
+  workspace is also released once searches are small again.
+- A library that gives a wrong answer to a small known search is
+  refused when it loads.
+- Every run records whether the native kernel was used (native_kernel
+  in the ledger and in the job's status.json), and /health reports it.
+  Without it results are the same but repair steps are much slower and
+  can hit their time limits. The plugin package ships no native
+  library, so local desktop runs report "python".
+- The native grid stamper is on by default on glibc only: elsewhere the
+  C library can differ from Python on an exact tie.
+- Negative or very large search budgets, and invalid coordinates, now
+  behave as in the Python code.
+- The kernel tests show as skipped when they can't run, and fail if the
+  kernel didn't answer; before, they passed without a kernel.
+- Mapone AUTO is byte-identical (2bb6cbd0..., KiCad 10.0.9); same speed
+  and same answers on 18 large searches.
+
 ## Unreleased -- DRC counts at KiCad's report limit (2026-12-26)
 
 - KiCad stops listing a violation type at 199 items (499 for clearance

@@ -544,6 +544,10 @@ def _report_only_census(name, fn, *args):
         return None, err
 
 
+def _kernel_status():
+    if astar_kernel is None: return {'search': 'python', 'stamp': 'python', 'reason': 'module missing'}
+    return astar_kernel.status()
+
 def cmd_summary(board_path, fast=False):
     b = pcbnew.LoadBoard(board_path)
     refill(b)
@@ -675,7 +679,7 @@ def cmd_summary(board_path, fast=False):
                 'vias': len([t for t in tracks if t.Type() == pcbnew.PCB_VIA_T]),
                 'wirelength_mm': round(sum(mm(t.GetLength()) for t in tracks if t.Type() != pcbnew.PCB_VIA_T), 1),
                 'tracks_by_layer': tracks_by_layer, 'track_length_by_layer': {k: round(v, 1) for k, v in track_length_by_layer.items()}, 'tracks_by_layer_net': tracks_by_layer_net, 'pour_layers': pour_layers,
-                'footprints': len(list(b.GetFootprints())), 'locked_items': locked_items, 'free_vias': free_vias, 'via_on_pad': via_on_pad}
+                'footprints': len(list(b.GetFootprints())), 'locked_items': locked_items, 'free_vias': free_vias, 'via_on_pad': via_on_pad, 'native_kernel': _kernel_status()}
         if _sk_items is not None: _res['skeleton_intrusions'] = _sk_items; _res['skeleton_intrusion_mm'] = _sk_mm
         if _ps is not None: _res['pour_stranded'] = _ps[0]; _res['pour_stranded_total'] = _ps[1]
         if _ps_err is not None: _res['pour_stranded_error'] = _ps_err
@@ -731,7 +735,7 @@ def cmd_summary(board_path, fast=False):
             'vias': len([t for t in tracks if t.Type() == pcbnew.PCB_VIA_T]),
             'wirelength_mm': round(sum(mm(t.GetLength()) for t in tracks if t.Type() != pcbnew.PCB_VIA_T), 1),
             'tracks_by_layer': tracks_by_layer, 'track_length_by_layer': {k: round(v, 1) for k, v in track_length_by_layer.items()}, 'tracks_by_layer_net': tracks_by_layer_net, 'pour_layers': pour_layers,
-            'footprints': len(list(b.GetFootprints())), 'locked_items': locked_items, 'free_vias': free_vias, 'via_on_pad': via_on_pad}
+            'footprints': len(list(b.GetFootprints())), 'locked_items': locked_items, 'free_vias': free_vias, 'via_on_pad': via_on_pad, 'native_kernel': _kernel_status()}
     if _sk_items is not None: _res['skeleton_intrusions'] = _sk_items; _res['skeleton_intrusion_mm'] = _sk_mm
     if _ps is not None: _res['pour_stranded'] = _ps[0]; _res['pour_stranded_total'] = _ps[1]
     if _ps_err is not None: _res['pour_stranded_error'] = _ps_err

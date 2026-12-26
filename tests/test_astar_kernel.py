@@ -28,11 +28,18 @@ the .so missing, Grid.astar must behave exactly as before.
 Run: python3 tests/test_astar_kernel.py  (needs pcbnew; builds the
 .so with g++ into a temp dir when the package copy is absent, and
 skips cleanly when neither is possible)"""
-import os, subprocess, sys, tempfile
+import os, shutil, subprocess, sys, tempfile
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', 'ai_router'))
 
 _PKG_SO = os.path.join(os.path.dirname(__file__), '..', 'ai_router', '_astar_kernel.so')
 _CPP = os.path.join(os.path.dirname(__file__), '..', 'native', 'astar_kernel.cpp')
+
+
+def _skip(why):
+    # Under pytest a skip must show as one (#318): a printed line
+    # counted as a pass, so these tests passed with no kernel at all.
+    if 'pytest' in sys.modules: sys.modules['pytest'].skip(why)
+    print('SKIP ' + why)
 
 
 def _ensure_kernel(ak):
@@ -40,18 +47,17 @@ def _ensure_kernel(ak):
     .so into a temp dir when the package copy is absent."""
     if ak.available():
         return True
-    if os.path.isfile(_PKG_SO):
-        return False  # present but unloadable — a real failure elsewhere
-    try:
-        out = os.path.join(tempfile.mkdtemp(prefix='air-astar-'), '_astar_kernel.so')
-        subprocess.run(['g++', '-O2', '-std=c++17', '-ffp-contract=off',
-                        '-fno-fast-math', '-fPIC', '-shared', _CPP, '-o', out],
-                       check=True, capture_output=True, timeout=120)
-    except Exception:
+    assert not os.path.isfile(_PKG_SO), ak.status()  # present but unusable
+    if not shutil.which('g++'):
         return False
+    out = os.path.join(tempfile.mkdtemp(prefix='air-astar-'), '_astar_kernel.so')
+    subprocess.run(['g++', '-O2', '-std=c++17', '-ffp-contract=off',
+                    '-fno-fast-math', '-fPIC', '-shared', _CPP, '-o', out],
+                   check=True, capture_output=True, timeout=120)
     os.environ['AIR_ASTAR_KERNEL_SO'] = out
     ak.reset_for_tests()
-    return ak.available()
+    assert ak.available(), ak.status()
+    return True
 
 
 def _grid(np, w, nx, ny, nl, lfac=None):
@@ -68,7 +74,13 @@ def _grid(np, w, nx, ny, nl, lfac=None):
 def _both(np, w, ak, g, blocked, via_block, sxy, gxy, sl, gl, extra=(), max_pops=None):
     os.environ.pop('AIR_ASTAR_KERNEL', None)
     ak.reset_for_tests()
-    rk = g.astar(blocked, via_block, sxy, gxy, sl, gl, extra_layers=extra, max_pops=max_pops)
+    real, answers = ak.try_search, []
+    def spy(*a):
+        r = real(*a); answers.append(r is not None); return r
+    ak.try_search = spy
+    try: rk = g.astar(blocked, via_block, sxy, gxy, sl, gl, extra_layers=extra, max_pops=max_pops)
+    finally: ak.try_search = real
+    assert all(answers), 'the kernel did not answer'  # Python against itself proves nothing
     os.environ['AIR_ASTAR_KERNEL'] = '0'
     ak.reset_for_tests()
     try:
@@ -86,9 +98,9 @@ def test_kernel_identity_synthetic():
         import worker as w
         import astar_kernel as ak
     except Exception:
-        print('SKIP astar kernel identity: no pcbnew'); return
+        _skip('astar kernel identity: no pcbnew'); return
     if not _ensure_kernel(ak):
-        print('SKIP astar kernel identity: kernel unavailable'); return
+        _skip('astar kernel identity: kernel unavailable'); return
     cases = []
     # open grids: maximal equal-cost tie pressure, 1/2/4 layers,
     # same-layer, via-required and multi-start/multi-goal forms
@@ -149,7 +161,7 @@ def test_kernel_fallback_paths():
         import worker as w
         import astar_kernel as ak
     except Exception:
-        print('SKIP astar kernel fallback: no pcbnew'); return
+        _skip('astar kernel fallback: no pcbnew'); return
     g = _grid(np, w, 12, 12, 2)
     b = np.zeros((2, 12, 12), dtype=bool); vb = np.zeros((12, 12), dtype=bool)
     saved = {k: os.environ.get(k) for k in ('AIR_ASTAR_KERNEL', 'AIR_ASTAR_KERNEL_SO')}
@@ -185,9 +197,9 @@ def test_kill_switch_takes_effect_without_reset():
         import pcbnew  # noqa: F401
         import astar_kernel as ak
     except Exception:
-        print('SKIP kill switch: no pcbnew'); return
+        _skip('kill switch: no pcbnew'); return
     if not _ensure_kernel(ak):
-        print('SKIP kill switch: kernel unavailable'); return
+        _skip('kill switch: kernel unavailable'); return
     saved = os.environ.get('AIR_ASTAR_KERNEL')
     try:
         os.environ.pop('AIR_ASTAR_KERNEL', None)
@@ -214,7 +226,7 @@ def test_candidates_carry_platform_library_names():
     try:
         import astar_kernel as ak
     except Exception:
-        print('SKIP candidates: no astar_kernel'); return
+        _skip('candidates: no astar_kernel'); return
     saved = os.environ.pop('AIR_ASTAR_KERNEL_SO', None)
     saved_name, saved_platform = os.name, sys.platform
     try:
@@ -242,9 +254,9 @@ def test_max_pops_beyond_32_bits():
         import worker as w
         import astar_kernel as ak
     except Exception:
-        print('SKIP max_pops int64: no pcbnew'); return
+        _skip('max_pops int64: no pcbnew'); return
     if not _ensure_kernel(ak):
-        print('SKIP max_pops int64: kernel unavailable'); return
+        _skip('max_pops int64: kernel unavailable'); return
     g = _grid(np, w, 30, 30, 2)
     b = np.zeros((2, 30, 30), dtype=bool); vb = np.zeros((30, 30), dtype=bool)
     rk, rp = _both(np, w, ak, g, b, vb, (0.1, 0.1), (2.8, 2.8), (0,), (1,), max_pops=2 ** 33)
@@ -306,9 +318,9 @@ def test_kernel_workspace_back_to_back():
         import worker as w
         import astar_kernel as ak
     except Exception:
-        print('SKIP workspace back-to-back: no pcbnew'); return
+        _skip('workspace back-to-back: no pcbnew'); return
     if not _ensure_kernel(ak):
-        print('SKIP workspace back-to-back: kernel unavailable'); return
+        _skip('workspace back-to-back: kernel unavailable'); return
     seq = []
     g = _grid(np, w, 60, 55, 3)
     r = np.random.default_rng(11)
@@ -344,11 +356,11 @@ def test_kernel_multi_xy_goals():
         import numpy as np
         import astar_kernel as ak
     except Exception:
-        print('SKIP multi-xy goals: no numpy/astar_kernel'); return
+        _skip('multi-xy goals: no numpy/astar_kernel'); return
     saved = os.environ.pop('AIR_ASTAR_KERNEL', None)
     try:
         if not _ensure_kernel(ak):
-            print('SKIP multi-xy goals: kernel unavailable'); return
+            _skip('multi-xy goals: kernel unavailable'); return
         nl, ny, nx = 3, 24, 24
         r = np.random.default_rng(7)
         b = r.random((nl, ny, nx)) < 0.2; vb = r.random((ny, nx)) < 0.05
@@ -382,9 +394,9 @@ def test_kernel_goal_mask_layer_boundary():
         import worker as w
         import astar_kernel as ak
     except Exception:
-        print('SKIP goal mask boundary: no pcbnew'); return
+        _skip('goal mask boundary: no pcbnew'); return
     if not _ensure_kernel(ak):
-        print('SKIP goal mask boundary: kernel unavailable'); return
+        _skip('goal mask boundary: kernel unavailable'); return
     for nl, gl in ((64, (63,)), (64, (0, 63)), (65, (64,)), (65, (0, 64))):
         g = _grid(np, w, 10, 10, nl)
         b = np.zeros((nl, 10, 10), dtype=bool); vb = np.zeros((10, 10), dtype=bool)

@@ -110,6 +110,12 @@ thread_local std::vector<std::uint32_t> g_bstamp;
 thread_local std::vector<std::uint32_t> g_gstamp;
 thread_local std::uint32_t g_gen = 0;
 thread_local std::vector<Entry> g_heap;
+// Cells every workspace array is known to hold (#318). Set only
+// after all of them have grown: a resize that throws part-way
+// leaves the arrays at different sizes, and testing one array's
+// size would then let the next call write past the others.
+thread_local std::size_t g_ws_cells = 0;
+constexpr std::size_t kKeepCells = std::size_t(1) << 23;  // ~8.4 M cells, ~135 MB
 
 // Path of the most recent search on this thread: triples (l, j, i),
 // start -> goal. Valid only when air_astar returned 1.
@@ -120,12 +126,24 @@ thread_local std::vector<int> g_path;
 // means "unstamped"); on the practically unreachable wraparound
 // the stamp arrays are zeroed and counting restarts at 1, so a
 // stale stamp can never alias the new call.
+inline void ws_release() {
+    g_ws_cells = 0;
+    std::vector<double>().swap(g_dist);
+    std::vector<std::int32_t>().swap(g_prev);
+    std::vector<std::uint32_t>().swap(g_bstamp);
+    std::vector<std::uint32_t>().swap(g_gstamp);
+    std::vector<Entry>().swap(g_heap);
+}
+
 inline std::uint32_t ws_begin(std::size_t cells) {
-    if (cells > g_dist.size()) {
+    // Don't hold a huge window's memory through later small searches.
+    if (g_ws_cells > kKeepCells && cells < g_ws_cells / 8) ws_release();
+    if (cells > g_ws_cells) {
         g_dist.resize(cells);
         g_prev.resize(cells);
         g_bstamp.resize((cells + 63) >> kBlockShift, 0);
         g_gstamp.resize(cells, 0);
+        g_ws_cells = cells;
     }
     if (g_gen == 0xFFFFFFFFu) {
         std::fill(g_bstamp.begin(), g_bstamp.end(), 0u);
@@ -142,10 +160,6 @@ inline std::uint32_t ws_begin(std::size_t cells) {
 // vectors through the globals on every neighbour probe measurably
 // slows the search (TLS + pointer reloads in the hot loop).
 
-}  // namespace
-
-extern "C" {
-
 // blocked: nl*ny*nx bytes (C-order [l][j][i]); via_block: ny*nx bytes.
 // starts / goals: n*3 ints (l, j, i). costfac: nl doubles (per-layer
 // step factor, extra-layer unit cost already folded in by the
@@ -153,7 +167,7 @@ extern "C" {
 // max_pops: -1 for no budget. On return 1, *out_dist is dist[found]
 // and the path is available via air_astar_path().
 // Returns 1 = found, 0 = no path (incl. max_pops abort), -1 = bad args.
-int air_astar(const unsigned char* blocked, const unsigned char* via_block,
+int astar_impl(const unsigned char* blocked, const unsigned char* via_block,
               int nl, int ny, int nx,
               const int* starts, int n_starts,
               const int* goals, int n_goals,
@@ -315,6 +329,31 @@ int air_astar(const unsigned char* blocked, const unsigned char* via_block,
     return 1;
 }
 
+}  // namespace
+
+extern "C" {
+
+// The exported entry point (#318): no C++ exception may cross into
+// ctypes. Out of memory returns -2 with the workspace freed, and the
+// caller runs the Python search.
+int air_astar(const unsigned char* blocked, const unsigned char* via_block,
+              int nl, int ny, int nx,
+              const int* starts, int n_starts,
+              const int* goals, int n_goals,
+              int goal_j, int goal_i,
+              const double* costfac, const unsigned char* allowed,
+              std::int64_t max_pops,
+              double* out_dist) {
+    try {
+        return astar_impl(blocked, via_block, nl, ny, nx, starts, n_starts,
+                          goals, n_goals, goal_j, goal_i, costfac, allowed,
+                          max_pops, out_dist);
+    } catch (...) {
+        ws_release();
+        return -2;
+    }
+}
+
 // Copies the path left by the last air_astar call (triples l, j, i)
 // into out (cap triples). Returns the path length in triples, or -1
 // if cap is too small / no path is stored.
@@ -336,8 +375,9 @@ int air_astar_path(int* out, int cap) {
 // Every stamp only SETS cells, so the output is the union over
 // items and item order does not matter. All arithmetic is IEEE
 // double with the build's float discipline (-ffp-contract=off, no
-// fast-math); std::hypot / std::cos / std::sin are the same libm
-// entry points CPython's math module calls.
+// fast-math). std::hypot / std::cos / std::sin agree with CPython's
+// math module on glibc; elsewhere they can differ on exact ties, so
+// the binding uses this stamper by default on glibc only (#318).
 
 namespace {
 
