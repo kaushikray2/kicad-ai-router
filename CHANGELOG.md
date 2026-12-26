@@ -259,6 +259,97 @@ docker/web/THIRD_PARTY_NOTICES.md), no CDN, no build step.
 Suites: pytest 287 -> 367, standalone files 73 -> 82 (base
 3b3823f). No version bump; rides the next release.
 
+## Unreleased -- routing, diagnostics and backend work since v1.12.5 (2026-11-26 to 2026-12-14)
+
+Work merged after v1.12.5 that the dated sections above do not
+cover, grouped here on 2026-12-26 (refs #327, D17). Detail is in
+the issues and in docs/programme-plan.md.
+
+- **Reproducibility.** The default tm_relax pass is bounded by work,
+  not wall-clock time (#52), and a wall-clock timeout that decides an
+  outcome labels the run non-deterministic (#269, #293, #294, #315).
+  Portfolio engines race in heats with a fixed selection order (#66).
+- **Time limits.** Best-so-far results and one shared deadline for the
+  whole run (#61), with escalation and labelling fixes (#241, #302).
+- **ilp_repair retired from AUTO** (#262): after its failure modes were
+  fixed it closed 0 extra connections, so the kill criterion fired. It
+  stays available to LLM mode.
+- **Speed.** A native C++ A* kernel and grid rasteriser that return the
+  same paths as the Python code (#248, #255, #259).
+- **Violation fixer.** Each fix is judged by its own DRC recount instead
+  of one batch of up to 32 (#165), with the project's rules and a stage
+  time budget (#316); a failed recount no longer discards verified
+  fixes.
+- **Diagnostics.** Rules-file check (#245), pads a pour cannot reach
+  (#246) and split reports that name pins (#247), with follow-up fixes
+  (#249 to #254, #256).
+- **Crash fixes.** cmd_summary on fragments that touch a pour -- the
+  cause of six failures in the Phase 1 exam (#301); nets with duplicate
+  pad numbers (#263) and with pads in the same spot on both sides (#267).
+- **Engine comparison.** Candidates that move parts or add pours are
+  rejected, and the external engines are told the layer law (#45, #46).
+- **Bench harness** with cached inputs and a held-out guard (#62, #223
+  to #226).
+- **Backend security and availability.** Plugin token limited to the
+  plugin's own routes (#310); body limits and bounded verification
+  (#311); account hardening (#312); job queue cap, preview limits and
+  /data ownership (#313); cancel stops the whole process tree (#314);
+  fixes to the new accounts and web UI (#272 to #300).
+
+## v1.12.5 -- 2026-11-26
+
+- Gate-verdict cache: a board whose bytes, settings and project files
+  have not changed is not measured again (#190, #207, #208).
+- Add server: picking a custom server no longer puts its name in the
+  URL field on Windows (#209), and switching servers no longer leaks a
+  custom token to the presets or drops token edits (#211).
+
+## v1.12.4 -- 2026-11-26
+
+- Critical: Variant B never ran in v1.12.3 (a regression from #189);
+  it now runs on its own pipeline and settings copy (#191).
+- A failed engine run can no longer become the delivered board (#193).
+- fix_violations no longer deletes free stitching vias (#195).
+- Existing installs move from the old 20M work budget to 40M (#196).
+- Upgrades: TRACEMAKER_URL is used when the pinned engine is missing,
+  instead of the stored URL (#192).
+- Also: LLM mode never runs as Reproducible, at the pipeline level too
+  (#194); escaped provenance on the config page (#197); rules-file
+  lookup and layer-aware skeleton checks (#198).
+- New: Add server / Remove server for custom backends (#199).
+
+## v1.12.3 -- 2026-11-26
+
+- The Reproducible run's tm_relax pass was always refused; it is now
+  budgeted by rounds (#184), and an engine's error message is no longer
+  dropped, which had hidden that (#188).
+- LLM mode could run as Reproducible (#185); a stale pour skeleton could
+  be reused after a via move (#186); a fix_violations rollback lost via
+  details (#187); settings were changed in the caller's copy (#189).
+
+## v1.12.2 -- 2026-11-26
+
+- Adopts the TraceMaker phase-2-end engine, pinned by commit and hash,
+  with structured results in the run record (#170).
+- New run actions: Reproducible run and Finish this board (#171).
+- New fix_violations stage repairs router-added DRC faults (#155 to
+  #166).
+- Default work budget raised from 20M to 40M (#180); audit fixes #173
+  to #179 and #181 to #183.
+
+## v1.12.1 -- 2026-11-25
+
+- The dialog fits small displays: settings scroll, and the buttons and
+  log stay visible (#169).
+- Copyright headers across the repository.
+
+## v1.12.0 -- 2026-11-25
+
+- Dialog redesign: layer controls built from the open board, smart
+  defaults and a status lamp (#168).
+- Results are named by project, date and time, and never overwrite an
+  earlier one (#167).
+
 ## License change -- 2026-11-24
 
 The project is relicensed from MIT to **GPL-3.0-or-later** (SPDX: GPL-3.0-or-later), matching KiCad's own licensing. The change applies from this commit forward; releases through v1.10.2 were distributed under MIT, and copies already out there keep those terms. Sample boards in `docker/selftest/` remain under their original licenses.

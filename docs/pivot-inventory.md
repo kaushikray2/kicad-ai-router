@@ -19,7 +19,7 @@ archived tip. Module and test lists were taken from `git ls-tree` /
 | Feature | Modules | Proving tests |
 |---|---|---|
 | Portfolio racing | `ai_router/orchestrator.py`, `ai_router/race_leg.py`, `ai_router/pipeline.py` | `tests/test_portfolio_racing.py`, `tests/test_portfolio_route_record.py`, `tests/test_selection_cost_ledger.py` |
-| Gate + gate-verdict cache | `ai_router/worker.py`, `ai_router/orchestrator.py` | `tests/test_gate_verdict_cache.py`, `tests/test_gate_summary_once.py` |
+| Gate + gate-verdict cache | `ai_router/pipeline.py` (`tool_gate`, `_gate_cache_key`) | `tests/test_gate_verdict_cache.py`, `tests/test_gate_summary_once.py` |
 | Best-so-far / shared deadline | `ai_router/pipeline.py` | `tests/test_best_so_far.py`, `tests/test_work_default.py`, `tests/test_work_migration.py` |
 | Bench harness + held-out guard (exit 4) | `bench_harness/` (`inventory.py`, `prep.py`, `runner.py`, `compare.py`, `drc.py`) | `tests/test_bench_harness.py` |
 | A* kernel + air_stamp_grid | `ai_router/astar_kernel.py`, `native/astar_kernel.cpp`, `ai_router/worker.py` (Grid) | `tests/test_astar_kernel.py`, `tests/test_stamp_grid.py` |
@@ -28,7 +28,7 @@ archived tip. Module and test lists were taken from `git ls-tree` /
 | Suggest detector | `ai_router/suggest.py` | `tests/test_suggest_candidates.py` |
 | ilp taxonomy (#262) | `ai_router/worker.py` (`_ilp_candidates` diag) | `tests/test_ilp_repair_taxonomy.py`, `tests/test_plan_dup_pad_names.py`, `tests/test_pad_clusters_identity.py` |
 | Layer cost | `ai_router/worker.py`, `ai_router/config.py` | `tests/test_layer_cost.py`, `tests/test_layer_cost_fractional.py`, `tests/test_extra_layer_pricing.py`, `tests/test_stitch_layer_cost.py`, `tests/test_worker_layer_cost_guard.py`, `tests/test_portfolio_layer_cost.py` |
-| Layer law (banned layers, DSN law) | `ai_router/dsn_law.py`, `ai_router/worker.py`, `ai_router/engine_run.py` | `tests/test_dsn_law.py`, `tests/test_banned_layer_delta.py`, `tests/test_resolve_ban_names.py`, `tests/test_empty_ban_set.py` |
+| Layer law (banned layers, DSN law) | `ai_router/dsn_law.py`, `ai_router/worker.py`, `ai_router/pipeline.py`, `ai_router/orchestrator.py` (escalation) | `tests/test_dsn_law.py`, `tests/test_banned_layer_delta.py`, `tests/test_resolve_ban_names.py`, `tests/test_empty_ban_set.py` |
 | Pour toolkit (stitch / heal / fix_violations / skeleton) | `ai_router/worker.py` (`cmd_stitch`, `cmd_heal`, `cmd_fix_violations`, `cmd_skeleton`, `pour_skeletons`) | `tests/test_fix_violations.py`, `tests/test_fix_violations_free_vias.py`, `tests/test_pour_skeleton.py`, `tests/test_escalation_pour_splits.py`, `tests/test_skeleton_intrusion_layers.py` |
 | Add server (custom backend servers) | `ai_router/ui_model.py`, `ai_router/dialog.py`, `ai_router/config.py` | `tests/test_backend_servers.py`, `tests/test_dialog_model.py` |
 | PCM packaging | `build_package.py`, `pcm-repo/` | `tests/test_pcm_entrypoint.py`, `tests/test_release_hygiene.py`, `tests/test_repository_json.py` |
@@ -45,7 +45,7 @@ archived tip. Module and test lists were taken from `git ls-tree` /
 | Contract freeze + real-client compatibility | `docker/server.py`, `ai_router/backend_client.py` (unmodified) | `tests/test_backend_api_contract.py`, `tests/test_backend_client_compat.py`, `tests/test_backend_server_fixes.py`, `tests/test_backend_keepalive.py` |
 | Legacy config page at /legacy | `docker/config_page.html` | `tests/test_config_page_controls.py`, `tests/test_config_page_layer_cost.py`, `tests/test_config_page_provenance_esc.py` |
 | Caddy HTTPS profile | `docker/Caddyfile`, `docker/docker-compose.https.yaml` | live-smoked in P4 (record: PR #271) |
-| e2e workflow (owner-pushed, token lacks workflow scope) | commit `678d88f` — local-only in the backend-ui clone, pinned there as local branch `e2e-workflow-local`; file copy at `agent-runs/backend-ui/round16/e2e.yml.saved` (sha256 4e0d9799…) | `tests/e2e/run_e2e.py` (14/14 at 48f3cdf) |
+| e2e workflow (owner-pushed, token lacks workflow scope) | commit `678d88f` — local-only in the backend-ui clone, pinned there as local branch `e2e-workflow-local`; file copy at `agent-runs/backend-ui/round16/e2e.yml.saved` (sha256 4e0d9799…) | `tests/e2e/run_e2e.py` (13/13 at 48f3cdf) |
 
 ## engineered-nets-gui @ 51b8ef6 — Phase 2 (wizard), Phase 3 (placement checker)
 
