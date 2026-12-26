@@ -500,9 +500,9 @@ original `Host` header, and the backend rejects any host that is
 neither one of its own addresses nor an allowed host (403).
 The backend's own port stays published on loopback only
 (127.0.0.1:8731), so a plugin on the host can keep using it
-directly. A plugin going through Caddy must include the port in
-its Backend URL (`https://router.lan:443`): the plugin refuses a
-URL without one.
+directly. A plugin going through Caddy uses the site's address as its
+Backend URL (`https://router.lan`). Up to v1.12.5 the plugin refuses a
+URL without a port, so write `https://router.lan:443` there.
 
 **End-to-end UI tests** (development only, Playwright; not part
 of the shipped image): `python3 tests/e2e/run_e2e.py` -- see

@@ -90,6 +90,13 @@ except Exception as _e:
 '''
 
 
+def _add(z, src, arc):
+    # (#321): a Windows checkout may hold CRLF; ship LF whatever built it.
+    with open(src, 'rb') as f: data = f.read()
+    if src.endswith('.py'): data = data.replace(b'\r\n', b'\n')
+    info = zipfile.ZipInfo.from_file(src, arc); info.compress_type = zipfile.ZIP_DEFLATED
+    z.writestr(info, data)
+
 def main():
     repo_dir = os.path.join(HERE, 'pcm-repo')
     os.makedirs(repo_dir, exist_ok=True)
@@ -103,7 +110,7 @@ def main():
         z.writestr('metadata.json', json.dumps(METADATA, indent=2))
         z.writestr('plugins/__init__.py', PCM_ENTRYPOINT)
         for f in files:
-            z.write(os.path.join(pkg_src, f), 'plugins/ai_router/' + f)
+            _add(z, os.path.join(pkg_src, f), 'plugins/ai_router/' + f)
         z.write(os.path.join(pkg_src, 'icon64.png'), 'resources/icon.png')
     # CI's package job reads the zip from the historical pcm/
     # staging path (the workflow file is unchanged -- the token
@@ -124,7 +131,7 @@ def main():
                                   download_url='%s/%s' % (REPO_BASE_URL, zip_name),
                                   install_size=install_size)]
     packages = {'$schema': 'https://go.kicad.org/pcm/schemas/v2', 'packages': [pkg_entry]}
-    with open(os.path.join(repo_dir, 'packages.json'), 'w') as f: json.dump(packages, f, indent=2)
+    with open(os.path.join(repo_dir, 'packages.json'), 'w', newline='\n') as f: json.dump(packages, f, indent=2)
     import time
     # v1.11.5 (#120): PCM v2 requires a packages RESOURCE (url +
     # sha256 of packages.json + update_timestamp).  Without it
@@ -146,7 +153,7 @@ def main():
                                'sha256': hashlib.sha256(packages_blob).hexdigest(),
                                'update_timestamp': ts,
                                'update_time_utc': datetime.datetime.fromtimestamp(ts, datetime.timezone.utc).strftime('%Y-%m-%d %H:%M:%S')}}
-    with open(os.path.join(repo_dir, 'repository.json'), 'w') as f: json.dump(repository, f, indent=2)
+    with open(os.path.join(repo_dir, 'repository.json'), 'w', newline='\n') as f: json.dump(repository, f, indent=2)
     print('zip: %s (%d bytes, sha256 %s)' % (zip_path, len(blob), sha[:16]))
     print('repo index regenerated: pcm-repo/{packages.json, repository.json, %s}' % zip_name)
 

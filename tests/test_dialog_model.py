@@ -108,7 +108,11 @@ def test_url_validation():
     assert um.valid_http_url('http://192.168.1.192:8731')
     assert um.valid_http_url('http://127.0.0.1:8080/v1')
     assert not um.valid_http_url('127.0.0.1:8731')
-    assert not um.valid_http_url('http://host-without-port')
+    # #321: Run and Add server agree, and a port is optional
+    for u, ok in (('https://router.lan', True), ('https://router.lan/', True), ('http://host-without-port', True), ('http://host:abc', False),
+                  ('http://host:99999', False), ('ftp://host', False), ('https://', False)):
+        assert um.valid_http_url(u) is ok, u
+        assert (um.validate_new_server('n', u, '', [], [])[0] is not None) is ok, u
     assert not um.valid_http_url('')
 
 

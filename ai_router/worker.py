@@ -783,7 +783,7 @@ def _restore_key(b, key):
         t.SetStart(pcbnew.VECTOR2I(x1, y1)); t.SetEnd(pcbnew.VECTOR2I(x2, y2))
         t.SetWidth(wdt); t.SetLayer(lay); t.SetNetCode(code); b.Add(t)
 
-def _fix_one_violation(b, net, x, y, radius=3.0):
+def _fix_one_violation(b, net, x, y, radius=3.0, keep_widths=False):
     # P2.1b (#155): rip ONLY `net`'s copper within `radius` of the
     # fault point (+-3 mm per plan.md) and re-close the net with the
     # exact-checked bridge planner. True = the rip stood; False =
@@ -814,6 +814,14 @@ def _fix_one_violation(b, net, x, y, radius=3.0):
         elif seg_pt(x, y, mm(t.GetStart().x), mm(t.GetStart().y), mm(t.GetEnd().x), mm(t.GetEnd().y)) < radius + mm(t.GetWidth()) / 2:
             rip.append(t)
     if not rip: return False
+    tw = net_class_width(b, net, W_TRACK); vd, vdr = net_class_via(b, net)
+    if keep_widths:
+        # (#321): the ripped copper may be the user's. Close at least
+        # as wide as it was; if that does not fit, the rip rolls back.
+        for t in rip:
+            if t.Type() == pcbnew.PCB_VIA_T:
+                if mm(t.GetWidth(pcbnew.F_Cu)) > vd: vd, vdr = mm(t.GetWidth(pcbnew.F_Cu)), mm(t.GetDrillValue())
+            else: tw = max(tw, mm(t.GetWidth()))
     saved = [_track_key(t) for t in rip]
     for t in rip: b.RemoveNative(t)
     # Vias of the net inside the window that the rip left dangling
@@ -833,11 +841,10 @@ def _fix_one_violation(b, net, x, y, radius=3.0):
     now = len(_pad_clusters(b, conn, net)[1])
     rounds = 0
     while now > before and rounds < 4:
-        plan = _bridge_plan(b, net, before)
+        plan = _bridge_plan(b, net, before, sizes=(tw, vd, vdr))
         if not plan: break
         segs, vias = plan
         if not segs and not vias: break
-        tw = net_class_width(b, net, W_TRACK); vd, vdr = net_class_via(b, net)
         for (li, x1, y1, x2, y2) in segs:
             drawn.append(_track_key(add_seg(b, nets, net, li, x1, y1, x2, y2, tw)))  # (#195): key the item add_seg actually created -- the hand-built tuple desyncs silently if its defaults ever change, and rollback would leave drawn copper behind
         for (vx, vy) in vias:
@@ -1020,7 +1027,7 @@ def _stage_census_timeout(t0, budget):
     if budget is None: return 900
     return max(1.0, min(900.0, budget - (time.monotonic() - t0)))
 
-def cmd_fix_violations(board_path, out_path, faults, kicad_cli='kicad-cli', budget=None, deadline=None):
+def cmd_fix_violations(board_path, out_path, faults, kicad_cli='kicad-cli', budget=None, deadline=None, keep_widths=False):
     # faults: [{type, x, y, nets: [candidate offender nets, in
     # order]}] -- the router-added faults from the pipeline's base
     # diff (#155). Each fault is attempted per candidate net until
@@ -1097,7 +1104,7 @@ def cmd_fix_violations(board_path, out_path, faults, kicad_cli='kicad-cli', budg
             attempts = []
             ok = None
             for net in (f.get('nets') or []):
-                if not _fix_one_violation(b, net, x, y):
+                if not _fix_one_violation(b, net, x, y, keep_widths=keep_widths):
                     attempts.append({'net': net, 'outcome': 'failed', 'faults_before': None, 'faults_after': None, 'unconnected_before': None, 'unconnected_after': None, 'pour_before': None, 'pour_after': None})
                     continue
                 if census_before is None:
@@ -2188,7 +2195,7 @@ def _bridge_candidates(b, conn, net):
         if _pkey(sp, gp) not in seenp: cand.append((sp, gp))
     return cand
 
-def _bridge_plan(b, net, before, margins=(12, 20)):
+def _bridge_plan(b, net, before, margins=(12, 20), sizes=None):
     # Plan-only twin of the v1.6 bridge loop inside _finish_attempt:
     # same candidate pairs, window escalation, bump ladder and
     # keepbacks, but returns (segs, vias) for ONE fragment merge
@@ -2199,7 +2206,7 @@ def _bridge_plan(b, net, before, margins=(12, 20)):
     if len(clusters) <= before: return ([], [])
     cand = _bridge_candidates(b, conn, net)
     if not cand: return None
-    bw = net_class_width(b, net, W_TRACK); vd, vdr = net_class_via(b, net)
+    bw, vd, vdr = sizes or ((net_class_width(b, net, W_TRACK),) + tuple(net_class_via(b, net)))
     for (S, Gp) in cand:
         for margin in margins:
             win = (min(S[1], Gp[1]) - margin, max(S[1], Gp[1]) + margin, min(S[2], Gp[2]) - margin, max(S[2], Gp[2]) + margin)
@@ -4684,6 +4691,13 @@ def cmd_freeroute(board_path, out_path, passes=50, banned=None):
         res = {'status': 'run_failed', 'detail': str(e)[:200]}
         if law is not None: res['dsn_law'] = law
         return res
+    if p.returncode != 0:
+        # (#321): it exits 0 even with connections left open, so this
+        # is a crash; a session file it left may be incomplete.
+        shutil.rmtree(d, ignore_errors=True)
+        res = {'status': 'run_failed', 'detail': 'exit code %s: %s' % (p.returncode, tail[-180:])}
+        if law is not None: res['dsn_law'] = law
+        return res
     if not os.path.exists(ses):
         shutil.rmtree(d, ignore_errors=True)
         res = {'status': 'no_ses', 'detail': tail[-200:]}
@@ -4798,6 +4812,10 @@ def cmd_krt_route(board_path, out_path, banned=None):
     except Exception as e:
         shutil.rmtree(d, ignore_errors=True)
         return {'status': 'run_failed', 'detail': str(e)[:200]}
+    if p.returncode != 0:
+        # (#321): autoroute.py exits 0 whenever it ships a board.
+        shutil.rmtree(d, ignore_errors=True)
+        return {'status': 'run_failed', 'detail': 'exit code %s: %s' % (p.returncode, tail[-180:])}
     if not os.path.exists(out_path):
         shutil.rmtree(d, ignore_errors=True)
         return {'status': 'no_output', 'detail': tail[-200:]}
@@ -4971,6 +4989,7 @@ def main():
     ap.add_argument('--no-tracks-on')
     ap.add_argument('--layer-cost')
     ap.add_argument('--skeleton', action='store_true')  # v1.12 (#63)
+    ap.add_argument('--keep-widths', action='store_true')  # (#321): fix_violations closes at least as wide as what it ripped
     ap.add_argument('--faults')  # v1.12 (#155): JSON fault list for fix_violations
     ap.add_argument('--kicad-cli', default='kicad-cli')  # (#165): the pipeline's DRC binary, for the per-fault recount
     ap.add_argument('--passes', type=int, default=50)
@@ -4996,7 +5015,7 @@ def main():
     elif a.cmd == 'fix_violations':
         _fv_budget = getattr(a, 'budget', None)
         _fv_end = _stage_end_time(_fv_budget)  # #316 (owner hold, PR #355): ONE end time for the whole worker call, computed once here -- the yield retry measures against the same end time, so it can never spend a second full budget inside the worker timeout
-        res = _with_yield(lambda: cmd_fix_violations(a.board, a.out, json.load(open(a.faults)), kicad_cli=a.kicad_cli, budget=_fv_budget, deadline=_fv_end), lambda r: not r.get('fixed') and not r.get('budget_exhausted'))  # #316: --budget bounds the stage; a budget-exhausted result is not yield-retried (the stage already stopped on the shared end time with what stands saved)
+        res = _with_yield(lambda: cmd_fix_violations(a.board, a.out, json.load(open(a.faults)), kicad_cli=a.kicad_cli, budget=_fv_budget, deadline=_fv_end, keep_widths=a.keep_widths), lambda r: not r.get('fixed') and not r.get('budget_exhausted'))  # #316: --budget bounds the stage; a budget-exhausted result is not yield-retried (the stage already stopped on the shared end time with what stands saved)
     elif a.cmd == 'strip': res = cmd_strip(a.board, a.out)
     elif a.cmd == 'finish_leg': res = _with_yield(lambda: cmd_finish_leg(a.board, a.out, a.net, attempt_select=bool(getattr(a, 'attempt_select', False))), lambda r: r.get('status') not in ('routed', 'already_connected'))
     elif a.cmd == 'finish_probe': res = cmd_finish_probe(a.board, a.net, tuple(v for v in (a.victims or '').split(',') if v))

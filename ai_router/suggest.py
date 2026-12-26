@@ -83,8 +83,14 @@ def _refs_of(endpoints):
     return set(r for r, _pin in endpoints)
 
 
+def _leaf(name):
+    # (#321): KiCad names a local label's net after its sheet, like
+    # '/power/VDD'. The rules below are about the label.
+    return (name or '').rsplit('/', 1)[-1]
+
+
 def _is_ground_net(name):
-    return 'GND' in (name or '')
+    return 'GND' in _leaf(name)
 
 
 def _nets_by_ref(data):
@@ -143,16 +149,17 @@ _RAIL_VOLT = re.compile(r'^\d+V\d*(?:_|$)')
 def detect_power_rails(data):
     out = []
     for name, eps in data['nets'].items():
-        if name == 'GND' or name == '0V' or name.startswith('GND'):
+        leaf = _leaf(name)
+        if leaf == '0V' or leaf.startswith('GND'):
             continue  # pours serve ground; the power tree is for rails
             # (0V is a ground alias, not a voltage-named rail - #243)
         if len(_refs_of(eps)) < 3:
             continue  # a rail feeds several loads; 1-2 endpoints is a stub
-        if _RAIL_HEAD.match(name):
-            conf = 0.90 if name.startswith('+') else 0.85
-        elif _RAIL_VOLT.match(name):
+        if _RAIL_HEAD.match(leaf):
+            conf = 0.90 if leaf.startswith('+') else 0.85
+        elif _RAIL_VOLT.match(leaf):
             conf = 0.85
-        elif _RAIL_ANY.search(name):
+        elif _RAIL_ANY.search(leaf):
             conf = 0.80
         else:
             continue
@@ -253,9 +260,9 @@ def detect_rf_chains(data):
         if ref.startswith('U'):
             ic_nets |= nets
     def _radio_net(n):
-        return n in ic_nets and not (_RAIL_HEAD.match(n) or _RAIL_ANY.search(n))
+        return n in ic_nets and not (_RAIL_HEAD.match(_leaf(n)) or _RAIL_ANY.search(_leaf(n)))
     out = []
-    for ant in sorted(n for n in data['nets'] if _ANT_NET.search(n)):
+    for ant in sorted(n for n in data['nets'] if _ANT_NET.search(_leaf(n))):
         if ant in ic_nets:
             continue  # the radio sits on the antenna net itself: no chain
         path_refs, path_nets = None, None
@@ -274,7 +281,7 @@ def detect_rf_chains(data):
         pi_refs = list(path_refs)
         for net in path_nets[:-1]:
             for ref, other in links.get(net, []):
-                if 'GND' in other and ref not in pi_refs:
+                if _is_ground_net(other) and ref not in pi_refs:
                     pi_refs.append(ref)
         out.append({'kind': 'rf_chain',
                     'label': 'RF chain %s -> %s via %s' % (ant, path_nets[-1], ', '.join(path_refs)),
@@ -295,10 +302,10 @@ _BUS_TAIL = re.compile(r'^([A-Za-z][A-Za-z_]*?)(\d+)$')
 def detect_bus_groups(data):
     groups = {}
     for name in data['nets']:
-        m = _BUS_TAIL.match(name)
+        m = _BUS_TAIL.match(_leaf(name))
         if not m or len(m.group(1)) < 2:
             continue
-        groups.setdefault(m.group(1), {})[int(m.group(2))] = name
+        groups.setdefault(name[:-len(m.group(2))], {})[int(m.group(2))] = name
     out = []
     for base, by_idx in sorted(groups.items()):
         if len(by_idx) < 3:
@@ -338,9 +345,9 @@ _VOLT_IN_NAME = re.compile(r'(?<![0-9])(\d{2,4})\s?V(?![0-9])')
 def detect_hv_candidates(data):
     out = []
     for name in sorted(data['nets']):
-        strong = bool(_HV_TOKEN.search(name))
+        strong = bool(_HV_TOKEN.search(_leaf(name)))
         if not strong:
-            m = _VOLT_IN_NAME.search(name)
+            m = _VOLT_IN_NAME.search(_leaf(name))
             strong = bool(m) and int(m.group(1)) >= 60
         if not strong:
             continue

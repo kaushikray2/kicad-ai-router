@@ -176,7 +176,10 @@ def _guard_target_key(name, args):
 # error-only test never counted a real routing failure, so
 # neither tier ever armed outside the exception path.
 _FAIL_STATUSES = frozenset(['failed', 'no_board', 'no_path',
-                             'reverted', 'reverted_faults', 'error'])
+                             'reverted', 'reverted_faults', 'error',
+                             # (#321): the rest of the tools' failures
+                             'reverted_worse', 'rolled_back', 'no_output',
+                             'engine_failed', 'lock_failed', 'lock_restore_failed'])
 
 
 def _payload_failed(parsed):
@@ -186,6 +189,9 @@ def _payload_failed(parsed):
         return True
     st = parsed.get('status')
     if st in _FAIL_STATUSES:
+        return True
+    # (#321): heal's 'partial' with no bridge drawn changed nothing.
+    if st == 'partial' and not parsed.get('bridges'):
         return True
     # A route-family 'done' that routed nothing made no
     # progress against its target: count it as a failure.

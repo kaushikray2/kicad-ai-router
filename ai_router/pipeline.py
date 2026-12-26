@@ -52,6 +52,17 @@ class DeadlinePassed(PipelineError):
 # the in-process spelling and wins when both are present).
 DEADLINE_ENV = 'AIR_DEADLINE_EPOCH'
 
+def with_deadline(cfg, now=None):
+    # (#321): a copy of cfg with time_limit_s turned into the run's
+    # deadline, for local runs; before, only the backend did this and
+    # the setting did nothing locally. A copy, because the dialog keeps
+    # and saves its cfg, and the next run needs its own deadline.
+    try: limit = int(cfg.get('time_limit_s') or 0)
+    except (TypeError, ValueError): limit = 0
+    out = dict(cfg)
+    if limit > 0: out['deadline_epoch'] = (time.time() if now is None else now) + limit
+    return out
+
 def _atomic_copy(src, dst):
     # #61: write beside the target, rename over it -- a reader
     # (or a kill) at any instant sees either the old complete
@@ -1272,6 +1283,20 @@ class Pipeline:
                 diffs.append(_design_diff(sec, b, c))
         return '; '.join(diffs) if diffs else None
 
+    def _lost_user_items(self, gate):
+        # (#321): the gate counts locked items and free vias against
+        # the input but only warned. Freerouting rewrites the tracks,
+        # so its candidate can drop them and still win on connections.
+        # Compared with the base, which every candidate starts from.
+        inv = (gate or {}).get('invariance') or {}
+        if inv.get('ok', True): return None
+        ref = getattr(self, '_base_items', None)
+        if ref is None:
+            ref = self._base_items = self._worker('summary', '--board', self.base, '--fast')
+        lost = ['%d %s' % (ref[k] - (inv.get(k) or 0), label) for k, label in (('locked_items', 'locked items'), ('free_vias', 'free vias'))
+                if ref.get(k) is not None and (inv.get(k) or 0) < ref[k]]
+        return 'lost ' + ' and '.join(lost) if lost else None
+
     def _run_leg(self, eng):
         # #66: one portfolio candidate, run from the base and gated.
         # Returns an outcome dict and never raises -- a failed leg
@@ -1310,6 +1335,12 @@ class Pipeline:
             return {'engine': eng, 'status': 'no_board', 'board': None,
                     'seconds': (r or {}).get('seconds'),
                     'detail': (r or {}).get('status')}
+        if (r or {}).get('status', 'routed') != 'routed':
+            # (#321): the engine failed but left a file behind; it may
+            # be half written.
+            return {'engine': eng, 'status': 'failed', 'board': None,
+                    'error': '%s: %s' % (r['status'], r.get('detail')),
+                    'seconds': r.get('seconds')}
         # #45: design-invariance gate -- a candidate that moved a
         # part, changed the zone set or the board outline, or
         # rewired a pad is not a routing of this design, whatever
@@ -1336,6 +1367,14 @@ class Pipeline:
             # would make the outcome depend on the worker count).
             return {'engine': eng, 'status': 'failed', 'board': None,
                     'error': 'gate failed: %s' % e}
+        try:
+            _lost = self._lost_user_items(g)
+        except Exception as e:
+            _lost = 'item count failed: %s' % e
+        if _lost:
+            return {'engine': eng, 'status': 'failed', 'board': None,
+                    'error': 'design-invariance: %s' % _lost,
+                    'seconds': (r or {}).get('seconds')}
         oc = {'engine': eng, 'status': 'finished', 'board': outp,
               'gate': g, 'key': list(_accept_key(g)),
               'seconds': (r or {}).get('seconds')}
@@ -1978,7 +2017,8 @@ class Pipeline:
         # vias on the INPUT board vs this board. Strip keeps both by
         # construction; a later stage losing one is a defect no DRC
         # class can see, so every gate records the comparison and a
-        # loss warns. The same census serves the #45 invariance gate.
+        # loss warns. In a portfolio race the same numbers reject the
+        # candidate (#321, _lost_user_items).
         if getattr(self, '_input_census', None) is None:
             try:
                 # v1.12.2 (#174): while route_open_only lock
@@ -2149,6 +2189,7 @@ class Pipeline:
         r = self._worker('fix_violations', '--board', self.current, '--out', outp, '--faults', fp,
                          '--kicad-cli', kicad_tools.kicad_cli(self.cfg.get('kicad_cli')),  # #165: the per-fault recount uses the same DRC binary as the gate
                          '--budget', str(max(1.0, _wt - 120)),  # #316: the stage budget inside the worker timeout
+                         *([] if self.cfg.get('strip_existing', True) else ['--keep-widths']),  # (#321): the user's own unlocked tracks are on the board
                          *self._leg_ban_args(), *self._leg_layer_args(), *self._leg_skeleton_args())
         if r.get('budget_exhausted'):
             self.log('fix_violations: stage budget exhausted -- remaining faults not attempted, standing fixes kept (#316)')

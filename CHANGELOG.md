@@ -10,6 +10,27 @@ open-schematics) are named as published by their authors.
 
 Entries below are in a single descending order, newest first (the pre-version dated records from 2026-11-21 close the file).  The README-style sections that used to sit here (Install / Use / Modes / Honest limits) moved to the README appendix on 2026-11-25 (#149 D10).
 
+## Unreleased -- small pipeline fixes from the fourth review (2026-12-26)
+
+refs #321, pipeline area.
+
+- Portfolio race: a candidate that lost locked items or free vias the
+  base had is rejected; before, the gate only warned. On STM32-RF
+  (KiCad 10.0.9) a Freerouting candidate that drops 5 of 86 free vias
+  used to be accepted.
+- A Freerouting or KRT run that exits with an error fails its
+  candidate, even if it left a board behind.
+- time_limit_s now works for local runs.
+- With "strip existing" off, repairing a fault closes the net at least
+  as wide as the copper it removed, or leaves it alone.
+- The LLM repeat guard counts rolled_back, reverted_worse, a heal that
+  bridged nothing, and the reroute failures.
+- Suggestions work for nets named after a sheet, like /power/VDD.
+- Project files are found in folders with brackets, "Board [rev2]".
+- Run accepts a backend URL without a port, like https://router.lan, as
+  Add server already did; both now use the same check.
+- A package built on Windows ships LF files, and its index hashes match.
+
 ## Unreleased -- small backend fixes from the fourth review (2026-12-26)
 
 refs #321, server area. Each has a test that fails on the old code.
