@@ -44,6 +44,14 @@ except Exception:
         astar_kernel = None
 
 try:
+    from . import drc_caps  # (#334): KiCad's DRC report limit
+except Exception:
+    try:
+        import drc_caps
+    except Exception:
+        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+        import drc_caps
+try:
     from . import child_registry  # (#314): the backend runner's child-process registry
 except Exception:
     try:
@@ -873,15 +881,30 @@ def _drc_fault_census(board_file, kicad_cli, timeout=900):
     if p.returncode != 0 or not os.path.exists(jp):
         raise RuntimeError('kicad-cli DRC (fault census) failed (rc=%s) on %s: %s' % (p.returncode, os.path.basename(board_file), (p.stderr or '')[-300:]))
     doc = json.load(open(jp))
-    n = 0
+    n = 0; kinds = {}
     for v in doc.get('violations') or []:
-        if (v.get('type') or '') in FAULT_CLASSES and (v.get('items') or []): n += 1
+        t = v.get('type') or ''
+        if t in FAULT_CLASSES:
+            kinds[t] = kinds.get(t, 0) + 1
+            if v.get('items') or []: n += 1
     uncs = doc.get('unconnected_items') or []
     pour = 0
     for u in uncs:
         items = u.get('items') or []
         if items and all(str(it.get('description', '')).split(' ', 1)[0] == 'Zone' for it in items): pour += 1
-    return {'faults': n, 'unconnected': len(uncs), 'pour_unconnected': pour}
+    if uncs: kinds['unconnected_items'] = len(uncs)
+    out = {'faults': n, 'unconnected': len(uncs), 'pour_unconnected': pour}
+    capped = drc_caps.capped_types(kinds)
+    if capped: out['capped'] = capped  # #334: these counts are minimums
+    return out
+
+def _census_no_worse(after, before):
+    # #334: a count at KiCad's report limit cannot show that a fix
+    # added nothing, so such a fix does not stand.
+    return (after['faults'] <= before['faults']
+            and after['unconnected'] <= before['unconnected']
+            and after['pour_unconnected'] <= before['pour_unconnected']
+            and not after.get('capped'))
 
 def _census_count(board_file, kicad_cli, timeout=900):
     # (#307): the census as a value, not an exception: returns
@@ -1059,9 +1082,7 @@ def cmd_fix_violations(board_path, out_path, faults, kicad_cli='kicad-cli', budg
                 att = {'net': net, 'faults_before': census_before['faults'], 'faults_after': census_after['faults'],
                        'unconnected_before': census_before['unconnected'], 'unconnected_after': census_after['unconnected'],
                        'pour_before': census_before['pour_unconnected'], 'pour_after': census_after['pour_unconnected']}
-                if (census_after['faults'] <= census_before['faults']
-                        and census_after['unconnected'] <= census_before['unconnected']
-                        and census_after['pour_unconnected'] <= census_before['pour_unconnected']):
+                if _census_no_worse(census_after, census_before):
                     att['outcome'] = 'fixed'
                     attempts.append(att)
                     ok = net; break
@@ -1074,6 +1095,8 @@ def cmd_fix_violations(board_path, out_path, faults, kicad_cli='kicad-cli', budg
                         att['reason'] = 'unconnected grew %d -> %d' % (census_before['unconnected'], census_after['unconnected'])
                     elif census_after['pour_unconnected'] > census_before['pour_unconnected']:
                         att['reason'] = 'pour splits grew %d -> %d' % (census_before['pour_unconnected'], census_after['pour_unconnected'])
+                    elif census_after.get('capped'):
+                        att['reason'] = "%s at KiCad's report limit" % ', '.join(census_after['capped'])  # #334
                 attempts.append(att)
             for a in attempts:
                 if a['faults_before'] is None and census_before is not None:

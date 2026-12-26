@@ -118,6 +118,11 @@ try:
     from . import child_registry
 except Exception:
     import child_registry
+# (#334): KiCad's per-type DRC report limit, shared with worker.py.
+try:
+    from . import drc_caps
+except Exception:
+    import drc_caps
 
 def resolve_ban_names(raw, aliases):
     # v1.10.1 (#49): the ONE layer-law resolution point. raw config
@@ -399,7 +404,8 @@ def _race_winner(outcomes):
             continue
         if _portfolio_complete(oc.get('gate')):
             return i
-        if best is None or tuple(oc['key']) < tuple(outcomes[best]['key']):
+        if best is None or (tuple(oc['key']) < tuple(outcomes[best]['key'])
+                            and not _cap_blocks(oc.get('gate'), outcomes[best].get('gate'), _accept_key)):  # #334
             best = i
     return best
 
@@ -432,6 +438,40 @@ def _conn_key(g):
     return (10 ** 9 if (g or {}).get('unconnected_total') is None else int(g['unconnected_total']),
             len((g or {}).get('split_nets') or []), fault_count(g),
             int((g or {}).get('skeleton_intrusions') or 0))
+
+# (#334, owner's ruling 2026-12-26): a DRC count at KiCad's report
+# limit is only a minimum, so a comparison that rests on it cannot
+# show that the new board is no worse. Such a change is rejected and
+# the current board stays. The keys themselves are unchanged; these
+# helpers sit beside every comparison of them. Per key: the position
+# of the fault total, the unconnected count and the starved-thermal
+# count.
+_KEY_TERMS = {_accept_key: (0, 1, 3), _final_key: (2, 0, 3), _conn_key: (2, 0, None)}
+
+def _deciding_caps(g):
+    # The capped types a key counts; silkscreen, library and similar
+    # types never decide anything.
+    return [t for t in drc_caps.capped_types((g or {}).get('classes'))
+            if t in FAULT_CLASSES or t in ('unconnected_items', 'starved_thermal')]
+
+def _cap_blocks(after, before, key):
+    # True when the first key term that could decide rests on a capped
+    # count of the NEW board. A term ahead of it that already differs
+    # decides on exact numbers. A cap on the old board alone is safe:
+    # the new count is exact and below that minimum.
+    faults, unc, starved = _KEY_TERMS[key]
+    at = [unc if t == 'unconnected_items' else starved if t == 'starved_thermal' else faults for t in _deciding_caps(after)]
+    at = [i for i in at if i is not None]
+    return bool(at) and key(after)[:min(at)] == key(before)[:min(at)]
+
+def _keep_step(after, before):
+    # A repair step stands when it is no worse, and that is known.
+    return _accept_key(after) <= _accept_key(before) and not _cap_blocks(after, before, _accept_key)
+
+def _beats(new, old, key=_final_key):
+    # A selection replaces the earlier board only when it is better,
+    # and that is known.
+    return key(new) < key(old) and not _cap_blocks(new, old, key)
 
 def _router_added(cur, base):
     # tool_fix_violations' base diff (#155): a current fault is
@@ -753,7 +793,7 @@ class Pipeline:
         if state is None:
             state = self._best_state = {'key': None}
         key = _final_key(gate)
-        if state['key'] is not None and not key < state['key']:
+        if state['key'] is not None and (not key < state['key'] or _cap_blocks(gate, state['gate'], _final_key)):  # #334
             return
         _atomic_copy(board, out)
         stem = os.path.splitext(out)[0]
@@ -761,7 +801,7 @@ class Pipeline:
             src = os.path.splitext(board)[0] + ext
             if os.path.exists(src):
                 _atomic_copy(src, stem + ext)
-        state['key'] = key
+        state['key'] = key; state['gate'] = gate
         self._record('best_so_far', {'key': list(key), 'board': board, 'out': out,
                                       'unconnected': gate.get('unconnected_total')})
         self.log('Best-so-far checkpoint: %s (unconnected %s, key %s)' % (os.path.basename(out), gate.get('unconnected_total'), key))
@@ -1984,8 +2024,12 @@ class Pipeline:
                           'classes': classes, 'starved_thermal': _st, 'starved_thermal_delta': _st_delta, 'isolated_copper': int(classes.get('isolated_copper') or 0), 'pour_items': pour, 'split_signal_nets': split_signal_nets, 'split_pour_nets': split_pour_nets,
                           'signal_items': signal, 'split_nets': split_nets, 'split_reports': split_reports,
                           'pour_nets': pour_nets, 'invariance': _inv, 'tracks_by_layer': _tbl, 'via_on_pad': summ.get('via_on_pad'), 'track_length_by_layer': _tll, 'cost_weighted_wirelength_mm': _cost_weighted, 'banned_layer_tracks': banned_layer_tracks, 'banned_layer_tracks_delta': _banned_delta, 'banned_exempt_own_plane': banned_exempt_own_plane, 'skeleton_intrusions': summ.get('skeleton_intrusions'), 'skeleton_intrusion_mm': summ.get('skeleton_intrusion_mm'), 'pour_stranded': summ.get('pour_stranded') or [], 'pour_stranded_total': summ.get('pour_stranded_total') or 0, 'pour_stranded_error': summ.get('pour_stranded_error'), 'split_details_error': summ.get('split_details_error'), 'board': board}
+        _capped = drc_caps.capped_types(classes)
+        if _capped: self.last_gate['capped'] = _capped  # #334: these counts are minimums
         self._record('gate', self.last_gate)
         self.log('Gate: %d unconnected (%d pour, %d signal), %d violations' % (unc, pour, len(signal), total))
+        if _capped:
+            self.log('Gate: %s at KiCad\'s report limit -- the real counts may be higher (#334)' % ', '.join(_capped))
         if self.last_gate.get('skeleton_intrusions'):
             self.log('Gate: %d foreign items inside reserved pour corridors (%.1f mm) -- router-added pour faults (#63)' % (self.last_gate['skeleton_intrusions'], self.last_gate.get('skeleton_intrusion_mm') or 0.0))
         for _sr in self.last_gate.get('split_reports') or []:
@@ -2047,7 +2091,13 @@ class Pipeline:
         before = self.last_gate if self.last_gate is not None else self.tool_gate()
         cur = self._drc_fault_items(self.current)
         base = self._drc_fault_items(self.base)
-        added = _router_added(cur, base)
+        # #334: base faults KiCad did not list would make current ones
+        # look router-added, so a type at the limit on the base is
+        # left alone.
+        _n = Counter(f['type'] for f in base)
+        _hidden = drc_caps.capped_types(_n)
+        if _hidden: self.log('fix_violations: skipping %s -- at KiCad\'s report limit on the base board (#334)' % ', '.join(_hidden))
+        added = _router_added([f for f in cur if f['type'] not in _hidden], base)
         order = {t: i for i, t in enumerate(FAULT_FIX_ORDER)}
         added.sort(key=lambda f: order.get(f['type'], 99))
         added = added[:32]
@@ -2094,7 +2144,7 @@ class Pipeline:
             ok = (fault_count(after) < fault_count(before)
                   and (10 ** 9 if after.get('unconnected_total') is None else int(after['unconnected_total'])) <= (10 ** 9 if before.get('unconnected_total') is None else int(before['unconnected_total']))
                   and len(after.get('split_nets') or []) <= len(before.get('split_nets') or [])
-                  and _accept_key(after) <= _accept_key(before))
+                  and _keep_step(after, before))
             if not ok:
                 self.current = prev; self.last_gate = before
                 r = dict(r); r['status'] = 'reverted'
@@ -2108,6 +2158,7 @@ class Pipeline:
                     r['fault_outcomes'] = [dict(o, outcome='reverted') if o.get('outcome') == 'fixed' else o for o in r['fault_outcomes']]
                 self.log('fix_violations reverted: faults %d -> %d, unconnected %s -> %s' % (
                     fault_count(before), fault_count(after), before.get('unconnected_total'), after.get('unconnected_total')))
+                self._note_cap('fix_violations', r, after, before)
             else:
                 r = dict(r); r['status'] = 'fixed'
         self._record('fix_violations', r)
@@ -2213,8 +2264,11 @@ class Pipeline:
             ck = _conn_key
             kb, ka = ck(before), ck(after)
         else:
+            ck = _accept_key
             ka = _accept_key(after)
-        if ka < kb:
+        _blocked = _cap_blocks(after, before, ck)  # #334
+        if _blocked: self.log('reroute_window: %s at KiCad\'s report limit, so the result cannot be judged -- keeping the current board (#334)' % ', '.join(_deciding_caps(after)))
+        if ka < kb and not _blocked:
             self.current = outp; self.last_gate = after
             st = 'accepted'
         else:
@@ -2223,6 +2277,13 @@ class Pipeline:
         self._record('reroute_window', {'net': net, 'status': st, 'key_before': kb, 'key_after': ka, 'window': res.get('window'), 'exit_reason': _rwj.get('exit_reason'), 'accept': str(self.cfg.get('reroute_accept', _CFG_DEFAULTS.get('reroute_accept', 'connectivity')))})
         self.log('reroute_window %s: %s (key %s -> %s)' % (net, st, kb, ka))
         return {'status': st, 'net': net, 'gate': after}
+
+    def _note_cap(self, step, r, after, before):
+        # #334: say when a step was rejected because its fault counts
+        # could not be trusted, not because they were seen to be worse.
+        if _cap_blocks(after, before, _accept_key):
+            r['capped'] = _deciding_caps(after)
+            self.log('%s: %s at KiCad\'s report limit, so the result cannot be judged -- keeping the current board (#334)' % (step, ', '.join(r['capped'])))
 
     def tool_finish_leg(self, net):
         self._check_deadline('finish_leg')  # #61
@@ -2251,11 +2312,12 @@ class Pipeline:
             prev = self.current
             self.current = outp
             after = self.tool_gate()
-            if _accept_key(after) > kb:
+            if not _keep_step(after, before):
                 self.current = prev
                 self.last_gate = before
                 r = dict(r); r['status'] = 'reverted_faults'
                 self.log('finish_leg %s reverted: accept key %s -> %s' % (net, kb, _accept_key(after)))
+                self._note_cap('finish_leg', r, after, before)
         self._record('finish_leg', r)
         self.log('finish_leg %s: %s' % (net, r.get('status')))
         return r
@@ -2282,11 +2344,12 @@ class Pipeline:
             prev = self.current
             self.current = outp
             after = self.tool_gate()
-            if _accept_key(after) > kb:
+            if not _keep_step(after, before):
                 self.current = prev
                 self.last_gate = before
                 r = dict(r); r['status'] = 'reverted_faults'
                 self.log('long_finish %s reverted: accept key %s -> %s' % (net, kb, _accept_key(after)))
+                self._note_cap('long_finish', r, after, before)
         self._record('long_finish', r)
         self.log('long_finish %s: %s' % (net, r.get('status')))
         return r
@@ -2316,11 +2379,12 @@ class Pipeline:
             prev = self.current
             self.current = outp
             after = self.tool_gate()
-            if _accept_key(after) > kb:
+            if not _keep_step(after, before):
                 self.current = prev
                 self.last_gate = before
                 r = dict(r); r['status'] = 'reverted_faults'
                 self.log('ilp_repair reverted: accept key %s -> %s' % (kb, _accept_key(after)))
+                self._note_cap('ilp_repair', r, after, before)
         self._record('ilp_repair', r)
         self.log('ilp_repair %s: routed %s (solver %s)' % (','.join(nets), r.get('routed'), r.get('solver')))
         return r
@@ -2360,12 +2424,13 @@ class Pipeline:
                 prev = self.current
                 self.current = outp
                 after = self.tool_gate()
-                if _accept_key(after) > kb:
+                if not _keep_step(after, cur_gate):
                     self.current = prev
                     self.last_gate = cur_gate
                     r = dict(r); r['status'] = 'reverted_faults'
                     agg['per_net'][net or '*'] = 'reverted_faults'
                     self.log('heal[%s] reverted: accept key %s -> %s' % (net, kb, _accept_key(after)))
+                    self._note_cap('heal', r, after, cur_gate)
                 else:
                     cur_gate = after
                     agg['bridges'] += r.get('bridges', 0)
@@ -2388,11 +2453,12 @@ class Pipeline:
             prev = self.current
             self.current = outp
             after = self.tool_gate()
-            if _accept_key(after) > kb:
+            if not _keep_step(after, before):
                 self.current = prev
                 self.last_gate = before
                 r = dict(r); r['status'] = 'reverted_faults'
                 self.log('stitch reverted: accept key %s -> %s' % (kb, _accept_key(after)))
+                self._note_cap('stitch', r, after, before)
         self._record('stitch', r)
         self.log('stitch: %d clusters stitched, %d failed' % (len(r.get('stitched', [])), len(r.get('failed', []))))
         return r
@@ -2418,11 +2484,12 @@ class Pipeline:
             prev = self.current
             self.current = outp
             after = self.tool_gate()
-            if _accept_key(after) > kb:
+            if not _keep_step(after, before):
                 self.current = prev
                 self.last_gate = before
                 r = dict(r); r['status'] = 'reverted_worse'
                 self.log('prune reverted: accept key %s -> %s' % (kb, _accept_key(after)))
+                self._note_cap('prune', r, after, before)
         self._record('prune', r)
         self.log('prune: %s dead copper items removed' % r.get('pruned'))
         return r
