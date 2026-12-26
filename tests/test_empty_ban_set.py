@@ -73,11 +73,9 @@ def test_stitch_argv_carries_explicit_empty_bans():
 
 # --------------------------------------------------------- worker side
 def test_worker_parse_and_grid_semantics():
-    try:
-        import pcbnew
-        import worker as w
-    except Exception:
-        print('SKIP worker half: no pcbnew'); return
+    import pytest
+    pcbnew = pytest.importorskip('pcbnew')
+    import worker as w  # outside the guard: a broken worker must fail, not skip
     assert w._parse_no_tracks_raw('') == (set(), [])
     assert w._parse_no_tracks_raw(',,') == (set(), [])
     assert w._parse_no_tracks_raw('In1.Cu,') == ({pcbnew.In1_Cu}, [])  # trailing comma: crashed Grid before #104

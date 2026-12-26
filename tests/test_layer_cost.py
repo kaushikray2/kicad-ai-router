@@ -216,11 +216,9 @@ def test_backend_build_cfg_carries_layer_cost():
 
 # ------------------------------------------------------------ worker Grid
 def test_worker_grid_pricing():
-    try:
-        import pcbnew
-        import worker as w
-    except Exception:
-        print('SKIP worker Grid test: no pcbnew'); return
+    import pytest
+    pcbnew = pytest.importorskip('pcbnew')
+    import worker as w  # outside the guard: a broken worker must fail, not skip
     b = pcbnew.BOARD(); b.SetCopperLayerCount(4)
     try:
         w.BANNED_LAYER_IDS = {pcbnew.In1_Cu}

@@ -35,9 +35,9 @@ Run: python3 tests/test_config_page_controls.py"""
 import os
 
 ROOT = os.path.join(os.path.dirname(__file__), '..')
-PAGE = open(os.path.join(ROOT, 'docker', 'web', 'index.html')).read()
-JS = open(os.path.join(ROOT, 'docker', 'web', 'app.js')).read()
-SERVER = open(os.path.join(ROOT, 'docker', 'server.py')).read()
+PAGE = open(os.path.join(ROOT, 'docker', 'web', 'index.html'), encoding='utf-8').read()
+JS = open(os.path.join(ROOT, 'docker', 'web', 'app.js'), encoding='utf-8').read()
+SERVER = open(os.path.join(ROOT, 'docker', 'server.py'), encoding='utf-8').read()
 
 def test_controls_exist():
     assert 'id="rt_det"' in PAGE and 'id="rt_roo"' in PAGE
@@ -78,7 +78,7 @@ def test_legacy_page_still_served():
     # Phase 2 keeps the old single-file page reachable at /legacy
     # (ui.legacy_page, default true) while / serves the new UI.
     assert "path == '/legacy'" in SERVER
-    legacy = open(os.path.join(ROOT, 'docker', 'config_page.html')).read()
+    legacy = open(os.path.join(ROOT, 'docker', 'config_page.html'), encoding='utf-8').read()
     assert 'id="rt_det"' in legacy  # the old page itself is unchanged
 
 if __name__ == '__main__':

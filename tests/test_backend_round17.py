@@ -24,7 +24,7 @@ the style of tests/test_backend_round16.py; unit tests load
 docker/auth.py fresh. Run standalone or under pytest:
 python3 tests/test_backend_round17.py"""
 import http.client, importlib.machinery, importlib.util, json, os
-import socket, tempfile, threading, time
+import socket, tempfile, threading, time, types
 from http.server import ThreadingHTTPServer
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), '..'))
@@ -217,8 +217,10 @@ def test_297_cancel_during_popen_registration_is_not_lost():
                 json.dump({'status': 'done', 'id': os.path.basename(self._jd)}, f)
             self.returncode = 0
             return 0
-    orig_popen = srv.subprocess.Popen
-    srv.subprocess.Popen = FakePopen
+    real_subprocess = srv.subprocess
+    # Only this server module sees the fake (#320): patching the
+    # real module hands it to every other thread that calls Popen.
+    srv.subprocess = types.SimpleNamespace(**dict(vars(real_subprocess), Popen=FakePopen))
     threading.Thread(target=srv._worker_loop, daemon=True).start()
     try:
         jid, dup = srv.submit_job(b'board-bytes', None, 'b.kicad_pcb', {})
@@ -238,7 +240,7 @@ def test_297_cancel_during_popen_registration_is_not_lost():
         assert rec['status'] == 'cancelled', rec  # not 'done': the cancel was not lost
     finally:
         release.set()
-        srv.subprocess.Popen = orig_popen
+        srv.subprocess = real_subprocess
 
 # ------------------------------------------------------------ #298
 def test_298_create_first_admin_refuses_a_second():

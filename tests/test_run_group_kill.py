@@ -41,29 +41,38 @@ except ImportError:
     pytest.skip('pcbnew not importable; worker cannot load', allow_module_level=True)
 import worker as w
 
-assert hasattr(w, '_kill_group'), '_kill_group helper missing (pre-fix tree)'
 
-# POSIX: a timed-out sleeper is killed promptly, not waited out
-t0 = time.time()
-try:
-    w._run_group([sys.executable, '-c', 'import time; time.sleep(60)'], 1)
-    raise SystemExit('sleeper did not time out')
-except subprocess.TimeoutExpired:
-    pass
-assert time.time() - t0 < 20, 'timeout kill took %.1fs -- the tree was not killed' % (time.time() - t0)
+def test_timed_out_child_is_killed_promptly():
+    assert hasattr(w, '_kill_group'), '_kill_group helper missing (pre-fix tree)'
 
-# Windows branch: with os.name patched for the helper call only,
-# taskkill is absent on this Linux box, so the p.kill() last
-# resort must fire and the helper must not raise.
-class FakeP:
-    pid = 424242; killed = False
-    def kill(self): self.killed = True
-fp = FakeP()
-real_name = os.name
-try:
-    os.name = 'nt'
-    w._kill_group(fp)
-finally:
-    os.name = real_name
-assert fp.killed, 'Windows fallback never reached p.kill()'
-print('PASS test_run_group_kill')
+    # POSIX: a timed-out sleeper is killed promptly, not waited out
+    t0 = time.time()
+    try:
+        w._run_group([sys.executable, '-c', 'import time; time.sleep(60)'], 1)
+        raise AssertionError('sleeper did not time out')
+    except subprocess.TimeoutExpired:
+        pass
+    assert time.time() - t0 < 20, 'timeout kill took %.1fs -- the tree was not killed' % (time.time() - t0)
+
+
+def test_windows_branch_falls_back_to_kill():
+    # Windows branch: with os.name patched for the helper call only,
+    # taskkill is absent on this Linux box, so the p.kill() last
+    # resort must fire and the helper must not raise.
+    class FakeP:
+        pid = 424242; killed = False
+        def kill(self): self.killed = True
+    fp = FakeP()
+    real_name = os.name
+    try:
+        os.name = 'nt'
+        w._kill_group(fp)
+    finally:
+        os.name = real_name
+    assert fp.killed, 'Windows fallback never reached p.kill()'
+
+
+if __name__ == '__main__':
+    test_timed_out_child_is_killed_promptly()
+    test_windows_branch_falls_back_to_kill()
+    print('PASS test_run_group_kill')

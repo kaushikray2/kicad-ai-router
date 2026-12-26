@@ -10,6 +10,25 @@ open-schematics) are named as published by their authors.
 
 Entries below are in a single descending order, newest first (the pre-version dated records from 2026-11-21 close the file).  The README-style sections that used to sit here (Install / Use / Modes / Honest limits) moved to the README appendix on 2026-11-25 (#149 D10).
 
+## Unreleased -- tests that can fail, and answers that arrive (2026-12-26)
+
+- A client the backend refuses can always read the answer (refs #320).
+  The server closed the connection with the request unread, which
+  resets it; on Windows that showed "connection aborted" instead of
+  the 503, 403 or 413. It now reads and discards the rest for at most
+  one second.
+- A job's status.json is written by one thread at a time. The
+  submission could overwrite the worker's "running" with "queued", and
+  on Windows the clash failed the job. This, not the patched Popen the
+  issue suspected, made two tests flaky.
+- 14 test files that ran as plain scripts are now collected tests. Two
+  of them (test_fix_violations, test_pour_skeleton) recorded failures
+  that pytest never looked at; all their checks pass.
+- Tests that printed SKIP and passed now skip. In CI, a skip that is
+  not on a short list fails the run (tests/conftest.py).
+- CI also runs the suite on Windows. The 19 known Windows failures are
+  fixed, two of them by a skip with a reason (refs #305).
+
 ## Unreleased -- desktop fixes for Windows and macOS (2026-12-26)
 
 - "Open result board" opens the board in the running KiCad's own PCB

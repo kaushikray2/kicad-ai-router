@@ -42,7 +42,7 @@ HTML = os.path.join(ROOT, 'docker', 'web', 'index.html')
 JS = os.path.join(ROOT, 'docker', 'web', 'app.js')
 
 def _src(p):
-    with open(p) as f: return f.read()
+    with open(p, encoding='utf-8') as f: return f.read()
 
 def test_provenance_never_interpolated_raw():
     html, js = _src(HTML), _src(JS)

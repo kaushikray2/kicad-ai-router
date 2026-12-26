@@ -36,7 +36,7 @@ spawns the job and it finishes 'done'; post-fix the in-lock
 re-check sees 'cancelled' and the job never spawns.
 
 Run: python3 tests/test_cancel_queue_window.py"""
-import importlib.machinery, importlib.util, json, os, tempfile, threading, time
+import importlib.machinery, importlib.util, json, os, tempfile, threading, time, types
 from http.server import ThreadingHTTPServer
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), '..'))
@@ -94,10 +94,12 @@ def test_cancel_in_queue_window_is_not_lost():
                 json.dump({'status': 'done', 'id': os.path.basename(self._jd)}, f)
             self.returncode = 0
             return 0
-    orig_popen = srv.subprocess.Popen
+    real_subprocess = srv.subprocess
     real_lock = srv._jobs_lock
     trap = _TrapLock(real_lock)
-    srv.subprocess.Popen = FakePopen
+    # Only this server module sees the fake (#320): patching the
+    # real module hands it to every other thread that calls Popen.
+    srv.subprocess = types.SimpleNamespace(**dict(vars(real_subprocess), Popen=FakePopen))
     srv._jobs_lock = trap
     try:
         jid, dup = srv.submit_job(b'board-bytes', None, 'b.kicad_pcb', {})
@@ -116,7 +118,7 @@ def test_cancel_in_queue_window_is_not_lost():
         assert not spawned, 'a job cancelled in the queue window was spawned anyway'
         assert rec.get('status') == 'cancelled', rec  # not overwritten to 'running'/'done'
     finally:
-        srv.subprocess.Popen = orig_popen
+        srv.subprocess = real_subprocess
         srv._jobs_lock = real_lock
 
 

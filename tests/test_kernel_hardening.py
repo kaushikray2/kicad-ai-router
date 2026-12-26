@@ -89,7 +89,7 @@ def test_03_wrong_library_is_refused():
     src = open(t._CPP, encoding='utf-8').read(); assert src.count('step * fac') >= 1
     d = tempfile.mkdtemp(prefix='air-badk-'); cpp = os.path.join(d, 'k.cpp'); out = os.path.join(d, '_astar_kernel.so')
     open(cpp, 'w', encoding='utf-8').write(src.replace('cur.g + step * fac', 'cur.g + 2 * step * fac'))
-    subprocess.run(['g++', '-O1', '-std=c++17', '-fPIC', '-shared', cpp, '-o', out], check=True, capture_output=True, timeout=120)
+    subprocess.run(['g++', '-O1', '-std=c++17', '-fPIC', '-shared', *t.STATIC, cpp, '-o', out], check=True, capture_output=True, timeout=120)
     saved = os.environ.get('AIR_ASTAR_KERNEL_SO')
     try:
         os.environ['AIR_ASTAR_KERNEL_SO'] = out; ak.reset_for_tests()

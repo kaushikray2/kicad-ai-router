@@ -31,11 +31,9 @@ import os, sys
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', 'ai_router'))
 
 def test_worker_layer_cost_guards():
-    try:
-        import pcbnew
-        import worker as w
-    except Exception:
-        print('SKIP worker layer-cost guard test: no pcbnew'); return
+    import pytest
+    pcbnew = pytest.importorskip('pcbnew')
+    import worker as w  # outside the guard: a broken worker must fail, not skip
     P = w._parse_layer_cost_raw
     assert P('In1.Cu=10,In2.Cu=10') == ({pcbnew.In1_Cu: 10, pcbnew.In2_Cu: 10}, [])
     assert P('In1.Cu=1') == ({pcbnew.In1_Cu: 1}, [])        # bounds are inclusive

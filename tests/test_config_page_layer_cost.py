@@ -33,13 +33,13 @@ import os
 
 def test_config_page_wires_layer_cost():
     root = os.path.join(os.path.dirname(__file__), '..')
-    html = open(os.path.join(root, 'docker', 'web', 'index.html')).read()
-    js = open(os.path.join(root, 'docker', 'web', 'app.js')).read()
+    html = open(os.path.join(root, 'docker', 'web', 'index.html'), encoding='utf-8').read()
+    js = open(os.path.join(root, 'docker', 'web', 'app.js'), encoding='utf-8').read()
     assert 'id="rt_cost"' in html                                   # the field exists
     assert 'x-model="form.cost"' in html                            # bound to the form model
     assert 'this.form.cost = rt.layer_cost || \'\';' in js    # populated on load
     assert 'layer_cost: this.form.cost,' in js                      # sent on save
-    server = open(os.path.join(root, 'docker', 'server.py')).read()
+    server = open(os.path.join(root, 'docker', 'server.py'), encoding='utf-8').read()
     assert "'layer_cost'" in server                                # persisted by /api/config
 
 if __name__ == '__main__':

@@ -24,9 +24,11 @@ the job's route record -- exit_code, stopped_by, route_open_only,
 open_at_start, exit_reason -- all-None. The variant now captures --json and
 tool_portfolio seeds last_route from the winning variant's record.
 Run: python3 tests/test_portfolio_route_record.py"""
-import os, stat, sys, tempfile
+import os, sys, tempfile
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', 'ai_router'))
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import pipeline as pl
+from fake_exe import write_fake_exe
 import orchestrator as orc
 
 ALIASES = {'f.cu': 'F.Cu', 'b.cu': 'B.Cu', 'in1.cu': 'In1.Cu', 'gnd': 'In1.Cu',
@@ -49,8 +51,7 @@ sys.exit(3)
 
 def _pipe():
     d = tempfile.mkdtemp()
-    tm = os.path.join(d, 'faketm')
-    open(tm, 'w').write(FAKE_TM); os.chmod(tm, stat.S_IRWXU)
+    tm = write_fake_exe(os.path.join(d, 'faketm'), FAKE_TM)
     pipe = object.__new__(pl.Pipeline)
     pipe.workdir = d; pipe.pass_no = 0; pipe._oseq = 0; pipe.ledger = []
     pipe.board_path = os.path.join(d, 'input.kicad_pcb')
@@ -95,8 +96,7 @@ sys.exit(1)
 
 def _pipe_tm(body):
     d = tempfile.mkdtemp()
-    tm = os.path.join(d, 'faketm')
-    open(tm, 'w').write(body); os.chmod(tm, stat.S_IRWXU)
+    tm = write_fake_exe(os.path.join(d, 'faketm'), body)
     pipe = object.__new__(pl.Pipeline)
     pipe.workdir = d; pipe.pass_no = 0; pipe._oseq = 0; pipe.ledger = []
     pipe.board_path = os.path.join(d, 'input.kicad_pcb')

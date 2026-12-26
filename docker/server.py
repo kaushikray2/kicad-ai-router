@@ -556,10 +556,18 @@ def runs_root(): return os.path.join(DATA, 'runs')
 
 def job_dir(jid): return os.path.join(runs_root(), jid)
 
+# (#320): submit_job and the worker thread write the same job's
+# status.json at nearly the same moment. Unordered, a 'queued'
+# snapshot could land on disk after the worker's 'running'; on
+# Windows the second os.replace was refused (WinError 5), which
+# failed the job or the submission. Snapshot and write are one step.
+_status_lock = threading.Lock()
+
 def _write_status(jid):
-    rec = _jobs.get(jid)
-    if rec:
-        _atomic_write(os.path.join(job_dir(jid), 'status.json'), json.dumps(rec, indent=1).encode())
+    with _status_lock:
+        rec = _jobs.get(jid)
+        if rec:
+            _atomic_write(os.path.join(job_dir(jid), 'status.json'), json.dumps(dict(rec), indent=1).encode())
 
 def _load_existing_jobs():
     root = runs_root(); os.makedirs(root, exist_ok=True)
@@ -1207,7 +1215,7 @@ class Handler(BaseHTTPRequestHandler):
             try: _unread = int(self.headers.get('Content-Length') or 0)
             except (TypeError, ValueError): _unread = -1  # (#304): invalid framing -- the stream cannot be trusted
             if _unread != 0:
-                self.close_connection = True
+                self.close_connection = True; self._body_unread = True
                 headers = dict(headers or {}); headers['Connection'] = 'close'
         if isinstance(body, (dict, list)): body = json.dumps(body).encode()
         if isinstance(body, str): body = body.encode()
@@ -1239,6 +1247,23 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def finish(self):
+        super().finish()
+        if not getattr(self, '_body_unread', False): return
+        # (#320): closing with the refused body unread resets the
+        # connection, and a client still sending it (on Windows, any
+        # client) can lose the answer: "connection aborted" instead
+        # of the 403 or 413. Read and discard it first, briefly.
+        end = time.monotonic() + REFUSED_LINGER_S
+        try:
+            self.connection.shutdown(socket.SHUT_WR)
+            while True:
+                left = end - time.monotonic()
+                if left <= 0: break
+                self.connection.settimeout(left)
+                if not self.connection.recv(65536): break
+        except OSError: pass
+
     def _refuse_te(self):
         # (#311; the #321 HTTP-framing item, pulled forward by the
         # owner's ruling because it is the same function): any
@@ -1251,7 +1276,7 @@ class Handler(BaseHTTPRequestHandler):
         # check before any read. Every legitimate client of this
         # backend (the plugin, the web UI, curl) sends a
         # Content-Length body.
-        self.close_connection = True
+        self.close_connection = True; self._body_unread = True
         self._send(400, {'error': 'Transfer-Encoding is not accepted; send the body with a Content-Length'},
                    headers={'Connection': 'close'})
 
@@ -1963,12 +1988,59 @@ def _user_cli(args):
 MAX_CONNECTIONS = 64
 MAX_CONNECTIONS_PER_IP = 16
 
+# (#320): closing a refused connection while its request is unread
+# or still on the way resets it, and the reset can reach the client
+# before it has read the 503. Refused sockets are therefore read
+# and discarded until the client closes, for at most REFUSED_LINGER_S,
+# on one thread that exists only while there are any. Past
+# REFUSED_LINGER_MAX they are closed at once, as before, so a flood
+# can't tie up more than that. The accept thread never waits.
+REFUSED_LINGER_S = 1.0
+REFUSED_LINGER_MAX = 64
+
+class _RefusedLinger:
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._open = {}  # socket -> deadline
+        self._running = False
+    def add(self, sock):
+        # True when the socket is taken over; False: the caller closes it.
+        try:
+            sock.setblocking(False)
+            sock.shutdown(socket.SHUT_WR)
+        except OSError: return False
+        with self._lock:
+            if len(self._open) >= REFUSED_LINGER_MAX: return False
+            if not self._running:
+                try: threading.Thread(target=self._run, daemon=True).start()
+                except RuntimeError: return False  # no thread to be had
+                self._running = True
+            self._open[sock] = time.monotonic() + REFUSED_LINGER_S
+            return True
+    def _run(self):
+        while True:
+            with self._lock:
+                if not self._open:
+                    self._running = False; return
+                items = list(self._open.items())
+            for sock, deadline in items:
+                done = time.monotonic() >= deadline
+                if not done:
+                    try: done = not sock.recv(65536)  # b'': the client closed
+                    except (BlockingIOError, InterruptedError): pass
+                    except OSError: done = True
+                if done:
+                    with self._lock: self._open.pop(sock, None)
+                    sock.close()
+            time.sleep(0.02)
+
 class BackendHTTPServer(ThreadingHTTPServer):
     daemon_threads = True
     def __init__(self, *a, **kw):
         self._conn_slots = threading.BoundedSemaphore(MAX_CONNECTIONS)
         self._ip_lock = threading.Lock()
         self._ip_counts = {}
+        self._refused = _RefusedLinger()
         super().__init__(*a, **kw)
     def _refuse_conn(self, request):
         try:
@@ -1978,7 +2050,7 @@ class BackendHTTPServer(ThreadingHTTPServer):
                             b'Content-Length: ' + str(len(body)).encode('ascii') + b'\r\n'
                             b'Retry-After: 1\r\nConnection: close\r\n\r\n' + body)
         except OSError: pass
-        self.shutdown_request(request)
+        if not self._refused.add(request): self.shutdown_request(request)
     def _release_conn(self, client_address):
         ip = client_address[0] if client_address else ''
         with self._ip_lock:

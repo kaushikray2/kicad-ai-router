@@ -207,7 +207,8 @@ def test_compatible_available_classification():
     res = _with_fake_gen(table, lambda: w.cmd_ilp_repair(path, out, ['SIGA', 'SIGC']))
     r1 = res['diag']['rounds'][0]
     if r1['solver'] != 'highs':
-        print('skip: solver is %s, slack pricing needs milp' % r1['solver']); return
+        import pytest
+        pytest.skip('solver is %s, slack pricing needs milp' % r1['solver'])
     assert r1['not_selected'] == {'SIGC': 'compatible_available'}, r1['not_selected']
     assert res['nets']['SIGC'] == 'not_selected', res['nets']
 

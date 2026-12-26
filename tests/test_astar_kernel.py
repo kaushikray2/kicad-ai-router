@@ -33,6 +33,9 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', 'ai_router'))
 
 _PKG_SO = os.path.join(os.path.dirname(__file__), '..', 'ai_router', '_astar_kernel.so')
 _CPP = os.path.join(os.path.dirname(__file__), '..', 'native', 'astar_kernel.cpp')
+# Windows doesn't look on PATH for the DLLs a library needs, so MinGW's
+# runtime has to go inside it (#320).
+STATIC = ['-static'] if os.name == 'nt' else []
 
 
 def _skip(why):
@@ -52,7 +55,7 @@ def _ensure_kernel(ak):
         return False
     out = os.path.join(tempfile.mkdtemp(prefix='air-astar-'), '_astar_kernel.so')
     subprocess.run(['g++', '-O2', '-std=c++17', '-ffp-contract=off',
-                    '-fno-fast-math', '-fPIC', '-shared', _CPP, '-o', out],
+                    '-fno-fast-math', '-fPIC', '-shared', *STATIC, _CPP, '-o', out],
                    check=True, capture_output=True, timeout=120)
     os.environ['AIR_ASTAR_KERNEL_SO'] = out
     ak.reset_for_tests()
