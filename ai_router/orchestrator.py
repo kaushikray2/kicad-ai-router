@@ -29,9 +29,9 @@ try:
 except ImportError:
     from llm_client import LLMClient, LLMError
 try:
-    from .pipeline import Pipeline, cost_tail, fault_count, parse_layer_cost, starved_delta, _final_key, _unc_key
+    from .pipeline import Pipeline, cost_tail, fault_count, parse_layer_cost, starved_delta, _beats, _deciding_caps, _final_key, _unc_key
 except ImportError:
-    from pipeline import Pipeline, cost_tail, fault_count, parse_layer_cost, starved_delta, _final_key, _unc_key
+    from pipeline import Pipeline, cost_tail, fault_count, parse_layer_cost, starved_delta, _beats, _deciding_caps, _final_key, _unc_key
 try:
     from .config import DEFAULTS as _CFG_DEFAULTS
 except Exception:
@@ -430,8 +430,9 @@ def run_auto(cfg, pipe, log):
             if _shared_best is not None: pipe_a._best_state = _shared_best
             res_a = _run_auto_once(cfg2, pipe_a, log)
             ka, kb = _final_key(res_a['gate']), _final_key(res_b['gate'])
-            log('Layer-law policy: A key %s vs B key %s -- keeping %s' % (ka, kb, 'A' if ka < kb else 'B'))
-            keep = res_a if ka < kb else res_b
+            a_wins = _beats(res_a['gate'], res_b['gate'])  # #334: B stays when A cannot be judged
+            log('Layer-law policy: A key %s vs B key %s -- keeping %s' % (ka, kb, 'A' if a_wins else 'B'))
+            keep = res_a if a_wins else res_b
             # #241: the kept result carries the RUN's deadline
             # label -- if either variant was deadline-bound,
             # the delivered result was too.
@@ -441,6 +442,10 @@ def run_auto(cfg, pipe, log):
                                             or res_b.get('nondeterministic'))
             return keep
     return _run_auto_once(cfg, pipe, log)
+
+def _no_dirtier(g, base_gate):
+    # #334: a fault count at KiCad's report limit cannot show this.
+    return fault_count(g) <= fault_count(base_gate) and not _deciding_caps(g)
 
 def _run_auto_once(cfg, pipe, log):
     log('AUTO policy: base gate + summary + scorecard')
@@ -478,7 +483,7 @@ def _run_auto_once(cfg, pipe, log):
         if pg is not None:
             if (pipe.last_gate or {}).get('board') != pipe.current:
                 pg = pipe.tool_gate(pipe.current)  # last_gate may hold a losing candidate's gate
-            best = (_final_key(pg), pipe.current)  # v1.11.4 (#115): was an inline copy of this key's shape
+            best = (_final_key(pg), pipe.current, pg)  # v1.11.4 (#115): was an inline copy of this key's shape
             gate = pg
             # v1.9.6 (#37): skip passes ONLY for a winner that is fully
             # connected (any net kind -- split_nets excludes GND, so
@@ -486,7 +491,7 @@ def _run_auto_once(cfg, pipe, log):
             # the base board. A dirty-but-connected --relax winner
             # previously locked its copper faults in unseen.
             splits_any = (pg.get('split_nets') or []) + (pg.get('split_pour_nets') or [])
-            if _unc_key(pg) == 0 and not splits_any and fault_count(pg) <= fault_count(base_gate):
+            if _unc_key(pg) == 0 and not splits_any and _no_dirtier(pg, base_gate):
                 log('Portfolio board is fully connected and no dirtier than base -- skipping TraceMaker passes')
                 max_passes = 0
     for pno in range(1, max_passes + 1):
@@ -498,7 +503,7 @@ def _run_auto_once(cfg, pipe, log):
         gate = pipe.tool_gate()
         failing = list(gate.get('split_nets') or [])
         key = _final_key(gate)  # v1.11.4 (#115): len(failing) IS len(gate's split_nets); one key definition, no inline copies
-        if best is None or key < best[0]: best = (key, pipe.current)
+        if best is None or _beats(gate, best[2]): best = (key, pipe.current, gate)  # #334: compared as gates, so a capped count cannot win a tie
         if not failing:
             log('All signal nets connected after pass %d' % pno)
             break

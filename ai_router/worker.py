@@ -44,6 +44,14 @@ except Exception:
         astar_kernel = None
 
 try:
+    from . import drc_caps  # (#334): KiCad's DRC report limit
+except Exception:
+    try:
+        import drc_caps
+    except Exception:
+        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+        import drc_caps
+try:
     from . import child_registry  # (#314): the backend runner's child-process registry
 except Exception:
     try:
@@ -852,6 +860,41 @@ FAULT_CLASSES = ('shorting_items', 'clearance', 'items_not_allowed',
                  'drill_out_of_range', 'track_width', 'solder_mask_bridge',
                  'track_dangling', 'via_dangling', 'copper_sliver')
 
+def cmd_size_census(board_path):
+    # #334: how many vias and holes are smaller than the board allows,
+    # counted from the board itself, for when KiCad's report stops at
+    # its limit. The same tests as KiCad's via_diameter and
+    # drill_out_of_range checks: a via's narrowest copper against the
+    # minimum via size, every via drill and pad hole against the
+    # minimum hole (microvias against their own diameter minimum; a
+    # small microvia drill is a different DRC type). Custom rules on
+    # these sizes are not evaluated here: then there is no exact
+    # count and the caller treats the type as unknown.
+    dru = os.path.splitext(board_path)[0] + '.kicad_dru'
+    if os.path.exists(dru):
+        with open(dru, encoding='utf-8', errors='replace') as f: text = f.read()
+        if 'via_diameter' in text or 'hole_size' in text: return {'status': 'custom_rules'}
+    b = pcbnew.LoadBoard(board_path)
+    ds = b.GetDesignSettings()
+    small = holes = 0
+    for t in b.GetTracks():
+        if t.Type() != pcbnew.PCB_VIA_T: continue
+        micro = t.GetViaType() == pcbnew.VIATYPE_MICROVIA
+        width = min(t.GetWidth(l) for l in (t.TopLayer(), t.BottomLayer()))
+        if width < (ds.m_MicroViasMinSize if micro else ds.m_ViasMinSize): small += 1
+        if not micro and t.GetDrillValue() < ds.m_MinThroughDrill: holes += 1
+    for fp in b.GetFootprints():
+        for pad in fp.Pads():
+            d = pad.GetDrillSize(); d = min(d.x, d.y)
+            if 0 < d < ds.m_MinThroughDrill: holes += 1
+    return {'status': 'ok', 'via_diameter': small, 'drill_out_of_range': holes}
+
+def _size_census_child(board_file, timeout):
+    # In its own process: a second LoadBoard here could switch the
+    # project settings under the board being edited.
+    res, _err = _worker_child([sys.executable, os.path.abspath(__file__), 'size_census', '--board', board_file, '--result', board_file + '.sizes.json'], board_file + '.sizes.json', timeout)
+    return res if (res or {}).get('status') == 'ok' else {}
+
 def _drc_fault_census(board_file, kicad_cli, timeout=900):
     # (#165): the stage's own fault detection, run per fault attempt
     # so a fix is only allowed to stand when the recount does not
@@ -873,15 +916,35 @@ def _drc_fault_census(board_file, kicad_cli, timeout=900):
     if p.returncode != 0 or not os.path.exists(jp):
         raise RuntimeError('kicad-cli DRC (fault census) failed (rc=%s) on %s: %s' % (p.returncode, os.path.basename(board_file), (p.stderr or '')[-300:]))
     doc = json.load(open(jp))
-    n = 0
+    n = 0; kinds = {}
     for v in doc.get('violations') or []:
-        if (v.get('type') or '') in FAULT_CLASSES and (v.get('items') or []): n += 1
+        t = v.get('type') or ''
+        if t in FAULT_CLASSES:
+            kinds[t] = kinds.get(t, 0) + 1
+            if v.get('items') or []: n += 1
     uncs = doc.get('unconnected_items') or []
     pour = 0
     for u in uncs:
         items = u.get('items') or []
         if items and all(str(it.get('description', '')).split(' ', 1)[0] == 'Zone' for it in items): pour += 1
-    return {'faults': n, 'unconnected': len(uncs), 'pour_unconnected': pour}
+    if uncs: kinds['unconnected_items'] = len(uncs)
+    out = {'faults': n, 'unconnected': len(uncs), 'pour_unconnected': pour}
+    if any(t in drc_caps.COUNTABLE for t in drc_caps.capped_types(kinds)):
+        listed = dict(kinds)
+        kinds, used = drc_caps.use_exact(kinds, _size_census_child(board_file, min(timeout, 300)))
+        out['faults'] += sum(kinds[t] - listed[t] for t in used)
+        for t in used: kinds.pop(t)  # counted exactly, so no longer a minimum
+    capped = drc_caps.capped_types(kinds)
+    if capped: out['capped'] = capped  # #334: these counts are minimums
+    return out
+
+def _census_no_worse(after, before):
+    # #334: a count at KiCad's report limit cannot show that a fix
+    # added nothing, so such a fix does not stand.
+    return (after['faults'] <= before['faults']
+            and after['unconnected'] <= before['unconnected']
+            and after['pour_unconnected'] <= before['pour_unconnected']
+            and not after.get('capped'))
 
 def _census_count(board_file, kicad_cli, timeout=900):
     # (#307): the census as a value, not an exception: returns
@@ -1059,9 +1122,7 @@ def cmd_fix_violations(board_path, out_path, faults, kicad_cli='kicad-cli', budg
                 att = {'net': net, 'faults_before': census_before['faults'], 'faults_after': census_after['faults'],
                        'unconnected_before': census_before['unconnected'], 'unconnected_after': census_after['unconnected'],
                        'pour_before': census_before['pour_unconnected'], 'pour_after': census_after['pour_unconnected']}
-                if (census_after['faults'] <= census_before['faults']
-                        and census_after['unconnected'] <= census_before['unconnected']
-                        and census_after['pour_unconnected'] <= census_before['pour_unconnected']):
+                if _census_no_worse(census_after, census_before):
                     att['outcome'] = 'fixed'
                     attempts.append(att)
                     ok = net; break
@@ -1074,6 +1135,8 @@ def cmd_fix_violations(board_path, out_path, faults, kicad_cli='kicad-cli', budg
                         att['reason'] = 'unconnected grew %d -> %d' % (census_before['unconnected'], census_after['unconnected'])
                     elif census_after['pour_unconnected'] > census_before['pour_unconnected']:
                         att['reason'] = 'pour splits grew %d -> %d' % (census_before['pour_unconnected'], census_after['pour_unconnected'])
+                    elif census_after.get('capped'):
+                        att['reason'] = "%s at KiCad's report limit" % ', '.join(census_after['capped'])  # #334
                 attempts.append(att)
             for a in attempts:
                 if a['faults_before'] is None and census_before is not None:
@@ -4925,6 +4988,7 @@ def main():
     if a.cmd == 'summary': res = cmd_summary(a.board, fast=getattr(a, 'fast', False))
     elif a.cmd == 'scorecard': res = cmd_scorecard(a.board)
     elif a.cmd == 'skeleton': res = cmd_skeleton(a.board)
+    elif a.cmd == 'size_census': res = cmd_size_census(a.board)  # #334
     elif a.cmd == 'fix_violations':
         _fv_budget = getattr(a, 'budget', None)
         _fv_end = _stage_end_time(_fv_budget)  # #316 (owner hold, PR #355): ONE end time for the whole worker call, computed once here -- the yield retry measures against the same end time, so it can never spend a second full budget inside the worker timeout
