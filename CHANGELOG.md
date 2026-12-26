@@ -31,8 +31,8 @@ Entries below are in a single descending order, newest first (the pre-version da
   the unlisted base faults would look router-added.
 - Measured: in 9,594 saved gate records Singularity is the only
   development board at the limit in a counted type (its input has 212
-  undersized vias). Our counts equal KiCad's on the other 21 boards of
-  the A/B set and on Singularity split into halves. Replaying its saved
+  undersized vias). Our counts equal KiCad's on the other 22 boards of
+  the flags b0 set and on Singularity split into halves. Replaying its saved
   run gives the same keep/reject decision at every repair step.
   Mapone AUTO is byte-identical (2bb6cbd0...), KiCad 10.0.9.
 
