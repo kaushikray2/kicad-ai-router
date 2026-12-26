@@ -916,7 +916,7 @@ def _drc_fault_census(board_file, kicad_cli, timeout=900):
     jp = board_file + '.drc.json'
     p = subprocess.run([kicad_cli, 'pcb', 'drc', '--refill-zones',
                         '--format', 'json', '--output', jp, board_file],
-                       capture_output=True, text=True, timeout=timeout, **_spawn_kwargs())
+                       capture_output=True, encoding='utf-8', errors='replace', timeout=timeout, **_spawn_kwargs())
     if p.returncode != 0 or not os.path.exists(jp):
         raise RuntimeError('kicad-cli DRC (fault census) failed (rc=%s) on %s: %s' % (p.returncode, os.path.basename(board_file), (p.stderr or '')[-300:]))
     doc = json.load(open(jp))
@@ -2620,7 +2620,7 @@ def cmd_finish_leg(board_path, out_path, net, attempt_select=False):
                     if LAYER_COST_RAW: pline += ['--layer-cost', LAYER_COST_RAW]
                     if SKELETON_ON: pline += ['--skeleton']
                     try:
-                        subprocess.run(pline, capture_output=True, text=True, timeout=600, **_spawn_kwargs())
+                        subprocess.run(pline, capture_output=True, encoding='utf-8', errors='replace', timeout=600, **_spawn_kwargs())
                         pres = json.load(open(ppath))
                         verdict = bool(pres.get('bridgeable'))
                     except subprocess.TimeoutExpired:
@@ -2825,7 +2825,7 @@ def _worker_child(cmdline, rpath, timeout, new_session=True):
     import subprocess
     try:
         p = subprocess.Popen(cmdline, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                             text=True, start_new_session=new_session,
+                             encoding='utf-8', errors='replace', start_new_session=new_session,
                              **_spawn_kwargs())
     except Exception as e:
         return None, {'reason': 'exception:' + type(e).__name__, 'stderr_tail': ''}
@@ -3212,7 +3212,7 @@ def cmd_long_leg(board_path, out_path, net):
         if LAYER_COST_RAW: cmdline += ['--layer-cost', LAYER_COST_RAW]
         if SKELETON_ON: cmdline += ['--skeleton']
         try:
-            subprocess.run(cmdline, capture_output=True, text=True, timeout=900, **_spawn_kwargs())
+            subprocess.run(cmdline, capture_output=True, encoding='utf-8', errors='replace', timeout=900, **_spawn_kwargs())
             res = json.load(open(rpath))
         except subprocess.TimeoutExpired:
             timeout_hit = True  # #293: the 900 s wall clock, not the board, failed this attempt
@@ -3707,7 +3707,7 @@ def cmd_heal(board_path, out_path, only=None):
                 if LAYER_COST_RAW: cmdline += ['--layer-cost', LAYER_COST_RAW]
                 if SKELETON_ON: cmdline += ['--skeleton']
                 try:
-                    subprocess.run(cmdline, capture_output=True, text=True, timeout=300, **_spawn_kwargs())
+                    subprocess.run(cmdline, capture_output=True, encoding='utf-8', errors='replace', timeout=300, **_spawn_kwargs())
                     res = json.load(open(rpath))
                 except subprocess.TimeoutExpired:
                     timeout_hit = True; net_timeout = True  # #294: the 300 s wall clock, not the board, failed this bridge
@@ -4596,7 +4596,7 @@ def _run_group(cmd, timeout, cwd=None):
     # NameError and the KRT/Freerouting legs silently returned
     # run_failed since v1.10.1.
     import subprocess
-    p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, cwd=cwd, start_new_session=True, **_spawn_kwargs())
+    p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, encoding='utf-8', errors='replace', cwd=cwd, start_new_session=True, **_spawn_kwargs())
     # (#314): the engine group (the Freerouting JVM, KRT's native
     # children) roots its own session -- register it so the
     # runner's cancel handler reaches it.

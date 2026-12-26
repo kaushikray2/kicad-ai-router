@@ -29,6 +29,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 WORKER = os.path.join(HERE, 'worker.py')
 RACE_LEG = os.path.join(HERE, 'race_leg.py')  # Phase 2E (#66): one portfolio leg, run as a child process
 
+ENGINE_NOT_SET = 'TraceMaker is not configured. Set the path to its program (tracemaker_path), or run on a backend.'
+
 class PipelineError(Exception):
     pass
 
@@ -96,8 +98,10 @@ except Exception:
 
 try:
     from . import naming
+    from . import kicad_tools
 except Exception:
     import naming
+    import kicad_tools
 # v1.12.2 (#170): the Phase 2 engine run contracts (pure helpers:
 # route flags, exit-code mapping, stopped_by, why_open lines).
 try:
@@ -585,6 +589,8 @@ class Pipeline:
     def __init__(self, cfg, board_path, log):
         self.cfg = dict(cfg)  # #189: the run coerces keys (route_open_only forces strip_existing off); that write belongs to the run, not to the caller's dict
         self.log = log
+        if self.cfg.get('tracemaker_path') == '':
+            raise PipelineError(ENGINE_NOT_SET)  # #319: before any work is done
         self.board_path = os.path.abspath(board_path)
         stamp = time.strftime('%Y%m%d-%H%M%S')
         self.workdir = os.path.join(os.path.dirname(self.board_path), 'ai-route-' + stamp)
@@ -818,7 +824,7 @@ class Pipeline:
             self.log('Native kernel: search %s, grid stamping %s (%s) -- repair steps will be slower' % (k.get('search'), k.get('stamp'), k.get('reason')))
 
     def _worker(self, cmd, *args, timeout=1800):
-        py = shutil.which('python3') or sys.executable
+        py = kicad_tools.python_exe()
         self._wseq = getattr(self, '_wseq', 0) + 1
         result_path = os.path.join(self.workdir, 'worker-%s-%d.json' % (cmd, self._wseq))
         for _i, _a in enumerate(args):
@@ -835,7 +841,7 @@ class Pipeline:
         cmdline = [py, WORKER, cmd] + list(args) + ['--result', result_path]
         _oom_base = oom_probe.oom_kill_count()  # (#311): baseline for the SIGKILL naming below
         try:
-            p = subprocess.run(cmdline, capture_output=True, text=True, timeout=timeout, **child_registry.spawn_kwargs())  # v1.10.1 (#55): per-command -- engine commands pass 3900 so the worker outlives the engines' own 2400/3600 s timeouts
+            p = subprocess.run(cmdline, capture_output=True, encoding='utf-8', errors='replace', timeout=timeout, env=kicad_tools.child_env(), **child_registry.spawn_kwargs())  # v1.10.1 (#55): per-command -- engine commands pass 3900 so the worker outlives the engines' own 2400/3600 s timeouts
         except subprocess.TimeoutExpired:
             # #317: the worker's wall clock (1800 s default; the
             # engine-carrying commands pass 3900) decided this
@@ -846,7 +852,7 @@ class Pipeline:
             raise
         if os.path.exists(result_path):
             try:
-                with open(result_path) as f: return json.load(f)
+                with open(result_path, encoding='utf-8', errors='replace') as f: return json.load(f)
             except Exception:
                 pass
         lines = [l for l in p.stdout.strip().splitlines() if l.strip()]
@@ -953,7 +959,7 @@ class Pipeline:
                     # 'done' must not deliver that done unlabelled.
                     self._mark_nondeterministic('engine_oom')
                 _tail = ''
-                try: _tail = open(log_path).read().strip().splitlines()[-1][:200]
+                try: _tail = open(log_path, encoding='utf-8', errors='replace').read().strip().splitlines()[-1][:200]
                 except Exception: pass
                 raise PipelineError('%s: %s (see %s)' % (_err, _tail, log_path))
             raise PipelineError('TraceMaker produced no board (see %s)' % log_path)
@@ -962,7 +968,7 @@ class Pipeline:
         except Exception as e:
             self.log('WARNING: post-route refill failed (%s) — continuing; the gate refills before measuring' % e)
         self._sidecars(outp)
-        text = open(log_path).read()
+        text = open(log_path, encoding='utf-8', errors='replace').read()
         # v1.9 (Phase 1.4): read the engine's JSON diagnostics -- the
         # route report (counts, completion, per-variant results) and
         # the stuck report (structured unrouted connections with
@@ -973,7 +979,7 @@ class Pipeline:
         stuck = {'unrouted': [], 'by_reason': []}
         rj = {}
         try:
-            rj = json.load(open(os.path.join(self.workdir, 'route%d.json' % self.pass_no)))
+            rj = json.load(open(os.path.join(self.workdir, 'route%d.json' % self.pass_no), encoding='utf-8', errors='replace'))
             routed = (rj.get('routed'), rj.get('connections'))
             stuck['route'] = {k: rj.get(k) for k in ('completion_pct', 'seconds', 'open', 'unconnected_after_refill')}
             stuck['failures'] = rj.get('failures') or []
@@ -982,7 +988,7 @@ class Pipeline:
         except Exception:
             pass
         try:
-            sj = json.load(open(os.path.join(self.workdir, 'stuck%d.json' % self.pass_no)))
+            sj = json.load(open(os.path.join(self.workdir, 'stuck%d.json' % self.pass_no), encoding='utf-8', errors='replace'))
             for u in sj.get('unrouted') or []:
                 fr, to = u.get('from') or {}, u.get('to') or {}
                 stuck['unrouted'].append({'net': u.get('net'),
@@ -1488,7 +1494,8 @@ class Pipeline:
             json.dump(job, f, default=str)
         out_path = os.path.join(legdir, 'child.out')
         with open(out_path, 'ab') as out:
-            proc = subprocess.Popen([sys.executable, RACE_LEG, job_path],
+            proc = subprocess.Popen([kicad_tools.python_exe(), RACE_LEG, job_path],
+                                    env=kicad_tools.child_env(),
                                     stdout=out, stderr=subprocess.STDOUT,
                                     start_new_session=True,
                                     **child_registry.spawn_kwargs())
@@ -1506,7 +1513,7 @@ class Pipeline:
         rp = os.path.join(h['dir'], 'leg-result.json')
         if os.path.exists(rp):
             try:
-                with open(rp) as f:
+                with open(rp, encoding='utf-8', errors='replace') as f:
                     oc = json.load(f)
                 oc['engine'] = h['engine']
                 if oc.get('nondeterministic'):
@@ -1613,7 +1620,7 @@ class Pipeline:
                 if _rc == -9 and oom_probe.oom_confirmed(_oom_base):
                     self._mark_nondeterministic('engine_oom')  # #317: confirmed OOM kill of the engine leg (comment 7431283258)
                 _tail = ''
-                try: _tail = open(log_path).read().strip().splitlines()[-1][:200]
+                try: _tail = open(log_path, encoding='utf-8', errors='replace').read().strip().splitlines()[-1][:200]
                 except Exception: pass
                 raise PipelineError('%s: %s (see %s)' % (_err, _tail, log_path))
             raise PipelineError('TraceMaker variant %s produced no board (see %s)' % (eng, log_path))
@@ -1624,7 +1631,7 @@ class Pipeline:
         # record (same fields tool_route bakes into last_route), so
         # a portfolio win can seed the job's route record.
         _rj = {}
-        try: _rj = json.load(open(outp + '.route.json'))
+        try: _rj = json.load(open(outp + '.route.json', encoding='utf-8', errors='replace'))
         except Exception: pass
         # (#193): engine_error was consulted only when the output
         # file was MISSING -- a variant that failed (rc / JSON
@@ -1638,7 +1645,7 @@ class Pipeline:
             if (_rc == -9 or _rj.get('exit_code') == -9) and oom_probe.oom_confirmed(_oom_base):
                 self._mark_nondeterministic('engine_oom')  # #317: confirmed OOM kill of the engine leg (comment 7431283258)
             _tail = ''
-            try: _tail = open(log_path).read().strip().splitlines()[-1][:200]
+            try: _tail = open(log_path, encoding='utf-8', errors='replace').read().strip().splitlines()[-1][:200]
             except Exception: pass
             raise PipelineError('%s: %s (see %s)' % (_err, _tail, log_path))
         if _rj.get('time_limited') or _rj.get('stopped_by') == 'time':
@@ -1675,10 +1682,10 @@ class Pipeline:
         _oom_base = oom_probe.oom_kill_count()  # (#311): baseline for the SIGKILL naming in the text path below
         jp = os.path.join(self.workdir, 'gate-%03d.drc.json' % seq)
         try:
-            p = subprocess.run([self.cfg.get('kicad_cli', 'kicad-cli'), 'pcb', 'drc', '--refill-zones',
-                                '--format', 'json', '--output', jp, board], capture_output=True, text=True, timeout=900, **child_registry.spawn_kwargs())
+            p = subprocess.run([kicad_tools.kicad_cli(self.cfg.get('kicad_cli')), 'pcb', 'drc', '--refill-zones',
+                                '--format', 'json', '--output', jp, board], capture_output=True, encoding='utf-8', errors='replace', timeout=900, **child_registry.spawn_kwargs())
             if p.returncode == 0 and os.path.exists(jp):
-                doc = json.load(open(jp))
+                doc = json.load(open(jp, encoding='utf-8', errors='replace'))
                 viols = doc['violations']; uncs = doc['unconnected_items']
                 classes = dict(Counter(v.get('type') or 'unknown' for v in viols))
                 if uncs: classes['unconnected_items'] = len(uncs)
@@ -1701,8 +1708,8 @@ class Pipeline:
             pass
         tp = os.path.join(self.workdir, 'gate-%03d.drc.txt' % seq)
         try:
-            p = subprocess.run([self.cfg.get('kicad_cli', 'kicad-cli'), 'pcb', 'drc', '--refill-zones',
-                                '--output', tp, board], capture_output=True, text=True, timeout=900, **child_registry.spawn_kwargs())
+            p = subprocess.run([kicad_tools.kicad_cli(self.cfg.get('kicad_cli')), 'pcb', 'drc', '--refill-zones',
+                                '--output', tp, board], capture_output=True, encoding='utf-8', errors='replace', timeout=900, **child_registry.spawn_kwargs())
         except subprocess.TimeoutExpired:
             self._mark_nondeterministic('gate_drc_timeout')  # #317
             raise
@@ -1714,7 +1721,7 @@ class Pipeline:
                 # across the measure (oom_probe).
                 raise PipelineError(oom_probe.killed_by_sigkill_text('kicad-cli DRC', _oom_base) + ' on ' + os.path.basename(board))
             raise PipelineError('kicad-cli DRC failed (rc=%s) on %s: %s' % (p.returncode, os.path.basename(board), (p.stderr or '')[-300:]))
-        d = open(tp).read()
+        d = open(tp, encoding='utf-8', errors='replace').read()
         total = int(re.search(r'Found (\d+) DRC violations', d).group(1))
         unc = int(re.search(r'Found (\d+) unconnected', d).group(1))
         classes = dict(Counter(re.findall(r'^\[(\w+)\]', d, re.M)))
@@ -2071,14 +2078,14 @@ class Pipeline:
         self._gseq += 1
         jp = os.path.join(self.workdir, 'fix-%03d.drc.json' % self._gseq)
         try:
-            p = subprocess.run([self.cfg.get('kicad_cli', 'kicad-cli'), 'pcb', 'drc', '--refill-zones',
-                                '--format', 'json', '--output', jp, board], capture_output=True, text=True, timeout=900, **child_registry.spawn_kwargs())
+            p = subprocess.run([kicad_tools.kicad_cli(self.cfg.get('kicad_cli')), 'pcb', 'drc', '--refill-zones',
+                                '--format', 'json', '--output', jp, board], capture_output=True, encoding='utf-8', errors='replace', timeout=900, **child_registry.spawn_kwargs())
         except subprocess.TimeoutExpired:
             self._mark_nondeterministic('gate_drc_timeout')  # #317
             raise
         if p.returncode != 0 or not os.path.exists(jp):
             raise PipelineError('kicad-cli DRC (fault items) failed (rc=%s) on %s: %s' % (p.returncode, os.path.basename(board), (p.stderr or '')[-300:]))
-        doc = json.load(open(jp))
+        doc = json.load(open(jp, encoding='utf-8', errors='replace'))
         out = []
         for v in doc.get('violations') or []:
             t = v.get('type') or ''
@@ -2140,7 +2147,7 @@ class Pipeline:
         _rem = self._deadline_remaining()
         _wt = 1800 if _rem is None else min(1800, max(_rem, 0.0) + 300)
         r = self._worker('fix_violations', '--board', self.current, '--out', outp, '--faults', fp,
-                         '--kicad-cli', self.cfg.get('kicad_cli', 'kicad-cli'),  # #165: the per-fault recount uses the same DRC binary as the gate
+                         '--kicad-cli', kicad_tools.kicad_cli(self.cfg.get('kicad_cli')),  # #165: the per-fault recount uses the same DRC binary as the gate
                          '--budget', str(max(1.0, _wt - 120)),  # #316: the stage budget inside the worker timeout
                          *self._leg_ban_args(), *self._leg_layer_args(), *self._leg_skeleton_args())
         if r.get('budget_exhausted'):
@@ -2252,14 +2259,14 @@ class Pipeline:
         # route JSON never read -- a failed --reroute that wrote a
         # board proceeded to gate + accept on gate numbers alone.
         _rwj = {}
-        try: _rwj = json.load(open(os.path.join(self.workdir, 'route-rw-%d.json' % self._oseq)))
+        try: _rwj = json.load(open(os.path.join(self.workdir, 'route-rw-%d.json' % self._oseq), encoding='utf-8', errors='replace'))
         except Exception: pass
         _err = engine_run.engine_error(_rc, _rwj, oom_baseline=_oom_base)
         if _err:
             if (_rc == -9 or _rwj.get('exit_code') == -9) and oom_probe.oom_confirmed(_oom_base):
                 self._mark_nondeterministic('engine_oom')  # #317: confirmed OOM kill of the engine leg (comment 7431283258)
             _tail = ''
-            try: _tail = open(log_path).read().strip().splitlines()[-1][:200]
+            try: _tail = open(log_path, encoding='utf-8', errors='replace').read().strip().splitlines()[-1][:200]
             except Exception: pass
             self.log('reroute_window %s: %s: %s (see %s)' % (net, _err, _tail, log_path))
             self._record('reroute_window', {'net': net, 'status': 'engine_failed', 'detail': _err, 'exit_reason': _rwj.get('exit_reason')})  # Phase 1 item 3 Step 2: the reroute leg's exit_reason rides its records too

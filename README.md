@@ -207,6 +207,17 @@ Configure the backend connection in:
 ~/.config/ai_router/config.json
 ```
 
+#### Platform support
+
+| | Backend runs | Local runs ("This computer") |
+|---|---|---|
+| Linux | Yes | Yes |
+| Windows, macOS | Yes | Only with a TraceMaker program you built yourself: its releases are Linux builds |
+
+Local runs use the Python and `kicad-cli` of the KiCad that opened
+the plugin. Set the TraceMaker path in the dialog; there is no
+default. macOS is untested.
+
 #### Windows notes
 
 - The PCM installs the package under your **Documents** folder:

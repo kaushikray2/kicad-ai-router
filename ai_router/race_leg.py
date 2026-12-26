@@ -52,7 +52,7 @@ def main():
         src = os.path.join(job['parent_workdir'], 'input' + ext)
         if os.path.exists(src):
             shutil.copy(src, os.path.join(wd, 'input' + ext))
-    logf = open(os.path.join(wd, 'leg.log'), 'a', buffering=1)
+    logf = open(os.path.join(wd, 'leg.log'), 'a', buffering=1, encoding='utf-8', errors='replace')
     pipe = object.__new__(pl.Pipeline)
     pipe.cfg = job['cfg']
     pipe.board_path = os.path.join(wd, 'input.kicad_pcb')
