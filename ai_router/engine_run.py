@@ -108,7 +108,7 @@ def engine_flag_support(engine_path):
         return _flag_probe_cache[key]
     support = None
     try:
-        p = subprocess.run([path, 'route', '--help'], capture_output=True, text=True, timeout=30)
+        p = subprocess.run([path, 'route', '--help'], capture_output=True, encoding='utf-8', errors='replace', timeout=30)
         out = (p.stdout or '') + (p.stderr or '')
         if out:
             support = frozenset(flag for _k, flag in _OPT_IN_FLAGS if flag in out)

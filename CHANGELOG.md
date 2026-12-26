@@ -10,6 +10,19 @@ open-schematics) are named as published by their authors.
 
 Entries below are in a single descending order, newest first (the pre-version dated records from 2026-11-21 close the file).  The README-style sections that used to sit here (Install / Use / Modes / Honest limits) moved to the README appendix on 2026-11-25 (#149 D10).
 
+## Unreleased -- desktop fixes for Windows and macOS (2026-12-26)
+
+- "Open result board" opens the board in the running KiCad's own PCB
+  editor. It used to need `pcbnew` on PATH, which standard Windows and
+  macOS installs don't have (refs #319).
+- Local runs use the KiCad install's own Python and kicad-cli instead
+  of whatever `python3` and `kicad-cli` are on PATH. On Windows
+  `python3` is often the Microsoft Store alias.
+- Tool output is read as UTF-8, not in the system code page.
+- The TraceMaker path has no default any more; it was a developer's
+  folder. A local run without it says so before doing any work.
+- The README states which platforms are supported.
+
 ## Unreleased -- native kernel fails safely (2026-12-26)
 
 - Running out of memory in the native A* kernel no longer crashes the

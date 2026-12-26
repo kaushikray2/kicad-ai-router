@@ -128,9 +128,8 @@ def effective_cfg(overrides=None):
     overrides = overrides or {}
     # #225(b): machine tool paths are machine state, not stack
     # state -- take them from the persisted config when the stack
-    # does not override them.  DEFAULTS' tracemaker_path is a
-    # stale 2026-11-12 path; a bench that silently used it would
-    # measure a different engine than the manifest claims.
+    # does not override them.  DEFAULTS' tracemaker_path is empty
+    # (#319), and a bench must run the engine its manifest claims.
     loaded = cfgmod.load()
     for k in ('tracemaker_path', 'kicad_cli'):
         if k not in overrides:

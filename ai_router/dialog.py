@@ -40,6 +40,7 @@ try:
     from . import orchestrator
     from . import backend_client
     from . import naming
+    from . import kicad_tools
     from . import ui_model
     from . import board_facts
     from . import engine_run
@@ -49,6 +50,7 @@ except ImportError:
     import orchestrator
     import backend_client
     import naming
+    import kicad_tools
     import ui_model
     import board_facts
     import engine_run
@@ -898,7 +900,7 @@ class RouterDialog(wx.Dialog):
 
     def _refresh_tm_note(self):
         p = self.tm_ctrl.GetValue().strip()
-        self.tm_note.SetLabel('' if (p and os.path.exists(p)) else 'Not found — local runs will fail until this path exists.')
+        self.tm_note.SetLabel('' if os.path.isfile(p) else 'Not found — local runs need this program.' if p else 'Not set — local runs need the TraceMaker program.')
         self._refresh_flag_support()
 
     def _refresh_flag_support(self):
@@ -1120,6 +1122,12 @@ class RouterDialog(wx.Dialog):
             wx.MessageBox('Backend URL must look like http://host:port — got: %s' % self.backend_url_ctrl.GetValue().strip(),
                           'AI Router', wx.OK | wx.ICON_ERROR)
             return
+        tm = self.tm_ctrl.GetValue().strip()
+        if not self.run_backend_rb.GetValue() and not os.path.isfile(tm):
+            wx.MessageBox(('TraceMaker was not found: %s' % tm if tm else 'TraceMaker is not set up.') +
+                          '\n\nLocal runs need the TraceMaker program. Choose it under "This computer", or run on a backend.',
+                          'AI Router', wx.OK | wx.ICON_ERROR)
+            return
         cfg = self.collect_cfg()
         self.cancel_event.clear()
         self.result = None
@@ -1186,7 +1194,10 @@ class RouterDialog(wx.Dialog):
     def on_open(self, _evt):
         final = (self.result or {}).get('final_board')
         if final and os.path.exists(final):
-            subprocess.Popen(['pcbnew', final])
+            try:
+                kicad_tools.open_board(final)
+            except OSError as e:
+                wx.MessageBox('Could not open the board (%s).\n\nOpen it from KiCad: %s' % (e, final), 'AI Router', wx.OK | wx.ICON_ERROR)
 
     def on_page(self, _evt):
         import webbrowser

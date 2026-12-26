@@ -22,11 +22,14 @@ import json, os
 
 CONFIG_PATH = os.path.expanduser('~/.config/ai_router/config.json')
 
+# The default before #319, a developer's own folder. Saved configs hold it.
+_OLD_TM = os.path.expanduser('~/Documents/workspace/tracemaker-test-2026-11-12/tracemaker/tracemaker-0.12.1-linux-x86_64/bin/tracemaker')
+
 DEFAULTS = {
     'endpoint': 'http://127.0.0.1:8080/v1',
     'model': 'qwen3-coder-30b',
     'api_key': '',
-    'tracemaker_path': os.path.expanduser('~/Documents/workspace/tracemaker-test-2026-11-12/tracemaker/tracemaker-0.12.1-linux-x86_64/bin/tracemaker'),
+    'tracemaker_path': '',  # #319: set by the user; TraceMaker releases are Linux builds
     'kicad_cli': 'kicad-cli',
     'mode': 'auto',              # v1.9 (M16): 'auto' is the measured, published path -- every dataset and self-test number comes from it; 'llm' stays available as an explicit choice
     'max_passes': 4,
@@ -75,6 +78,8 @@ def load():
     # value is the user's own setting and is left alone.
     if cfg.get('work') == 20000000:
         cfg['work'] = 40000000
+    if cfg.get('tracemaker_path') == _OLD_TM and not os.path.isfile(_OLD_TM):
+        cfg['tracemaker_path'] = ''
     return cfg
 
 def save(cfg):
