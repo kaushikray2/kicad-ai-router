@@ -155,14 +155,12 @@ def test_override_governs_clearance(tmp_path):
     # own spec comment); this assertion pinned the pre-fix
     # substitution and read 1.0 before #236.
     assert fc['creepage_required_mm'] == 1.5, fc
-    # ...and the fixture's measured creepage path is exactly
-    # 1.5 mm, so the floored requirement (held with the
-    # checker's one-pitch margin) now flags a creepage
-    # violation where the pre-fix substitution reported none.
-    # The clearance override still governs its own comparison:
-    # no clearance violation at the 2.5 mm table value.
-    kinds = {(v['kind'], v['required_mm']) for v in pair['violations']}
-    assert kinds == {('creepage', 1.5)}, pair['violations']
+    # ...and the pads are 2.0 mm apart with nothing in between, so
+    # the creepage is exactly 2.0 mm and 1.5 mm is met.  This used to
+    # expect a violation: the grid left out both ends of the path,
+    # read 1.5 mm and then added a one-cell margin (#326, G13).
+    assert fc['creepage_mm'] == 2.0 and fc['creepage_status'] == 'ok', fc
+    assert pair['violations'] == [], pair['violations']
     # rms reporting: HV is AC 400 peak -> 282.8 derived
     a = [x for x in rep['assumptions'] if x['domain'] == 'HV'][0]
     assert abs(a['rms_v'] - 400 / math.sqrt(2.0)) < 0.01, a

@@ -143,6 +143,23 @@ def test_outline_from_rect_shape():
         assert max(ys) <= 21.0 + 1e-6, ys
 
 
+def test_a_round_hole_is_not_the_board_outline():
+    # #326 (G11): a circle has far more points than a rectangular
+    # board edge, and the loop with the most points used to win
+    if not _require_pcbnew():
+        return
+    import pcbnew
+    with tempfile.TemporaryDirectory() as td:
+        path = _board(os.path.join(td, 'h.kicad_pcb'), (10, 90, 20),
+                      outline=[(2, 2), (98, 2), (98, 38), (2, 38)])
+        b = pcbnew.LoadBoard(path)
+        s = pcbnew.PCB_SHAPE(b); s.SetShape(pcbnew.SHAPE_T_CIRCLE)
+        s.SetCenter(pcbnew.VECTOR2I(_nm(50), _nm(34))); s.SetEnd(pcbnew.VECTOR2I(_nm(52), _nm(34)))
+        s.SetLayer(pcbnew.Edge_Cuts); b.Add(s); pcbnew.SaveBoard(path, b)
+        res = worker.cmd_meander(path, 'SIG', 6.0)
+        assert res['added_mm'] > 5.9, res
+
+
 def test_same_net_endpoint_pads_are_not_obstacles():
     if not _require_pcbnew():
         return

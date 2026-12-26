@@ -17,6 +17,8 @@ Fact shapes (mm, board coordinates):
 import math
 from collections import defaultdict
 
+from .hvdomains import ground_like
+
 _EPS = 1e-9
 
 
@@ -474,7 +476,7 @@ def evaluate_net(marking, ctx, facts):
             out.append(_f('GATE-12', 'fail',
                           'feed on %s has no pour on its reference layer %s (no solid reference)'
                           % (layer, r.get('ref_layer'))))
-        elif not any('GND' in p.upper() for p in pours):
+        elif not any(ground_like(p) or p == ctx.get('gnd_declared') for p in pours):
             out.append(_f('GATE-12', 'fail',
                           'reference for %s is %s carrying %s -- a power/signal pour, not ground'
                           % (layer, r.get('ref_layer'), ', '.join(pours))))

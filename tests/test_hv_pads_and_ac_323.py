@@ -40,15 +40,12 @@ def test_pad_is_checked_when_a_track_pair_is_closer(tmp_path):
 
 
 def test_close_tracks_are_not_judged_by_the_pad_column(tmp_path):
-    # the pad joins a track 1.15 mm from GND but is itself 6 mm away
+    # the pad joins a track 0.5 mm from GND but is itself 6 mm away
     hv = {'tracks': [_trk(5, 10, 15, 10), _trk(10, 10, 10, 4)], 'pads': [_pad(10, 4)]}
-    gnd = {'tracks': [_trk(5, 11.35, 15, 11.35)], 'pads': []}
+    gnd = {'tracks': [_trk(5, 10.7, 15, 10.7)], 'pads': []}
     pair, e = _check(tmp_path, hv, gnd)
     assert pair['violations'] == [], pair['violations']
-    assert e['column'] == 'B4' and e['clearance_mm'] == 1.15, e
-    # pads need 0.80 plus the grid margin, more than this path has: only
-    # the pad's own path may be held to that
-    assert e['creepage_mm'] < 1.05, e
+    assert e['column'] == 'B4' and e['clearance_mm'] == 0.5 == e['creepage_mm'], e  # B4 needs 0.40, a pad 0.80
 
 
 def test_both_faults_are_reported(tmp_path):

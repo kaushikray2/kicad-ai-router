@@ -307,6 +307,20 @@ def build_tree(parsed, power_entries, return_net='GND'):
         if ref in reg_handled:
             continue
         if len(ns) != 2:
+            # #326 (G7): a part on 3+ rails gets no edge (its current
+            # path is not known), so say so.  One that feeds a rail
+            # also draws an unknown current from another: neither
+            # total is complete.
+            if len(ns) > 2:
+                flags.append({'kind': 'undeclared_multi_rail_part', 'ref': ref,
+                              'nets': sorted(ns),
+                              'note': 'no edge inferred; declare the part '
+                                      'or split its supplies'})
+                kinds = {n: {t for (r, _p, t) in net_pins[n] if r == ref} for n in ns}
+                feeds = any('power_out' in k for k in kinds.values())
+                for n in ns:
+                    if feeds and kinds[n] & {'power_in', 'power_out'}:
+                        rails[n]['complete'] = False
             continue
         a, b = sorted(ns)
         reg = _declared(ref, 'regulators')

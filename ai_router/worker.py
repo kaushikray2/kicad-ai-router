@@ -44,6 +44,12 @@ except Exception:
         astar_kernel = None
 
 try:
+    from .hvdomains import ground_like
+except Exception:
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    from hvdomains import ground_like
+
+try:
     from . import drc_caps  # (#334): KiCad's DRC report limit
 except Exception:
     try:
@@ -5183,7 +5189,7 @@ def cmd_stackup(board_path, nets=None):
             if c:
                 pour_by_layer.setdefault(c, set()).add(zn)
     gnd_layers = {c for c, ns_ in pour_by_layer.items()
-                  if any('GND' in n.upper() for n in ns_)}
+                  if any(ground_like(n) for n in ns_)}
     entries = _stackup_entries(board_path)
     file_coppers = [e for e in (entries or []) if e['type'] == 'copper']
     defined = bool(entries) and len(file_coppers) == ncu
@@ -6527,7 +6533,10 @@ def cmd_meander(board_path, net, add_mm):
                                             loop[-1][1] - loop[0][1]) < 1e-6:
                 loops.append(loop[:-1])
         if loops:
-            outline_loop = max(loops, key=lambda lp: len(lp))
+            # #326 (G11): the board edge encloses the most area; a round
+            # hole has more points than a rectangular board
+            outline_loop = max(loops, key=lambda lp: abs(sum(
+                p[0] * q[1] - q[0] * p[1] for p, q in zip(lp, lp[1:] + lp[:1]))))
 
     def obstacles_for(layer):
         trk = [(x1, y1, x2, y2, w2, nn) for (x1, y1, x2, y2, w2, lay, nn, _t)

@@ -17,6 +17,7 @@ pads are the aggressors checked.
 import math
 
 from . import hvdomains as _H
+from .hvdomains import ground_like
 
 PROFILES = {
     'crystal': {'isolation_mm': 1.0, 'land_keepout': True,
@@ -29,7 +30,8 @@ PROFILES = {
 _DEFAULT = {'isolation_mm': 1.0, 'land_keepout': False,
             'load_cap_return': False, 'allow_nets': []}
 # #147 (B22): ground is a SET of nets, not the literal 'GND' -- the
-# common names below, plus any net the board pours (zones), plus a
+# common names below, plus a poured net with a ground-like name
+# (#326: a poured switch node is an aggressor, not ground), plus a
 # per-entry "ground_nets" list.  Boards naming ground AGND, VSS or
 # /GND previously had their own ground copper reported as an
 # intrusion and every ground-dependent check silently no-oped.
@@ -99,7 +101,7 @@ def evaluate(entry, board):
     layers = board['layers']
     lidx = {l: i for i, l in enumerate(layers)}
     pads = board['pads']
-    pour_nets = {n for (n, _l) in board['zones']}
+    pour_nets = {n for (n, _l) in board['zones'] if ground_like(n)}
     ground = (set(cfg['ground_nets']) | set(DEFAULT_GROUND_NAMES)
               | pour_nets)
     power_nets = set(board.get('power_nets') or [])

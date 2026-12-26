@@ -32,6 +32,15 @@ refs #322, #323, #324, #325, #326.
   and in the engine, and keep every value they do not set. The HV
   clearance is read back and a class that does not hold is logged
   (#325).
+- Creepage is exact where no slot or board edge is in the way; the
+  grid serves only the paths around one, inside its time budget. It
+  used to read up to two cells short and report false violations
+  (#326).
+- An undeclared regulator on three or more rails is reported and its
+  rails marked incomplete; a poured switch node is no longer taken for
+  ground; VSS and 0V count as ground references; a treatment that
+  starves thermals is reverted; a round hole is no longer taken for the
+  board outline when placing meanders (#326).
 - Without markings, seven dev boards route to the same copper as main
   (KiCad 10.0.9, engine memory off).
 

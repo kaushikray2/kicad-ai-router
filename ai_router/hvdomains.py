@@ -35,7 +35,7 @@ re-verified against C.
 This is a design aid, not a certification.
 """
 import heapq
-import math, time
+import math, re, time
 
 # (band top V, B1, B2, B3, B4, A5, A6, A7) -- IPC-2221B Table 6-1,
 # mm.  The A columns (assembly: A5 conformal-coated conductors,
@@ -142,6 +142,13 @@ def pair_required_alt_mm(delta_v, surface, coating='uncoated',
     reading (#128 (B2)) -- for disclosure in the report."""
     return _pair_required(delta_v, surface, coating, altitude_m,
                           termination, required_spacing_alt_mm)
+
+
+def ground_like(name):
+    """Does a net name say ground?  GND anywhere, VSS, 0V, EARTH, with
+    any sheet path in front."""
+    leaf = str(name or '').upper().rsplit('/', 1)[-1]
+    return 'GND' in leaf or re.fullmatch(r'[AD]?VSS[A-Z0-9_]*|0V[AD]?|EARTH|GROUND', leaf) is not None
 
 
 def pair_delta_v(a, b):
@@ -291,31 +298,109 @@ def _near_item(x, y, item, extra=0.0):
     return d <= item[5] + extra
 
 
+def _box(items):
+    """Bounding box of copper items, extents included."""
+    x0 = y0 = float('inf')
+    x1 = y1 = float('-inf')
+    for it in items:
+        xs, ys, r = (((it[1], it[3]), (it[2], it[4]), it[5]) if it[0] == 'seg'
+                     else ((it[1],), (it[2],), it[3]))
+        x0 = min(x0, min(xs) - r); x1 = max(x1, max(xs) + r)
+        y0 = min(y0, min(ys) - r); y1 = max(y1, max(ys) + r)
+    return (x0, y0, x1, y1)
+
+
+def _box_gap(a, b):
+    return math.hypot(max(0.0, a[0] - b[2], b[0] - a[2]),
+                      max(0.0, a[1] - b[3], b[1] - a[3]))
+
+
+def _straight(p, q, outline, cutouts):
+    """Does the straight line p-q stay on the board surface?"""
+    line = (p[0], p[1], q[0], q[1])
+    mid = ((p[0] + q[0]) / 2.0, (p[1] + q[1]) / 2.0)
+    if outline and not _point_in_poly(mid[0], mid[1], outline):
+        return False
+    if any(_point_in_poly(mid[0], mid[1], c) for c in cutouts):
+        return False
+    return not any(_seg_seg(line, tuple(c[k]) + tuple(c[(k + 1) % len(c)]))[0] <= 1e-9
+                   for c in ([outline] if outline else []) + list(cutouts)
+                   for k in range(len(c)))
+
+
+def creepage_bound(items_a, items_b, foreign, outline, cutouts, need, budget_s=10.0):
+    """(mm, exact): the shortest chain of straight insulating gaps from
+    A to B, stepping on foreign copper on the way (#326).
+
+    Slots can only lengthen a surface path, so the real creepage is never
+    less than `mm`; with exact=True no slot or board edge is in the way
+    and it IS the creepage.  Search stops at `need`: a result of `need`
+    means at least that much.  (None, False) = out of time.
+    foreign: [(net, items, polygon or None)]."""
+    t0 = time.monotonic()
+    nodes = [(net, [(_box([it]), it) for it in its], _box(its), poly)
+             for net, its, poly in [(None, items_a, None), (None, items_b, None)] + list(foreign) if its]
+    best, done, pq = {0: 0.0}, set(), [(0.0, 0, True)]
+    while pq:
+        d, k, exact = heapq.heappop(pq)
+        if k == 1:
+            return d, exact
+        if k in done:
+            continue
+        done.add(k)
+        net, src, sbox, spoly = nodes[k]
+        for j, (tnet, tgt, tbox, tpoly) in enumerate(nodes):
+            left = need - d
+            if j in done or _box_gap(sbox, tbox) >= left:
+                continue
+            if time.monotonic() - t0 >= budget_s:
+                return None, False
+            near = [it for bx, it in src if _box_gap(bx, tbox) < left]
+            nbox = _box(near) if near else None
+            hop = None
+            for p in near:
+                for bx, q in tgt:
+                    if _box_gap(nbox, bx) >= left: continue
+                    r = _item_dist(p, q)
+                    if hop is None or r[0] < hop[0]: hop = r
+            if hop is None:
+                continue
+            gap, pa, pb = max(0.0, hop[0]), hop[1], hop[2]
+            ok = gap <= 1e-9 or _straight(pa, pb, outline, cutouts)
+            if net is not None and net == tnet and any(
+                    poly and _point_in_poly(at[0], at[1], poly) for poly, at in ((tpoly, pa), (spoly, pb))):
+                gap, ok = 0.0, True  # it sits in its own net's pour
+            nd = d + gap
+            if nd < need and nd < best.get(j, need):
+                best[j] = nd
+                heapq.heappush(pq, (nd, j, exact and ok))
+    return need, True
+
+
+# An eight-way grid path is at most this much longer than the true one.
+GRID_STRETCH = 1.0824
+
+
 def creepage_path(items_a, items_b, blockers, outline, cutouts,
-                  pitch=0.25, filled=(), budget_s=20.0):
+                  pitch=0.25, filled=(), budget_s=20.0, own_filled=()):
     """Shortest surface path (mm) between two copper sets on one
     layer, as (value_mm_or_None, pitch_used_mm) (#146 (B21): the
     pitch actually used is reported -- above the cell cap it is
-    enlarged, and a result is only as fine as its pitch; the
-    search also honours a wall-clock budget and returns None
-    when it is exhausted, which callers must report as
-    'not verified', never as a pass).
+    enlarged; the search also honours a wall-clock budget, set-up
+    included (#326), and returns None when it is exhausted, which
+    callers must report as 'not verified', never as a pass).
+    Only needed where a slot or board edge is in the way: see
+    creepage_bound for everything else.
     Grid Dijkstra: cells outside the board outline or inside a
     cutout are not surface.  Cells covered by FOREIGN copper
-    (blockers / filled zones) are traversable at zero cost (#87):
-    an intervening conductor bridges the surface, so creepage is
-    the sum of the insulating gaps on either side of it --
-    treating it as a wall would count its full perimeter and
-    overestimate the creepage (the unsafe direction for a
-    minimum check).  Start/goal cells are free cells within one pitch
-    of the respective domain's copper."""
+    (blockers / filled zones) cost nothing to cross (#87): an
+    intervening conductor bridges the surface, so creepage is the sum
+    of the insulating gaps on either side of it.  The path starts and
+    ends with the exact distance from the copper to the nearest free
+    cells (#326: those two ends used to be left out)."""
     t0 = time.monotonic()
-    xs = [c for it in items_a + items_b
-          for c in ((it[1], it[3]) if it[0] == 'seg' else (it[1],))]
-    ys = [c for it in items_a + items_b
-          for c in ((it[2], it[4]) if it[0] == 'seg' else (it[2],))]
-    x0, x1 = min(xs) - 3.0, max(xs) + 3.0
-    y0, y1 = min(ys) - 3.0, max(ys) + 3.0
+    bx = _box(items_a + items_b)
+    x0, y0, x1, y1 = bx[0] - 3.0, bx[1] - 3.0, bx[2] + 3.0, bx[3] + 3.0
     if outline:
         # the surface path may detour anywhere on the board (e.g.
         # around the far end of a slot) -- model the whole board
@@ -330,78 +415,105 @@ def creepage_path(items_a, items_b, blockers, outline, cutouts,
         nx = max(2, int((x1 - x0) / pitch) + 1)
         ny = max(2, int((y1 - y0) / pitch) + 1)
 
-    def centre(i, j):
-        return (x0 + i * pitch, y0 + j * pitch)
-
     blocked = [[False] * nx for _ in range(ny)]
     metal = [[False] * nx for _ in range(ny)]
-    in_a = [[False] * nx for _ in range(ny)]
-    in_b = [[False] * nx for _ in range(ny)]
+    own = [[False] * nx for _ in range(ny)]
+    starts, goals = {}, {}
+    boxed = lambda its: [(_box([it]), it) for it in its]
+    poly_boxed = lambda ps: [((min(q[0] for q in p), min(q[1] for q in p),
+                               max(q[0] for q in p), max(q[1] for q in p)), p) for p in ps]
+    sa, sb, sm = boxed(items_a), boxed(items_b), boxed(blockers)
+    pf, po = poly_boxed(filled), poly_boxed(own_filled)
+    dot = ('disc',)
     for j in range(ny):
+        if time.monotonic() - t0 >= budget_s:  # >=: a coarse clock can read 0
+            return None, pitch
+        cy = y0 + j * pitch
+        ra, rb = ([e for e in s if e[0][1] - pitch <= cy <= e[0][3] + pitch] for s in (sa, sb))
+        rm, rf, ro = ([e for e in s if e[0][1] <= cy <= e[0][3]] for s in (sm, pf, po))
         for i in range(nx):
-            cx, cy = centre(i, j)
-            if any(_near_item(cx, cy, it) for it in items_a):
-                in_a[j][i] = True
-            if any(_near_item(cx, cy, it) for it in items_b):
-                in_b[j][i] = True
-            if outline and not _point_in_poly(cx, cy, outline):
+            cx = x0 + i * pitch
+            if ((outline and not _point_in_poly(cx, cy, outline))
+                    or any(_point_in_poly(cx, cy, c) for c in cutouts)):
                 blocked[j][i] = True
                 continue
-            if any(_point_in_poly(cx, cy, c) for c in cutouts):
-                blocked[j][i] = True
-                continue
-            if any(_point_in_poly(cx, cy, f) for f in filled):
+            here = dot + (cx, cy, 0.0)
+            for row, ends in ((ra, starts), (rb, goals)):
+                near = [_item_dist(here, it)[0] for b, it in row
+                        if b[0] - pitch <= cx <= b[2] + pitch]
+                if near and min(near) <= 0.0: own[j][i] = True
+                elif near and min(near) <= pitch: ends[(i, j)] = min(near)
+            if any(b[0] <= cx <= b[2] and _point_in_poly(cx, cy, p) for b, p in ro):
+                own[j][i] = True
+            if own[j][i]:
+                starts.pop((i, j), None); goals.pop((i, j), None)
+            elif (any(b[0] <= cx <= b[2] and _point_in_poly(cx, cy, p) for b, p in rf)
+                    or any(b[0] <= cx <= b[2] and _near_item(cx, cy, it) for b, it in rm)):
                 metal[j][i] = True
-                continue
-            if any(_near_item(cx, cy, it) for it in blockers):
-                metal[j][i] = True
-    # start/goal: free cells 4-adjacent to the domain's own copper,
-    # so the path measures edge-to-edge within ~one pitch
-    starts, goals = [], set()
-    for j in range(ny):
-        for i in range(nx):
-            if blocked[j][i]:
-                continue
-            for di, dj in ((1, 0), (-1, 0), (0, 1), (0, -1)):
-                ni, nj = i + di, j + dj
-                if 0 <= ni < nx and 0 <= nj < ny:
-                    if in_a[nj][ni]:
-                        starts.append((i, j))
-                    if in_b[nj][ni]:
-                        goals.add((i, j))
     if not starts or not goals:
         return None, pitch
-    dist = {s: 0.0 for s in starts}
-    pq = [(0.0, s) for s in starts]
+    dist = dict(starts)
+    pq = [(d, s) for s, d in starts.items()]
     heapq.heapify(pq)
     diag = pitch * math.sqrt(2.0)
-    if time.monotonic() - t0 >= budget_s:  # >=: a coarse clock can read 0
-        return None, pitch  # setup alone exhausted the budget
-    pops = 0
+    pops, best = 0, None
     while pq:
         d, (i, j) = heapq.heappop(pq)
+        if best is not None and d >= best:
+            break
         pops += 1
         if pops % 1024 == 0 and time.monotonic() - t0 >= budget_s:
             return None, pitch  # budget exhausted: not verified
-        if (i, j) in goals:
-            return d, pitch
         if d > dist.get((i, j), 1e18):
             continue
+        if (i, j) in goals:
+            best = min(d + goals[(i, j)], best if best is not None else 1e18)
         for di in (-1, 0, 1):
             for dj in (-1, 0, 1):
                 if di == 0 and dj == 0:
                     continue
                 ni, nj = i + di, j + dj
                 if not (0 <= ni < nx and 0 <= nj < ny) \
-                        or blocked[nj][ni]:
+                        or blocked[nj][ni] or own[nj][ni]:
                     continue
                 if di and dj and (blocked[j][ni] or blocked[nj][i]):
                     continue   # #88: no diagonal corner cuts -- the
                     # step would squeeze through the point where two
                     # blocked cells touch, a sub-pitch surface gap
-                nd = d + (0.0 if metal[nj][ni]
+                # a step on or off copper crosses only part of a cell:
+                # free, so a bridged path is never read too long
+                nd = d + (0.0 if metal[nj][ni] or metal[j][i]
                           else (diag if di and dj else pitch))
                 if nd < dist.get((ni, nj), 1e18):
                     dist[(ni, nj)] = nd
                     heapq.heappush(pq, (nd, (ni, nj)))
-    return None, pitch
+    return best, pitch
+
+
+def creepage(items_a, items_b, foreign, outline, cutouts, need, own_filled=()):
+    """Creepage between two copper sets, judged against `need` (mm):
+    {'mm', 'at_least', 'status': 'ok'|'violation'|'not_verified',
+    'pitch'}.  Exact where the way is straight; the grid only serves
+    paths around a slot or board edge, and there the verdict uses the
+    shortest the path could really be (#326 (G12, G13))."""
+    clear = min_clearance(items_a, items_b)[0]
+    low, exact = creepage_bound(items_a, items_b, foreign, outline, cutouts,
+                                max(need, clear) + 1e-6, budget_s=5.0)
+    if low is None:
+        low, exact = creepage_bound(items_a, items_b, foreign, outline, cutouts, need)
+        if low is None:
+            return {'mm': None, 'at_least': None, 'status': 'not_verified', 'pitch': None}
+        if low >= need - 1e-9:
+            return {'mm': None, 'at_least': need, 'status': 'ok', 'pitch': None}
+    if exact:
+        return {'mm': low, 'at_least': low, 'pitch': None,
+                'status': 'ok' if low >= need - 1e-9 else 'violation'}
+    bl = [it for _n, its, poly in foreign if poly is None for it in its]
+    cr, pitch = creepage_path(items_a, items_b, bl, outline, cutouts,
+                              filled=[p for _n, _i, p in foreign if p], own_filled=own_filled)
+    if cr is None:
+        return {'mm': None, 'at_least': low, 'pitch': pitch,
+                'status': 'ok' if low >= need - 1e-9 else 'not_verified'}
+    low = max(low, cr / GRID_STRETCH - pitch)
+    return {'mm': max(cr, low), 'at_least': low, 'pitch': pitch,
+            'status': 'ok' if low >= need - 1e-9 else 'violation'}

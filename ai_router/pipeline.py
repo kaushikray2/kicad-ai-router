@@ -439,18 +439,25 @@ def _accept_key(g):
     return (fault_count(g), 10 ** 9 if (g or {}).get('unconnected_total') is None else int(g['unconnected_total']),
             len((g or {}).get('split_nets') or []), starved_delta(g), _intr, cost_tail(g))
 
-def _treatment_key(g):
+# Treatments that add vias or pours extend the pour skeleton itself (it
+# runs through every joined via), so copper that was there all along
+# starts to count as an intrusion: 11 on the RF fixture, from four
+# ground vias beside the line.  They are not judged on that count.
+_GROWS_POUR = ('rf_vias', 'rf_fence', 'power_vias', 'audit_zones')
+
+
+def _treatment_key(g, intrusions=True):
     # v1.11.5 (#133): engineered treatments (meanders, power
     # widening, RF fences/vias, audit zones) are judged on the
-    # first three elements of the acceptance key -- faults,
-    # unconnected, splits -- NEVER on the tail. The tail (the
-    # layer-cost-weighted wirelength main's key carries after
-    # #115, behind the starved-thermal delta) measures routing
-    # cost: a length-adding treatment increases it BY DESIGN, so
-    # on the full key every meander would revert whenever a layer
-    # cost is set. Slicing [:3] makes the comparison hold for this
-    # branch's 3-element key and the merged key alike.
-    return _accept_key(g)[:3]
+    # acceptance key without its last element, the cost tail. That
+    # tail (layer-cost-weighted wirelength) measures routing cost: a
+    # length-adding treatment increases it BY DESIGN, so on the full
+    # key every meander would revert whenever a layer cost is set.
+    # #326 (G10): only the tail goes. Cutting the key to three also
+    # dropped starved thermals and skeleton intrusions, and a
+    # treatment that starved six thermals was adopted.
+    k = _accept_key(g)[:-1]
+    return k if intrusions else k[:-1]
 
 def _unc_key(g):
     # v1.8.2 (#13): None-safe -- 'unconnected_total or 9999' mapped a
@@ -1546,6 +1553,7 @@ class Pipeline:
                          for pn in (c.get('pour_nets') or [])}
             gnd = entry.get('gnd_net') or (
                 'GND' if 'GND' in all_pours else
+                next((p for p in sorted(all_pours) if _hvdomains.ground_like(p)), None) or
                 (next(iter(all_pours)) if len(all_pours) == 1 else 'GND'))
             refs, refs_any = {}, {}
             for lname in routed:
@@ -1630,7 +1638,7 @@ class Pipeline:
                                 if prim.get('loss_db_per_mm') is not None else None),
                 'length_mm': round(info.get('length_mm') or 0.0, 2),
                 'finish': su.get('copper_finish'), 'eps_eff': eps_eff,
-                'gnd_net': gnd,
+                'gnd_net': gnd, 'gnd_declared': entry.get('gnd_net'),
                 # #145 (B20 row 6): the user's loss budget reaches
                 # rfcheck (it read ctx['loss_budget_db'] all along;
                 # the pipeline never passed it)
@@ -1651,9 +1659,10 @@ class Pipeline:
         """Run a worker command on a copy of the current board and adopt
         the copy only if the TREATMENT key does not regress (and an
         optional extra predicate on the after-gate holds). The
-        treatment key is _accept_key[:3] -- see _treatment_key (#133)."""
+        treatment key is _accept_key without its cost tail -- see _treatment_key (#133)."""
         before = self.last_gate if self.last_gate is not None else self.tool_gate()
-        kb = _treatment_key(before)
+        priced = cmd not in _GROWS_POUR
+        kb = _treatment_key(before, priced)
         outp = self._out(label)
         shutil.copy(self.current, outp)
         r = self._worker(cmd, '--board', outp, *args)
@@ -1662,10 +1671,10 @@ class Pipeline:
             prev = self.current
             self.current = outp
             after = self.tool_gate()
-            ka = _treatment_key(after)
+            ka = _treatment_key(after, priced)
             # #134 (B9): DOMINANCE, not lexicographic order -- a
             # treatment is adopted only if it is no worse in EVERY
-            # component (faults, unconnected, splits).  The old
+            # component of the treatment key.  The old
             # lexicographic comparison adopted a treatment that
             # removed one fault while adding unconnected items,
             # and no later stage could recover them (the N17
@@ -2146,7 +2155,7 @@ class Pipeline:
         return [('seg', cs[i][0], cs[i][1], cs[(i + 1) % 4][0],
                  cs[(i + 1) % 4][1], 0.0) for i in range(4)]
 
-    def _hv_items(self, facts, net, layer):
+    def _hv_items(self, facts, net, layer, zones=True):
         """Copper items of one net on one layer, hvdomains shapes."""
         items, filled = [], []
         nf = facts.get('nets', {}).get(net)
@@ -2161,7 +2170,7 @@ class Pipeline:
                 items += self._pad_shape_items(p)
         for v in nf.get('vias', []):
             items.append(('disc', v['x'], v['y'], v['d'] / 2.0))
-        for z in nf.get('zones', []):
+        for z in nf.get('zones', []) if zones else ():
             if z['layer'] == layer:
                 pts = [tuple(q) for q in z['pts']]
                 filled.append(pts)
@@ -2183,28 +2192,20 @@ class Pipeline:
                 out += self._pad_shape_items(p)
         return out
 
-    def _hv_pad_creepage(self, layer, da, db, pads_a, pads_b,
-                         ia, ib, items, filled, outline, cutouts):
-        """Shortest surface path that starts or ends on a pad (#323).
-        Copper is a free bridge in the search, so the pad's own domain
-        leaves its other copper out: a path along its own track is a
-        track-to-copper path and is judged by the conductor column."""
-        best = None
-        for pads, other, dom in ((pads_a, ib, da), (pads_b, ia, db)):
-            if not pads:
+    def _hv_foreign(self, facts, layer, skip):
+        """Copper of every net outside `skip` on one layer, for
+        hvdomains.creepage: each pour is one piece, the rest singly."""
+        out = []
+        for net, nf in facts.get('nets', {}).items():
+            if net in skip:
                 continue
-            own = set(dom['nets'])
-            bl = list(pads) + [it for (n, l), its in items.items()
-                               if l == layer and n not in own for it in its]
-            bf = [z for (n, l), zs in filled.items()
-                  if l == layer and n not in own for z in zs]
-            cr, pitch = _hvdomains.creepage_path(
-                pads, other, bl, outline, cutouts, pitch=0.25, filled=bf)
-            if cr is None:
-                return None, pitch  # unmeasurable is not a pass
-            if best is None or cr - pitch < best[0] - best[1]:
-                best = (cr, pitch)
-        return best
+            loose, _f = self._hv_items(facts, net, layer, zones=False)
+            out += [(net, [it], None) for it in loose]
+            for z in nf.get('zones', []):
+                if z['layer'] == layer:
+                    its, poly = self._hv_items({'nets': {net: {'zones': [z]}}}, net, layer)
+                    out.append((net, its, poly[0]))
+        return out
 
     def tool_hv_domains(self):
         """#70: per domain pair, required (IPC-2221B Table 6-1) vs
@@ -2248,16 +2249,10 @@ class Pipeline:
                              'voltage_v': 0.0, 'peak_v': 0.0,
                              'coating': 'uncoated', 'altitude_m': 0,
                              'implicit': True})
-        items, filled, blockers = {}, {}, {}
+        items, filled = {}, {}
         for layer in layers:
-            all_items, all_filled = [], []
             for net in facts.get('nets', {}):
-                it, fi = self._hv_items(facts, net, layer)
-                items[(net, layer)] = it
-                filled[(net, layer)] = fi
-                all_items += it
-                all_filled += fi
-            blockers[layer] = (all_items, all_filled)
+                items[(net, layer)], filled[(net, layer)] = self._hv_items(facts, net, layer)
         pairs = []
         for i in range(len(doms_ext)):
             for j in range(i + 1, len(doms_ext)):
@@ -2375,49 +2370,52 @@ class Pipeline:
                              'termination': fpad,
                              'at': [round(fa[0], 2), round(fa[1], 2)]})
                     if surf:
-                        bl, bf = blockers[layer]
-                        cr, cpitch = H.creepage_path(
-                            ia, ib, bl, outline, cutouts,
-                            pitch=0.25, filled=bf)
-                        entry['creepage_pitch_mm'] = cpitch
-                        if cr is None:
-                            # #146 (B21): unmeasurable is NOT a
-                            # pass -- reported as not verified.
-                            entry['creepage_mm'] = None
-                            entry['creepage_status'] = 'not_verified'
-                        else:
-                            entry['creepage_mm'] = round(cr, 2)
-                            entry['creepage_status'] = 'ok'
-                            # #323: the pads' own path against the
-                            # pads' own requirement.  No pad path is
-                            # shorter than the overall one, so this
-                            # runs only when it could still fail.
-                            # one-pitch margin on both: a grid result
-                            # is only as fine as its pitch
-                            cfaults, pcr = [], None
-                            if preq_crp > req_crp and cr < preq_crp + cpitch - 1e-9:
-                                pcr, ppitch = self._hv_pad_creepage(
-                                    layer, da, db, pads_a, pads_b,
-                                    ia, ib, items, filled, outline, cutouts)
-                                if pcr is None:
-                                    entry['creepage_status'] = 'not_verified'
-                                elif pcr < preq_crp + ppitch - 1e-9:
-                                    cfaults.append((preq_crp, pcr, ppitch, True, pad_near[1]))
-                                    entry['creepage_mm'] = round(pcr, 2)
-                                    entry['creepage_pitch_mm'] = ppitch
-                                    entry['creepage_required_mm'] = round(preq_crp, 3)
-                            if cr < req_crp + cpitch - 1e-9 and not (cfaults and pcr <= cr + 1e-9):
-                                cfaults.append((req_crp, cr, cpitch, False, None))
-                            for creq, cval, cp, cpad, cat in cfaults:
-                                entry['creepage_status'] = 'violation'
-                                pair['violations'].append(
-                                    {'kind': 'creepage', 'layer': layer,
-                                     'required_mm': round(creq, 3),
-                                     'actual_mm': round(cval, 2),
-                                     'pitch_margin_mm': cp,
-                                     'termination': cpad,
-                                     'at': ([round(cat[0], 2), round(cat[1], 2)]
-                                            if cat else entry['clearance_at'])})
+                        na, nb = set(da['nets']), set(db['nets'])
+                        foreign = self._hv_foreign(facts, layer, na | nb)
+                        inside = [z for n in na | nb for z in filled.get((n, layer), [])]
+                        res = H.creepage(ia, ib, foreign, outline, cutouts,
+                                         req_crp, inside)
+                        shown, cfaults = (res, req_crp), []
+                        if res['status'] == 'violation':
+                            cfaults.append((req_crp, res, False, None))
+                        # #323: the pads' own path against the pads' own
+                        # requirement.  Copper is a free bridge, so the
+                        # pad's own domain leaves its other copper out: a
+                        # path along its own track is a track-to-copper
+                        # path and is judged by the conductor column.
+                        if (preq_crp > req_crp
+                                and not (res['at_least'] or 0.0) >= preq_crp - 1e-9):
+                            runs = [H.creepage(p, o, foreign, outline, cutouts, preq_crp, inside)
+                                    for p, o in ((pads_a, ib), (pads_b, ia)) if p]
+                            rank = {'violation': 0, 'not_verified': 1, 'ok': 2}
+                            pres = min(runs, key=lambda r: (rank[r['status']], r['at_least'] or 0.0))
+                            if pres['status'] == 'violation':
+                                if cfaults and pres['at_least'] <= res['at_least'] + 1e-9:
+                                    cfaults = []  # the pad IS the nearest copper
+                                cfaults.insert(0, (preq_crp, pres, True, pad_near[1]))
+                            if pres['status'] != 'ok':
+                                shown = (pres, preq_crp)
+                        got, entry['creepage_required_mm'] = shown[0], round(max(shown[1], req_crp), 3)
+                        if term and got is res:
+                            entry['creepage_required_mm'] = round(preq_crp, 3)
+                        # #146 (B21): unmeasurable is NOT a pass
+                        entry['creepage_status'] = 'violation' if cfaults else got['status']
+                        entry['creepage_mm'] = None if got['mm'] is None else round(got['mm'], 2)
+                        if got['at_least'] is not None:
+                            entry['creepage_at_least_mm'] = round(got['at_least'], 3)
+                        if got['pitch']:
+                            entry['creepage_pitch_mm'] = got['pitch']
+                        for creq, cres, cpad, cat in cfaults:
+                            pair['violations'].append(
+                                {'kind': 'creepage', 'layer': layer,
+                                 'required_mm': round(creq, 3),
+                                 'actual_mm': round(cres['mm'], 2),
+                                 # how much shorter the grid's path could
+                                 # really be; 0 where it is exact
+                                 'pitch_margin_mm': round(cres['mm'] - cres['at_least'], 3),
+                                 'termination': cpad,
+                                 'at': ([round(cat[0], 2), round(cat[1], 2)]
+                                        if cat else entry['clearance_at'])})
                     pair['layers'].append(entry)
                 if pair['delta_v'] > 0 and not pair['layers']:
                     pair['note'] = ('no copper found for one or both '
