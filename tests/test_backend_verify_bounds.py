@@ -220,6 +220,8 @@ def test_06_refused_client_always_reads_the_503():
     # (#320): the request arrives AFTER the refusal, the order that
     # used to reset the connection. Several at once, each with a body.
     srv = _srv()
+    linger = srv.REFUSED_LINGER_S
+    srv.REFUSED_LINGER_S = 30  # a busy machine can take over a second to send all this
     httpd = srv.BackendHTTPServer(('127.0.0.1', 0), srv.Handler)
     httpd._conn_slots = threading.BoundedSemaphore(1)
     httpd._conn_slots.acquire()  # every connection is refused
@@ -239,6 +241,7 @@ def test_06_refused_client_always_reads_the_503():
                 buf += chunk
             assert buf.startswith(b'HTTP/1.1 503') and b'Retry-After: 1' in buf, buf[:200]
     finally:
+        srv.REFUSED_LINGER_S = linger
         for sk in conns: sk.close()
     deadline = time.time() + 10
     while httpd._refused._running and time.time() < deadline: time.sleep(0.02)

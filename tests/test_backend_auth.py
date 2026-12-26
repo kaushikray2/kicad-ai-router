@@ -48,7 +48,7 @@ def _mk(clock=None):
 def test_hash_verify_roundtrip_and_format():
     h = auth.hash_password('correct horse battery')
     kind, n, r, p, salt_b64, hash_b64 = h.split('$')
-    assert (kind, int(n), int(r), int(p)) == ('scrypt', 2 ** 14, 8, 1)
+    assert (kind, int(n), int(r), int(p)) == ('scrypt', 2 ** 14, 8, 5)
     assert len(base64.b64decode(salt_b64)) == 16 and len(base64.b64decode(hash_b64)) == 64
     assert auth.verify_password('correct horse battery', h) == (True, False)
     assert auth.verify_password('wrong password here', h) == (False, False)

@@ -92,9 +92,14 @@ except ImportError:
     _job_policy = _ilu_j.module_from_spec(_spj); _ldj.exec_module(_job_policy)
 
 _auth = None
+_auth_guard = threading.Lock()
 def auth_store():
+    # (#321): one instance even when two threads ask first -- two
+    # stores have separate locks, so both could create a first admin.
     global _auth
-    if _auth is None: _auth = _auth_mod.Auth(DATA)
+    if _auth is None:
+        with _auth_guard:
+            if _auth is None: _auth = _auth_mod.Auth(DATA)
     return _auth
 
 _KC_VERSION = None
@@ -228,6 +233,7 @@ def _load_config_uncached():
     with open(p) as f: cfg = json.load(f)
     if cfg.get('schema_version') != SCHEMA_VERSION:
         shutil.copy(p, p + '.bak-%s' % time.strftime('%Y%m%d-%H%M%S'))
+        _private_config_files()
         base = default_config()
         for k, v in base.items():
             if k not in cfg: cfg[k] = v
@@ -252,6 +258,14 @@ def _load_config_uncached():
         save_config(cfg)
     return cfg
 
+def _private_config_files():
+    # (#321): saves write 0600, but a config from an older server, and
+    # the backups made from it, stay world-readable until then.
+    import glob
+    for p in glob.glob(glob.escape(cfg_path()) + '*'):
+        try: os.chmod(p, 0o600)
+        except OSError: pass
+
 def save_config(cfg):
     # config.json holds the auth token and the LLM key: 0600.
     _atomic_write(cfg_path(), json.dumps(cfg, indent=1).encode(), 0o600)
@@ -262,6 +276,7 @@ def _tok_eq(given, expected):
     # on str raises TypeError for non-ASCII input, which turned a bad
     # /login token into a 500 instead of a 401.
     if not isinstance(given, str) or not isinstance(expected, str): return False
+    if not expected: return False  # (#321): an empty secret matches nothing; it used to open /auth/setup to anyone
     return secrets.compare_digest(given.encode('utf-8'), expected.encode('utf-8'))
 
 def local_ips():
@@ -994,7 +1009,7 @@ def _validate_config_update(upd):
         if 'max_passes' in rt and not (_is_int(rt['max_passes']) and 1 <= rt['max_passes'] <= 8): return ('routing.max_passes', 'routing.max_passes must be an integer 1..8')
         if 'work' in rt and not (_is_int(rt['work']) and rt['work'] > 0): return ('routing.work', 'routing.work must be a positive integer')
         if 'time_limit_s' in rt and not (_is_int(rt['time_limit_s']) and rt['time_limit_s'] >= 0): return ('routing.time_limit_s', 'routing.time_limit_s must be an integer >= 0')
-        for name in ('strip_existing', 'deterministic', 'route_open_only', 'finish_rip_walls', 'pair_negotiate', 'allow_llm_jobs'):
+        for name in ('strip_existing', 'deterministic', 'route_open_only', 'finish_rip_walls', 'pair_negotiate', 'allow_llm_jobs', 'attempt_select', 'advice_regions'):
             if name in rt and not isinstance(rt[name], bool): return ('routing.' + name, 'routing.%s must be a boolean' % name)
         if 'no_tracks_on' in rt and not isinstance(rt['no_tracks_on'], str): return ('routing.no_tracks_on', 'routing.no_tracks_on must be a string')
         if 'layer_cost' in rt and not _layer_cost_spec_ok(rt['layer_cost']): return ('routing.layer_cost', 'routing.layer_cost is not a valid LAYER=FACTOR spec')
@@ -1141,8 +1156,30 @@ class Handler(BaseHTTPRequestHandler):
         # is ignored, exactly as before.
         if self._auth_cfg().get('trust_proxy'):
             parts = [x.strip() for x in (self.headers.get('X-Forwarded-For') or '').split(',') if x.strip()]
-            if parts: return parts[-1]
+            # (#321): only a real address counts. Anything else would
+            # give the sender a throttle key of its own choosing.
+            if parts:
+                try: return str(ipaddress.ip_address(parts[-1]))
+                except ValueError: pass
         return self.client_address[0] if self.client_address else ''
+
+    def _content_length(self):
+        # (#321): exactly one plain decimal number. int() also takes
+        # '1_9' and '+5', and with two headers a proxy and this server
+        # could each believe a different one.
+        vals = self.headers.get_all('Content-Length') or []
+        if not vals: return 0
+        if len(vals) > 1 or not re.fullmatch('[0-9]{1,18}', vals[0].strip()): raise _BodyError('invalid Content-Length')
+        return int(vals[0])
+
+    def _cross_site(self):
+        # What a browser says about where a request comes from (#312).
+        # Other clients send neither header and are let through.
+        origin = self.headers.get('Origin')
+        if origin is not None and urlparse(origin).netloc != (self.headers.get('Host') or ''): return 'cross-origin request refused'
+        sfs = self.headers.get('Sec-Fetch-Site')
+        if sfs is not None and sfs not in ('same-origin', 'none'): return 'cross-site request refused'
+        return None
 
     def _auth_cfg(self):
         a = self._cfg().get('auth') or {}
@@ -1212,8 +1249,8 @@ class Handler(BaseHTTPRequestHandler):
         # instead of corrupting the stream. Clients that read bodies
         # (every success path goes through _json_body) are unaffected.
         if not getattr(self, '_body_taken', False):
-            try: _unread = int(self.headers.get('Content-Length') or 0)
-            except (TypeError, ValueError): _unread = -1  # (#304): invalid framing -- the stream cannot be trusted
+            try: _unread = self._content_length()
+            except _BodyError: _unread = -1  # (#304): invalid framing -- the stream cannot be trusted
             if _unread != 0:
                 self.close_connection = True; self._body_unread = True
                 headers = dict(headers or {}); headers['Connection'] = 'close'
@@ -1305,9 +1342,7 @@ class Handler(BaseHTTPRequestHandler):
             # _body itself from ever falling back to a second
             # body framing if a future caller bypasses them.
             raise _BodyError('Transfer-Encoding is not accepted; send the body with a Content-Length')
-        try: n = int(self.headers.get('Content-Length') or 0)
-        except (TypeError, ValueError): raise _BodyError('invalid Content-Length')
-        if n < 0: raise _BodyError('invalid Content-Length')
+        n = self._content_length()
         if n > cap: raise _BodyTooLarge(cap)
         data = self.rfile.read(n) if n else b''
         # (#304): the body counts as taken only once its framing
@@ -1319,7 +1354,16 @@ class Handler(BaseHTTPRequestHandler):
         return data
 
     def _json_body(self):
-        return json.loads(self._body() or b'{}')
+        # (#321): bad JSON is the client's error on every route.
+        data = self._body() or b'{}'
+        try: return json.loads(data)
+        except (ValueError, RecursionError): raise _BodyError('request body must be valid JSON')
+
+    def _json_obj(self):
+        req = self._json_body()
+        if req is None: return {}
+        if not isinstance(req, dict): raise _BodyError('request body must be a JSON object')
+        return req
 
     def _guard(self, need_auth=True):
         if not self._host_ok():
@@ -1373,13 +1417,9 @@ class Handler(BaseHTTPRequestHandler):
             # send none -- which keeps the token API scriptable
             # exactly as before.
             if ident['kind'] == 'legacy' and self.command not in ('GET', 'HEAD'):
-                origin = self.headers.get('Origin')
-                if origin is not None and urlparse(origin).netloc != (self.headers.get('Host') or ''):
-                    self._send(403, {'error': 'cross-origin request refused'}); return False
-                sfs = self.headers.get('Sec-Fetch-Site')
-                if sfs is not None and sfs not in ('same-origin', 'none'):
-                    self._send(403, {'error': 'cross-site request refused'}); return False
-                if int(self.headers.get('Content-Length') or 0) > 0:
+                _xs = self._cross_site()
+                if _xs: self._send(403, {'error': _xs}); return False
+                if self._content_length() > 0:
                     ctype = (self.headers.get('Content-Type') or '').split(';')[0].strip().lower()
                     if ctype != 'application/json':
                         self._send(403, {'error': 'state-changing requests must be JSON'}); return False
@@ -1587,7 +1627,7 @@ class Handler(BaseHTTPRequestHandler):
                 _rem = store.reserve_attempt_key(_lkey)  # (#312): reserved before the token compare
                 if _rem > 0:
                     self._send(429, {'error': 'too many failed attempts; try again later', 'retry_after': _rem}, headers={'Retry-After': str(_rem)}); return
-                tok = (self._json_body() or {}).get('token', '')
+                tok = self._json_obj().get('token', '')
                 if _tok_eq(tok, self._cfg().get('auth_token', '')):
                     store.record_success_key(_lkey)
                     store.audit.write('token', ip, 'login', 'legacy', True)
@@ -1603,7 +1643,7 @@ class Handler(BaseHTTPRequestHandler):
                 return
             if path == '/auth/login':
                 if not self._host_ok(): self._send(403, {'error': 'host not allowed'}); return
-                req = self._json_body() or {}
+                req = self._json_obj()
                 uname = req.get('username', '') if isinstance(req.get('username', ''), str) else ''
                 pw = req.get('password', '') if isinstance(req.get('password', ''), str) else ''
                 store = auth_store(); ip = self._client_ip()
@@ -1635,6 +1675,10 @@ class Handler(BaseHTTPRequestHandler):
                            headers={'Set-Cookie': self._session_cookie_header(sid)}); return
             if path == '/auth/logout':
                 if not self._host_ok(): self._send(403, {'error': 'host not allowed'}); return
+                # (#321): SameSite=Strict still lets a page on another
+                # port of this host sign the user out.
+                _xs = self._cross_site()
+                if _xs: self._send(403, {'error': _xs}); return
                 sid = self._cookies().get('air_session')
                 if sid:
                     s = auth_store().get_session(sid)
@@ -1651,7 +1695,7 @@ class Handler(BaseHTTPRequestHandler):
                 _rem = store.reserve_attempt_key(_skey)  # (#312): reserved before the token compare
                 if _rem > 0:
                     self._send(429, {'error': 'too many failed attempts; try again later', 'retry_after': _rem}, headers={'Retry-After': str(_rem)}); return
-                req = self._json_body() or {}
+                req = self._json_obj()
                 if not _tok_eq(req.get('token', ''), self._cfg().get('auth_token', '')):
                     store.record_failure_key(_skey)
                     store.audit.write('', ip, 'setup_failed', '', False)  # (#279): failures are audited
@@ -1680,11 +1724,14 @@ class Handler(BaseHTTPRequestHandler):
                 _rem = store.reserve_attempt_key(_pkey)  # (#312): reserved before the verify below
                 if _rem > 0:
                     self._send(429, {'error': 'too many failed attempts; try again later', 'retry_after': _rem}, headers={'Retry-After': str(_rem)}); return
-                req = self._json_body() or {}
+                req = self._json_obj()
                 rec, _rh = store.verify_login(ident['username'], req.get('current', ''))
                 if rec is None:
                     store.record_failure_key(_pkey)
                     self._send(401, {'error': 'current password is incorrect'}); return
+                if req.get('new') == req.get('current'):  # (#321): else a forced change keeps the admin-set password
+                    store.record_success_key(_pkey)
+                    self._send(400, {'error': 'the new password must be different from the current one'}); return
                 err = store.set_password(ident['username'], req.get('new', ''))
                 if err: self._send(400, {'error': err}); return
                 store.record_success_key(_pkey)
@@ -1698,7 +1745,7 @@ class Handler(BaseHTTPRequestHandler):
                 store.audit.write(ident['username'], self._client_ip(), 'password_change', '', True)
                 self._send(200, {'ok': True, 'csrf': csrf}, headers={'Set-Cookie': self._session_cookie_header(sid)}); return
             if path == '/api/users':
-                req = self._json_body() or {}
+                req = self._json_obj()
                 rec, err = auth_store().create_user(req.get('username', ''), req.get('password', ''), req.get('role', 'viewer'), must_change_pw=True)
                 if err: self._send(400, {'error': err}); return
                 auth_store().audit.write(self._ident['username'], self._client_ip(), 'user_add', rec['username'], True)
@@ -1706,7 +1753,7 @@ class Handler(BaseHTTPRequestHandler):
             _uparts = _path_parts(path)
             if len(_uparts) == 4 and _uparts[:2] == ['api', 'users'] and _uparts[3] == 'reset-password':
                 name = _uparts[2]
-                req = self._json_body() or {}
+                req = self._json_obj()
                 err = auth_store().set_password(name, req.get('password', ''), must_change_pw=True)
                 if err: self._send(404 if err == 'no such user' else 400, {'error': err}); return
                 auth_store().revoke_user(name)
@@ -1776,14 +1823,14 @@ class Handler(BaseHTTPRequestHandler):
                 auth_store().audit.write(self._ident['username'], self._client_ip(), 'config_save', _names, True)
                 self._send(200, {'ok': True}); return
             if path == '/api/tracemaker/select':
-                ver = (self._json_body() or {}).get('version', '')
+                ver = self._json_obj().get('version', '')
                 if ver not in tm_versions(): self._send(400, {'error': 'version not installed'}); return
                 with _cfg_rmw_lock:
                     cfg = self._cfg(); cfg['tracemaker']['selected_version'] = ver; save_config(cfg)
                 auth_store().audit.write(self._ident['username'], self._client_ip(), 'tracemaker_select', ver, True)
                 self._send(200, {'ok': True, 'selected': ver}); return
             if path == '/api/tracemaker/update':
-                url = (self._json_body() or {}).get('url') or self._cfg().get('tracemaker', {}).get('url', '')
+                url = self._json_obj().get('url') or self._cfg().get('tracemaker', {}).get('url', '')
                 res = tm_update(url)
                 auth_store().audit.write(self._ident['username'], self._client_ip(), 'tracemaker_update', str(res.get('version', '')), True)
                 self._send(200, res); return
@@ -1791,9 +1838,7 @@ class Handler(BaseHTTPRequestHandler):
                 # (#284): client input errors are 400, not 500 --
                 # malformed JSON, a non-object body, and undecodable
                 # base64 used to fall into the catch-all below.
-                try: req = self._json_body()
-                except _BodyTooLarge: raise  # (#311): the cap refusal is a 413, not a JSON error -- do_POST's catch-all maps it
-                except Exception: self._send(400, {'error': 'request body must be valid JSON'}); return
+                req = self._json_body()
                 if not isinstance(req, dict):
                     self._send(400, {'error': 'request body must be a JSON object'}); return
                 try:
@@ -1878,7 +1923,7 @@ class Handler(BaseHTTPRequestHandler):
             _uparts = _path_parts(path)
             if len(_uparts) == 3 and _uparts[:2] == ['api', 'users']:
                 name = _uparts[2]
-                req = self._json_body() or {}
+                req = self._json_obj()
                 rec, err = auth_store().update_user(name, role=req.get('role'), disabled=req.get('disabled'))
                 if err: self._send(400, {'error': err}); return
                 auth_store().audit.write(self._ident['username'], self._client_ip(), 'user_update', name, True)
@@ -1920,6 +1965,8 @@ class Handler(BaseHTTPRequestHandler):
                 auth_store().audit.write(self._ident['username'], self._client_ip(), 'session_revoke', pub[:8], True)
                 self._send(200, {'ok': True}); return
             self._send(404, {'error': 'not found'})
+        except _BodyError as e:
+            self._send(400, {'error': str(e)})
         except Exception as e:
             self._send(500, {'error': str(e)[:400]})
 
@@ -2082,6 +2129,7 @@ def main():
     os.makedirs(runs_root(), exist_ok=True)
     os.makedirs(os.path.join(DATA, 'selftest'), exist_ok=True)
     cfg = load_config()
+    _private_config_files()
     _store = auth_store()
     _uname, _uerr = _store.bootstrap_from_env()
     if _uname: print('auth: created admin user %s from AIR_ADMIN_USER' % _uname, flush=True)

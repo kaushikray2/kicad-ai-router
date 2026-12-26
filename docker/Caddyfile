@@ -35,5 +35,9 @@
 # Caddy will obtain a public ACME certificate automatically.
 {$AIR_TLS_SITE:localhost} {
 	tls internal
+	# Browsers remember to use HTTPS for 30 days. Not on localhost, where
+	# it would also catch other programs' plain-http pages.
+	@site not host localhost 127.0.0.1
+	header @site Strict-Transport-Security "max-age=2592000"
 	reverse_proxy ai-router:8731
 }

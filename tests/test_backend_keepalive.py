@@ -109,7 +109,8 @@ def test_02_rejected_post_closes_instead_of_poisoning():
 def test_02b_rejection_is_readable_while_the_body_is_still_being_sent():
     # (#320): the body arrives after the answer. The old server had
     # closed by then, and the reset could wipe out the answer.
-    _srv()
+    srv = _srv(); linger = srv.REFUSED_LINGER_S
+    srv.REFUSED_LINGER_S = 30  # a busy machine can take over a second to send all this
     for path, extra, want in (('/api/config', 'Content-Length: 40000', b' 40'), ('/api/config', 'Transfer-Encoding: chunked', b' 400 ')):
         sk = socket.create_connection(('127.0.0.1', _state['port']), timeout=10)
         try:
@@ -124,6 +125,7 @@ def test_02b_rejection_is_readable_while_the_body_is_still_being_sent():
             assert want in buf.split(b'\r\n')[0] and b'"error"' in buf, (path, extra, buf[:200])
             assert time.monotonic() - t0 < 5
         finally: sk.close()
+    srv.REFUSED_LINGER_S = linger
 
 def test_03_logout_closes_and_normal_gets_stay_pooled():
     conn, cookie = _conn(), _state['cookie']

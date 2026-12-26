@@ -67,6 +67,13 @@ def _int_or(rt, k, d):
     try: return int(rt.get(k, d))
     except Exception: return d
 
+def _bool_or(rt, k, d):
+    # (#321): the settings page used to save some switches as text, and
+    # bool('false') is True.
+    v = rt.get(k, d)
+    if isinstance(v, str): return v.strip().lower() in ('true', '1', 'yes', 'on')
+    return bool(v)
+
 def _engines_or(rt, d):
     # v1.10.1 (#56): whitelist + dedupe + cap -- a job could previously
     # list tm_relax fifty times at up to 30 min per candidate.
@@ -121,15 +128,15 @@ def build_cfg(rt, llm, tm_exe):
     cfg['max_passes'] = _int_or(rt, 'max_passes', cfg.get('max_passes', 4))
     cfg['work'] = _int_or(rt, 'work', cfg.get('work', 40000000))
     cfg['no_tracks_on'] = rt.get('no_tracks_on', cfg.get('no_tracks_on', 'In1.Cu'))
-    cfg['strip_existing'] = bool(rt.get('strip_existing', cfg.get('strip_existing', True)))
+    cfg['strip_existing'] = _bool_or(rt, 'strip_existing', cfg.get('strip_existing', True))
     for _k, _d in (('finish_signal_cap', 8), ('finish_pour_cap', 4), ('long_finish_cap', 6), ('ilp_repair_cap', 0)):
         cfg[_k] = _int_or(rt, _k, cfg.get(_k, _d))
-    cfg['attempt_select'] = bool(rt.get('attempt_select', cfg.get('attempt_select', False)))
-    cfg['deterministic'] = bool(rt.get('deterministic', cfg.get('deterministic', False)))  # v1.12.2 (#171)
+    cfg['attempt_select'] = _bool_or(rt, 'attempt_select', cfg.get('attempt_select', False))
+    cfg['deterministic'] = _bool_or(rt, 'deterministic', cfg.get('deterministic', False))  # v1.12.2 (#171)
     cfg['time_limit_s'] = _int_or(rt, 'time_limit_s', cfg.get('time_limit_s', 0))  # Phase 2E (#61)
-    cfg['route_open_only'] = bool(rt.get('route_open_only', cfg.get('route_open_only', False)))  # v1.12.2 (#171)
-    cfg['finish_rip_walls'] = bool(rt.get('finish_rip_walls', cfg.get('finish_rip_walls', False)))  # Phase 1 item 3 Step 2
-    cfg['pair_negotiate'] = bool(rt.get('pair_negotiate', cfg.get('pair_negotiate', False)))  # Phase 1 item 3 Step 2
+    cfg['route_open_only'] = _bool_or(rt, 'route_open_only', cfg.get('route_open_only', False))  # v1.12.2 (#171)
+    cfg['finish_rip_walls'] = _bool_or(rt, 'finish_rip_walls', cfg.get('finish_rip_walls', False))  # Phase 1 item 3 Step 2
+    cfg['pair_negotiate'] = _bool_or(rt, 'pair_negotiate', cfg.get('pair_negotiate', False))  # Phase 1 item 3 Step 2
     if cfg['mode'] == 'llm' and cfg['deterministic']:
         # v1.12.2 (#185): Reproducible is an Auto-mode property --
         # the LLM path varies run to run by design. The dialog
@@ -158,7 +165,7 @@ def build_cfg(rt, llm, tm_exe):
                 'finish_rip_walls', 'pair_negotiate'}
     try:
         for _k in _cm.DEFAULTS:
-            if _k not in _handled and _k in rt: cfg[_k] = rt[_k]
+            if _k not in _handled and _k in rt: cfg[_k] = _bool_or(rt, _k, False) if isinstance(_cm.DEFAULTS[_k], bool) else rt[_k]
     except Exception as e:
         print('build_cfg: DEFAULTS forwarding failed (%r)' % (e,), file=sys.stderr, flush=True)  # v1.11.5 (#123)
     return cfg

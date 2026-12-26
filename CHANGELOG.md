@@ -10,6 +10,31 @@ open-schematics) are named as published by their authors.
 
 Entries below are in a single descending order, newest first (the pre-version dated records from 2026-11-21 close the file).  The README-style sections that used to sit here (Install / Use / Modes / Honest limits) moved to the README appendix on 2026-11-25 (#149 D10).
 
+## Unreleased -- small backend fixes from the fourth review (2026-12-26)
+
+refs #321, server area. Each has a test that fails on the old code.
+
+- An empty auth_token no longer opens first-run setup to anyone.
+- A password change needs a password different from the current one, so
+  a forced change can't keep the one the admin set.
+- Another page on the same host can't sign a user out.
+- Password hashes use scrypt p=5 at N=2^14, one of OWASP's equal
+  minimums. N=2^17 would need 128 MB per login. Existing accounts move
+  over at their next sign-in.
+- config.json and its backups are made private at startup, not only at
+  the next save.
+- Content-Length must be one plain number; bad JSON is a 400 on every
+  route; X-Forwarded-For counts only when it holds an IP address.
+- Two first requests at once can't create two account stores.
+- With several jobs at once, cancelling one can't signal another job's
+  processes after a process number was reused.
+- Settings page: "Attempt select" and "Advice regions" take true or
+  false; typing "false" used to turn them on. Jobs read a saved "false"
+  as off. The job list shows and filters error and interrupted.
+- HTTPS profile: Caddy pinned to 2.11.9, HSTS on for real host names.
+  auth.trust_proxy stays off by default: without a proxy in front it
+  would let a client choose its own address.
+
 ## Unreleased -- tests that can fail, and answers that arrive (2026-12-26)
 
 - A client the backend refuses can always read the answer (refs #320).

@@ -177,11 +177,14 @@ def test_kill_registered_term_then_kill():
         return pgid == 992222  # 991111 dies on TERM; 992222 ignores it
     os.killpg = fake_killpg
     cr._group_alive = fake_alive
+    real_ours = cr._group_is_ours
+    cr._group_is_ours = lambda g, p: True  # these groups don't exist; ownership has its own test
     try:
         killed = cr.kill_registered(grace_s=0.4, poll_s=0.02, path=path)
     finally:
         os.killpg = real_killpg
         cr._group_alive = real_alive
+        cr._group_is_ours = real_ours
     assert killed == [991111, 992222], killed
     terms = [g for (g, s) in calls if s == signal.SIGTERM]
     kills = [g for (g, s) in calls if s == signal.SIGKILL]
