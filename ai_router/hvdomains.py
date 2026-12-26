@@ -144,6 +144,20 @@ def pair_required_alt_mm(delta_v, surface, coating='uncoated',
                           termination, required_spacing_alt_mm)
 
 
+def pair_delta_v(a, b):
+    """Worst-case peak voltage between two domains (#323).  Two DC
+    domains: the signed difference.  With AC on either side the
+    waveform swings to both polarities, so the peaks add -- unless
+    both sides are AC and declare the same "phase", when they swing
+    together and the signed difference holds again."""
+    va, vb = (float(x.get('peak_v', x.get('voltage_v')) or 0.0) for x in (a, b))
+    if a.get('ac') or b.get('ac'):
+        pa, pb = ((x.get('phase') or '').strip() for x in (a, b))
+        if not (a.get('ac') and b.get('ac') and pa and pa == pb):
+            return abs(va) + abs(vb)
+    return abs(va - vb)
+
+
 def effective_rms_v(domain):
     """The RMS working voltage of a domain for IEC 62368-1 /
     60664-1 purposes (Tier 1, #70 follow-up): the declared
@@ -361,13 +375,13 @@ def creepage_path(items_a, items_b, blockers, outline, cutouts,
     pq = [(0.0, s) for s in starts]
     heapq.heapify(pq)
     diag = pitch * math.sqrt(2.0)
-    if time.monotonic() - t0 > budget_s:
+    if time.monotonic() - t0 >= budget_s:  # >=: a coarse clock can read 0
         return None, pitch  # setup alone exhausted the budget
     pops = 0
     while pq:
         d, (i, j) = heapq.heappop(pq)
         pops += 1
-        if pops % 1024 == 0 and time.monotonic() - t0 > budget_s:
+        if pops % 1024 == 0 and time.monotonic() - t0 >= budget_s:
             return None, pitch  # budget exhausted: not verified
         if (i, j) in goals:
             return d, pitch

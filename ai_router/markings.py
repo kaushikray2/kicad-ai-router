@@ -361,6 +361,11 @@ def _check_hv_domain(entry, idx):
     if 'ac' in e and not isinstance(e['ac'], bool):
         raise MarkingsError('%s: "ac" must be a boolean (the value '
                             'is the AC peak either way)' % p)
+    if 'phase' in e and (not isinstance(e['phase'], str) or not e['phase'].strip()
+                         or not e.get('ac')):
+        raise MarkingsError('%s: "phase" must be a non-empty name on an AC '
+                            'domain (domains with the same phase swing '
+                            'together)' % p)
     if e.get('coating', 'uncoated') not in ('uncoated', 'polymer', 'conformal'):
         raise MarkingsError('%s: "coating" must be uncoated|polymer|conformal '
                             '(solder mask alone is not a coating)' % p)

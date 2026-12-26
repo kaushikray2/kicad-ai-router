@@ -10,6 +10,22 @@ open-schematics) are named as published by their authors.
 
 Entries below are in a single descending order, newest first (the pre-version dated records from 2026-11-21 close the file).  The README-style sections that used to sit here (Install / Use / Modes / Honest limits) moved to the README appendix on 2026-11-25 (#149 D10).
 
+## Unreleased -- engineered nets merged with main (2026-12-26)
+
+refs #322, #323, #326.
+
+- The native grid stamper applies the HV and quiet keepouts; before, it
+  returned without them. The finish_attempt_once and fix_violations
+  steps now get the keepouts too.
+- HV spacing: every pad is judged by the pad columns (A6/A7), for
+  clearance and for creepage, not only a pad that happens to be the
+  nearest copper.
+- HV spacing: with AC on either side the two peaks add. Two AC domains
+  that declare the same `phase` use the difference. The keepouts, the
+  check and the editor preview share this rule.
+- Without markings, seven dev boards route to the same copper as main
+  (KiCad 10.0.9, engine memory off).
+
 ## Unreleased -- small pipeline fixes from the fourth review (2026-12-26)
 
 refs #321, pipeline area.

@@ -749,6 +749,7 @@ class HVForm(_FormBase):
         self.name = self.row('Domain name', _text(self, size=(200, -1)))
         self.peak = self.row('Peak voltage (V, signed)', _text(self))
         self.ac = self.row('Waveform', wx.CheckBox(self, label='AC (peak is the waveform peak)'))
+        self.phase = self.row('AC phase name (same name = swings together)', _text(self))
         self.coating = self.row('Coating', _choice(self, ['', 'uncoated', 'polymer', 'conformal']))
         self.pollution = self.row('Pollution degree', _choice(self, ['', '1', '2', '3']))
         self.altitude = self.row('Altitude (m)', _text(self))
@@ -809,6 +810,7 @@ class HVForm(_FormBase):
         return {'name': self.name.GetValue().strip(),
                 'nets': [self.members.GetString(i) for i in self.members.GetCheckedItems()],
                 'peak_v': _num(self.peak), 'ac': self.ac.GetValue(),
+                'phase': self.phase.GetValue().strip(),
                 'coating': self.coating.GetStringSelection(),
                 'pollution_degree': self.pollution.GetStringSelection(),
                 'altitude_m': _num(self.altitude), 'materialise': self.materialise.GetValue(),
@@ -822,6 +824,7 @@ class HVForm(_FormBase):
         self.name.SetValue(f['name'])
         self.peak.SetValue('' if f['peak_v'] is None else str(f['peak_v']))
         self.ac.SetValue(f['ac'])
+        self.phase.SetValue(f['phase'])
         self.coating.SetStringSelection(f['coating'])
         self.pollution.SetStringSelection('' if f['pollution_degree'] is None else str(f['pollution_degree']))
         self.altitude.SetValue('' if f['altitude_m'] is None else str(f['altitude_m']))

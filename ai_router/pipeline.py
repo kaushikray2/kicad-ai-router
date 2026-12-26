@@ -595,8 +595,6 @@ def _hv_worst_pair_req_mm(d, doms, terminations=True):
     three HV paths agree on the domain set and the requirement."""
     if _hvdomains is None:
         return 0.0
-    def _v(x):
-        return float(x.get('peak_v', x.get('voltage_v')) or 0.0)
     implicit = {'peak_v': 0.0, 'voltage_v': 0.0,
                 'coating': 'uncoated',
                 'altitude_m': max([float(x.get('altitude_m') or 0)
@@ -605,7 +603,7 @@ def _hv_worst_pair_req_mm(d, doms, terminations=True):
     for o in list(doms) + [implicit]:
         if o is d:
             continue
-        dv = abs(_v(d) - _v(o))
+        dv = _hvdomains.pair_delta_v(d, o)  # #323: AC peaks add
         if dv <= 0:
             continue
         req = max(req, _hvdomains.pair_required_symmetric_mm(
@@ -2184,6 +2182,29 @@ class Pipeline:
                 out += self._pad_shape_items(p)
         return out
 
+    def _hv_pad_creepage(self, layer, da, db, pads_a, pads_b,
+                         ia, ib, items, filled, outline, cutouts):
+        """Shortest surface path that starts or ends on a pad (#323).
+        Copper is a free bridge in the search, so the pad's own domain
+        leaves its other copper out: a path along its own track is a
+        track-to-copper path and is judged by the conductor column."""
+        best = None
+        for pads, other, dom in ((pads_a, ib, da), (pads_b, ia, db)):
+            if not pads:
+                continue
+            own = set(dom['nets'])
+            bl = list(pads) + [it for (n, l), its in items.items()
+                               if l == layer and n not in own for it in its]
+            bf = [z for (n, l), zs in filled.items()
+                  if l == layer and n not in own for z in zs]
+            cr, pitch = _hvdomains.creepage_path(
+                pads, other, bl, outline, cutouts, pitch=0.25, filled=bf)
+            if cr is None:
+                return None, pitch  # unmeasurable is not a pass
+            if best is None or cr - pitch < best[0] - best[1]:
+                best = (cr, pitch)
+        return best
+
     def tool_hv_domains(self):
         """#70: per domain pair, required (IPC-2221B Table 6-1) vs
         measured clearance and surface creepage, with the limiting
@@ -2240,7 +2261,7 @@ class Pipeline:
         for i in range(len(doms_ext)):
             for j in range(i + 1, len(doms_ext)):
                 da, db = doms_ext[i], doms_ext[j]
-                dv = abs(da['voltage_v'] - db['voltage_v'])
+                dv = H.pair_delta_v(da, db)  # #323: AC peaks add
                 pair = {'a': da['name'], 'b': db['name'],
                         'delta_v': dv, 'layers': [], 'violations': []}
                 if dv <= 0:
@@ -2257,12 +2278,14 @@ class Pipeline:
                     if not ia or not ib:
                         continue
                     gap, pa, pb = H.min_clearance(ia, ib)
-                    # #127 (B1): does a termination (pad) achieve
-                    # the closest approach?  Then the A6/A7
-                    # termination column applies alongside the
-                    # conductor column (pads are openings in
-                    # solder mask -- never B4).
-                    term = False
+                    # #127 (B1): a termination (pad) is judged by
+                    # the A6/A7 column alongside the conductor
+                    # column (pads are openings in solder mask --
+                    # never B4).  #323: that holds for EVERY pad,
+                    # not only when a pad is the pair's nearest
+                    # point, so the closest pad gets its own check
+                    # and the tighter of the two is reported.
+                    pad_near, pads_a, pads_b = None, [], []
                     if surf:
                         pads_a = [it for n in da['nets'] for it in
                                   self._hv_pad_items(facts, n, layer)]
@@ -2270,10 +2293,11 @@ class Pipeline:
                                   self._hv_pad_items(facts, n, layer)]
                         cand = []
                         if pads_a:
-                            cand.append(H.min_clearance(pads_a, ib)[0])
+                            cand.append(H.min_clearance(pads_a, ib))
                         if pads_b:
-                            cand.append(H.min_clearance(ia, pads_b)[0])
-                        term = bool(cand) and abs(min(cand) - gap) < 1e-9
+                            cand.append(H.min_clearance(ia, pads_b))
+                        if cand:
+                            pad_near = min(cand, key=lambda r: r[0])
                     # #200: the shared symmetric primitive --
                     # both sides evaluated, the larger governs
                     # (identical semantics to the open-coded pair
@@ -2281,7 +2305,11 @@ class Pipeline:
                     # use the same primitive via
                     # _hv_worst_pair_req_mm).
                     req, col, cond_col = H.pair_required_symmetric_mm(
-                        dv, surf, da, db, term)
+                        dv, surf, da, db, False)
+                    preq, pcol = req, col
+                    if pad_near is not None:
+                        preq, pcol, _ = H.pair_required_symmetric_mm(
+                            dv, surf, da, db, True)
                     # Tier 1 explicit overrides (#70 follow-up):
                     # a declared min_clearance_mm /
                     # min_creepage_mm on EITHER side governs its
@@ -2299,17 +2327,32 @@ class Pipeline:
                                   if v], default=None)
                     if clr_ov is not None:
                         req, col = clr_ov, 'explicit override'
+                        preq, pcol = req, col
                     # #236: the spec comment above is explicit
                     # -- creepage never requires less than the
                     # (possibly overridden) clearance -- so a
                     # smaller creepage override is floored at
                     # req, not substituted for it.
                     req_crp = max(crp_ov, req) if crp_ov is not None else req
+                    preq_crp = max(crp_ov, preq) if crp_ov is not None else preq
+                    pad_first = pad_near is not None and pad_near[0] <= gap + 1e-9
+                    faults = []
+                    if gap < req - 1e-9 and not (pad_first and preq > req):
+                        faults.append((req, gap, pa, pb, pad_first))
+                    if preq > req and pad_near[0] < preq - 1e-9:
+                        faults.append((preq,) + tuple(pad_near) + (True,))
+                    # the entry shows whichever has less room to spare
+                    term = pad_first or (pad_near is not None and
+                                         pad_near[0] - preq < gap - req)
+                    all_gap = gap
+                    if term:
+                        (gap, pa, pb), req, col = pad_near, preq, pcol
                     entry = {'layer': layer, 'column': col,
                              'conductor_column': cond_col,
                              'termination': term,
                              'required_mm': round(req, 3),
-                             'creepage_required_mm': round(req_crp, 3),
+                             'creepage_required_mm': round(preq_crp if term else req_crp, 3),
+                             'closest_copper_mm': round(all_gap, 3),
                              'requirement_source':
                                  'explicit override' if (clr_ov is not None
                                                          or crp_ov is not None)
@@ -2323,12 +2366,13 @@ class Pipeline:
                     entry['clearance_mm'] = round(gap, 3)
                     entry['clearance_at'] = [round(pa[0], 2),
                                              round(pa[1], 2)]
-                    if gap < req - 1e-9:
+                    for freq, fgap, fa, _fb, fpad in faults:
                         pair['violations'].append(
                             {'kind': 'clearance', 'layer': layer,
-                             'required_mm': round(req, 3),
-                             'actual_mm': round(gap, 3),
-                             'at': entry['clearance_at']})
+                             'required_mm': round(freq, 3),
+                             'actual_mm': round(fgap, 3),
+                             'termination': fpad,
+                             'at': [round(fa[0], 2), round(fa[1], 2)]})
                     if surf:
                         bl, bf = blockers[layer]
                         cr, cpitch = H.creepage_path(
@@ -2343,16 +2387,36 @@ class Pipeline:
                         else:
                             entry['creepage_mm'] = round(cr, 2)
                             entry['creepage_status'] = 'ok'
-                            # one-pitch margin: the grid result
+                            # #323: the pads' own path against the
+                            # pads' own requirement.  No pad path is
+                            # shorter than the overall one, so this
+                            # runs only when it could still fail.
+                            # one-pitch margin on both: a grid result
                             # is only as fine as its pitch
-                            if cr < req_crp + cpitch - 1e-9:
+                            cfaults, pcr = [], None
+                            if preq_crp > req_crp and cr < preq_crp + cpitch - 1e-9:
+                                pcr, ppitch = self._hv_pad_creepage(
+                                    layer, da, db, pads_a, pads_b,
+                                    ia, ib, items, filled, outline, cutouts)
+                                if pcr is None:
+                                    entry['creepage_status'] = 'not_verified'
+                                elif pcr < preq_crp + ppitch - 1e-9:
+                                    cfaults.append((preq_crp, pcr, ppitch, True, pad_near[1]))
+                                    entry['creepage_mm'] = round(pcr, 2)
+                                    entry['creepage_pitch_mm'] = ppitch
+                                    entry['creepage_required_mm'] = round(preq_crp, 3)
+                            if cr < req_crp + cpitch - 1e-9 and not (cfaults and pcr <= cr + 1e-9):
+                                cfaults.append((req_crp, cr, cpitch, False, None))
+                            for creq, cval, cp, cpad, cat in cfaults:
                                 entry['creepage_status'] = 'violation'
                                 pair['violations'].append(
                                     {'kind': 'creepage', 'layer': layer,
-                                     'required_mm': round(req_crp, 3),
-                                     'actual_mm': round(cr, 2),
-                                     'pitch_margin_mm': cpitch,
-                                     'at': entry['clearance_at']})
+                                     'required_mm': round(creq, 3),
+                                     'actual_mm': round(cval, 2),
+                                     'pitch_margin_mm': cp,
+                                     'termination': cpad,
+                                     'at': ([round(cat[0], 2), round(cat[1], 2)]
+                                            if cat else entry['clearance_at'])})
                     pair['layers'].append(entry)
                 if pair['delta_v'] > 0 and not pair['layers']:
                     pair['note'] = ('no copper found for one or both '
@@ -2370,7 +2434,7 @@ class Pipeline:
                         'values not re-verified against C (#128)',
             'assumptions': [
                 {'domain': d['name'], 'peak_v': d.get('peak_v', d['voltage_v']),
-                 'ac': bool(d.get('ac')),
+                 'ac': bool(d.get('ac')), 'phase': d.get('phase'),
                  'coating': d.get('coating', 'uncoated'),
                  'altitude_m': d.get('altitude_m', 0),
                  'rms_v': round(H.effective_rms_v(d), 3),

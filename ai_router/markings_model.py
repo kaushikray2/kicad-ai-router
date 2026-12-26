@@ -685,6 +685,7 @@ def length_entry(form):
 def hv_form(entry):
     return {'name': entry.get('name') or '', 'nets': list(entry.get('nets') or []),
             'peak_v': entry.get('peak_v'), 'ac': bool(entry.get('ac')),
+            'phase': entry.get('phase') or '',
             'coating': entry.get('coating') or '',
             'pollution_degree': entry.get('pollution_degree'),
             'altitude_m': entry.get('altitude_m'),
@@ -705,6 +706,8 @@ def hv_entry(form):
         raise ValueError('a domain needs at least one member net')
     e = {'name': name, 'nets': nets, 'peak_v': _req_float(form, 'peak_v', 'Peak voltage'),
          'ac': bool(form.get('ac')), 'materialise': bool(form.get('materialise'))}
+    if e['ac'] and (form.get('phase') or '').strip():
+        e['phase'] = form['phase'].strip()
     if form.get('coating'):
         e['coating'] = form['coating']
     pd = form.get('pollution_degree')
@@ -746,6 +749,7 @@ def hv_pairwise_rows(model, extra=None):
     doms = []
     for e in model.entries('hv_domains'):
         doms.append({'name': e.get('name'), 'peak_v': e.get('peak_v') or 0.0,
+                     'ac': bool(e.get('ac')), 'phase': e.get('phase'),
                      'coating': e.get('coating') or 'uncoated',
                      'altitude_m': e.get('altitude_m') or 0,
                      # #238: Tier 1 overrides ride along -- the
@@ -756,6 +760,7 @@ def hv_pairwise_rows(model, extra=None):
                      'nets': len(e.get('nets') or []), 'implicit': False})
     if extra is not None:
         ex = {'name': extra.get('name'), 'peak_v': extra.get('peak_v') or 0.0,
+              'ac': bool(extra.get('ac')), 'phase': extra.get('phase'),
               'coating': extra.get('coating') or 'uncoated',
               'altitude_m': extra.get('altitude_m') or 0,
               'min_clearance_mm': extra.get('min_clearance_mm'),
@@ -774,10 +779,11 @@ def hv_pairwise_rows(model, extra=None):
     rows = []
     for i in range(len(doms)):
         for j in range(i + 1, len(doms)):
-            dv = abs(doms[i]['peak_v'] - doms[j]['peak_v'])
-            cols = {hvdomains.column_for(True, doms[i]['coating'], doms[i]['altitude_m']),
-                    hvdomains.column_for(True, doms[j]['coating'], doms[j]['altitude_m'])}
-            req = max(hvdomains.required_spacing_mm(dv, c) for c in cols)
+            # #323: the checker's own voltage rule and columns, pads
+            # included, so the preview can't show less than it enforces
+            dv = hvdomains.pair_delta_v(doms[i], doms[j])
+            req = hvdomains.pair_required_symmetric_mm(
+                dv, True, doms[i], doms[j], True)[0] if dv > 0 else 0.0
             # #238: mirror the checker's override semantics
             # (#236): either side's declared clearance override
             # replaces the table value for the pair; either
