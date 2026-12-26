@@ -5102,23 +5102,24 @@ def _stackup_entries(board_path):
         e = {'name': node[1] if len(node) > 1 else '', 'type': None,
              'thickness_mm': None, 'material': None, 'er': None,
              'loss_tangent': None}
-        base_atoms, sublayers = [], []
+        # #324: KiCad starts each further ply with the bare word
+        # addsublayer and lists its properties as siblings; it drops
+        # the parenthesised form when it loads a file.
+        ply_atoms = [[]]
         for sub in node[2:]:
-            if isinstance(sub, list) and sub and sub[0] == 'addsublayer':
-                sublayers.append(sub[1:])
-            else:
-                base_atoms.append(sub)
-        for sub in base_atoms:
+            if sub == 'addsublayer': ply_atoms.append([])
+            else: ply_atoms[-1].append(sub)
+        for sub in ply_atoms[0]:
             if isinstance(sub, list) and sub and sub[0] == 'type' and len(sub) > 1:
                 e['type'] = sub[1]
         # #143 (B17): KiCad writes a multi-ply dielectric as ONE layer
-        # entry whose extra plies ride in (addsublayer ...) children;
+        # entry holding every ply;
         # reading only the top-level atoms read the dielectric as its
         # last-written ply.  Combine the plies: thicknesses add,
         # epsilon_r combines as the series mean sum(t)/sum(t/er) (the
         # field under a strip is mostly vertical), loss tangent is the
         # thickness-weighted mean.
-        plies = [_ply_props(base_atoms)] + [_ply_props(x) for x in sublayers]
+        plies = [_ply_props(x) for x in ply_atoms]
         ths = [(q['thickness_mm'], q['er']) for q in plies
                if q['thickness_mm'] is not None]
         if ths:
@@ -5234,6 +5235,7 @@ def cmd_stackup(board_path, nets=None):
         for n in nets:
             info = {'pads': 0, 'pad_layers': [], 'netclass': None,
                     'netclass_width_mm': None, 'netclass_diff_width_mm': None,
+                    'netclass_clearance_mm': None,
                     'netclass_diff_gap_mm': None, 'track_layers': {},
                     'length_mm': 0.0, 'vias': 0}
             try:
@@ -5242,6 +5244,7 @@ def cmd_stackup(board_path, nets=None):
                 info['netclass_width_mm'] = mm(eff.GetTrackWidth())
                 info['netclass_diff_width_mm'] = mm(eff.GetDiffPairWidth())
                 info['netclass_diff_gap_mm'] = mm(eff.GetDiffPairGap())
+                info['netclass_clearance_mm'] = mm(eff.GetClearance())
             except Exception:
                 pass
             net_info[n] = info

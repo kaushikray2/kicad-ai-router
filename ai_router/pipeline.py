@@ -186,10 +186,97 @@ _ENG_DEFAULT_CLASS = {'bus_width': 12, 'clearance': 0.2, 'diff_pair_gap': 0.2,
                       'diff_pair_via_gap': 0.25, 'diff_pair_width': 0.25,
                       'line_style': 0, 'microvia_diameter': 0.3,
                       'microvia_drill': 0.1, 'name': 'Default',
-                      'pcb_color': 'rgba(0, 0, 0, 0.000)', 'priority': -1,
+                      'pcb_color': 'rgba(0, 0, 0, 0.000)', 'priority': 2147483647,
                       'schematic_color': 'rgba(0, 0, 0, 0.000)',
                       'track_width': 0.2, 'tuning_profile': '',
                       'via_diameter': 0.8, 'via_drill': 0.4, 'wire_width': 6}
+
+
+# ---- engineered netclasses (#325)
+# Two readers resolve a net's class differently.  KiCad 10 merges every
+# matching class field by field, LOWEST priority number first (Default is
+# INT_MAX).  The pinned engine takes the first match only, assignments
+# before patterns, and fills gaps from Default.  An engineered class
+# therefore carries every value the net already had, takes a priority
+# below all others, and is listed first.
+def _nc_priority(c):
+    p = c.get('priority')
+    return p if isinstance(p, int) else -1  # absent: assume it could outrank 0
+
+
+def _nc_open(pro_path, prefix):
+    """(project data, its net_settings) ready for `prefix` classes: a
+    Default is present and this step's earlier classes are gone."""
+    data = None
+    if os.path.exists(pro_path):
+        try:
+            with open(pro_path, encoding='utf-8') as fh:
+                data = json.load(fh)
+        except Exception:
+            data = None
+    if not isinstance(data, dict):
+        data = {}
+    if not isinstance(data.get('net_settings'), dict):
+        data['net_settings'] = {}
+    ns = data['net_settings']
+    mine = lambda n: str(n or '').startswith(prefix)
+    ns['classes'] = [c for c in ns.get('classes') or [] if isinstance(c, dict) and not mine(c.get('name'))]
+    ns['netclass_patterns'] = [q for q in ns.get('netclass_patterns') or []
+                               if isinstance(q, dict) and not mine(q.get('netclass'))]
+    if isinstance(ns.get('netclass_assignments'), dict):
+        for net, v in ns['netclass_assignments'].items():
+            if isinstance(v, list): ns['netclass_assignments'][net] = [n for n in v if not mine(n)]
+    if not any(c.get('name') == 'Default' for c in ns['classes']):
+        ns['classes'].insert(0, dict(_ENG_DEFAULT_CLASS))
+    return data, ns
+
+
+def _nc_match(pattern, net):
+    # KiCad's matcher: a wildcard match, or a regular expression for the whole name
+    wild = ''.join('.*' if ch == '*' else '.' if ch == '?' else re.escape(ch) for ch in pattern)
+    if re.fullmatch(wild, net, re.S): return True
+    try: return re.fullmatch(pattern, net) is not None
+    except re.error: return False
+
+
+def _nc_effective(ns, net):
+    """The class values a net has now, merged the way KiCad does."""
+    got = (ns.get('netclass_assignments') or {}).get(net) or []
+    names = set([got] if isinstance(got, str) else got)
+    names |= {q.get('netclass') for q in ns['netclass_patterns'] if _nc_match(str(q.get('pattern') or ''), net)}
+    found = sorted((c for c in ns['classes'] if c.get('name') in names and c.get('name') != 'Default'),
+                   key=lambda c: (_nc_priority(c), str(c.get('name'))))
+    out = dict(_ENG_DEFAULT_CLASS)
+    for c in [c for c in ns['classes'] if c.get('name') == 'Default'] + found[::-1]:
+        out.update({k: v for k, v in c.items()
+                    if v not in (None, '', 'rgba(0, 0, 0, 0.000)') and k not in ('name', 'priority')})
+    return out
+
+
+def _nc_add(ns, base_name, values, nets):
+    """Add one engineered class for `nets`; returns its name."""
+    used = {c.get('name') for c in ns['classes']}
+    name, k = base_name, 2
+    while name in used:
+        name = '%s_%d' % (base_name, k)
+        k += 1
+    low = min([0] + [_nc_priority(c) for c in ns['classes']])
+    ns['classes'].append(dict(values, name=name, priority=low - 1))
+    ns['netclass_patterns'][:0] = [{'netclass': name, 'pattern': n} for n in nets]
+    asg = ns.get('netclass_assignments')
+    for n in nets:
+        if isinstance(asg, dict) and asg.get(n):
+            asg[n] = [name] + ([asg[n]] if isinstance(asg[n], str) else list(asg[n]))
+    return name
+
+
+def _nc_label(prefix, text, fallback):
+    return prefix + (re.sub(r'[^A-Za-z0-9]+', '_', text).strip('_') or fallback)
+
+
+def _nc_save(pro_path, data):
+    with open(pro_path, 'w', encoding='utf-8') as fh:
+        json.dump(data, fh, indent=1)
 
 
 def resolve_ban_names(raw, aliases):
@@ -816,6 +903,7 @@ class Pipeline:
                 try:
                     self._eng_hv_classes = self._eng_patch_pro_hv(_mk)
                     if self._eng_hv_classes:
+                        self._eng_verify_hv(self._eng_hv_classes)
                         self.log('HV netclasses enforced: %s'
                                  % ', '.join('%s=%.3f mm' % (
                                      v['class'], v['clearance_mm'])
@@ -1272,62 +1360,20 @@ class Pipeline:
 
     def _eng_patch_pro(self, sized, su):
         # Write one AI-IMP-* netclass per sized net into the WORKDIR copy
-        # of the project file (never the user's own): clone of the net's
-        # current effective class with the track width replaced, plus an
-        # exact-name pattern assignment.  _sidecars() propagates the
-        # patched file beside every board the workers/engine touch.
+        # of the project file (never the user's own): the net's current
+        # values with the track width replaced.  _sidecars() propagates
+        # the patched file beside every board the workers/engine touch.
         pro_path = os.path.join(self.workdir, 'input.kicad_pro')
-        data = None
-        if os.path.exists(pro_path):
-            try:
-                with open(pro_path) as fh:
-                    data = json.load(fh)
-            except Exception:
-                data = None
-        if not isinstance(data, dict):
-            data = {}
-        nset = data.setdefault('net_settings', {})
-        classes = nset.setdefault('classes', [])
-        patterns = nset.setdefault('netclass_patterns', [])
-        if not any(isinstance(c, dict) and c.get('name') == 'Default' for c in classes):
-            classes.insert(0, dict(_ENG_DEFAULT_CLASS))
-        by_name = {c.get('name'): c for c in classes if isinstance(c, dict)}
+        data, ns = _nc_open(pro_path, 'AI-IMP-')
         applied = {}
-        used = set()
         for net, rec in sized.items():
             if not rec.get('width_mm'):
                 continue
-            base_name = 'AI-IMP-' + (re.sub(r'[^A-Za-z0-9]+', '_', net).strip('_') or 'NET')
-            name, k = base_name, 2
-            while name in used:
-                name = '%s_%d' % (base_name, k)
-                k += 1
-            used.add(name)
-            src_name = ((su.get('nets') or {}).get(net) or {}).get('netclass')
-            clone = dict(by_name.get(src_name) or by_name.get('Default')
-                         or _ENG_DEFAULT_CLASS)
-            clone['name'] = name
-            clone['track_width'] = round(rec['width_mm'], 4)
-            clone['priority'] = 1000
-            if name in by_name:
-                classes[classes.index(by_name[name])] = clone
-            else:
-                classes.append(clone)
-            by_name[name] = clone
-            # KiCad projects commonly carry an explicit Default pattern
-            # for every net; a second matching pattern makes KiCad build
-            # a COMPOSITE class whose width resolution kept Default's
-            # value in testing.  The marking replaces the net's
-            # assignment outright (the clone carries every other
-            # parameter of the class it replaces).
-            patterns[:] = [pp for pp in patterns
-                           if not (isinstance(pp, dict) and pp.get('pattern') == net)]
-            patterns.append({'netclass': name, 'pattern': net})
-            applied[net] = name
-        with open(pro_path, 'w') as fh:
-            json.dump(data, fh, indent=1)
+            v = _nc_effective(ns, net)
+            v['track_width'] = round(rec['width_mm'], 4)
+            applied[net] = _nc_add(ns, _nc_label('AI-IMP-', net, 'NET'), v, [net])
+        _nc_save(pro_path, data)
         return applied
-
 
     def _eng_patch_pro_hv(self, mk):
         # #148 (B24): one AI-HV-* netclass per HV domain in the
@@ -1353,56 +1399,44 @@ class Pipeline:
                     d.get('min_clearance_mm') or 0.0)
                 for d in doms]
         pro_path = os.path.join(self.workdir, 'input.kicad_pro')
-        data = None
-        if os.path.exists(pro_path):
-            try:
-                with open(pro_path) as fh:
-                    data = json.load(fh)
-            except Exception:
-                data = None
-        if not isinstance(data, dict):
-            data = {}
-        nset = data.setdefault('net_settings', {})
-        classes = nset.setdefault('classes', [])
-        patterns = nset.setdefault('netclass_patterns', [])
-        if not any(isinstance(c, dict) and c.get('name') == 'Default'
-                   for c in classes):
-            classes.insert(0, dict(_ENG_DEFAULT_CLASS))
-        by_name = {c.get('name'): c for c in classes if isinstance(c, dict)}
+        data, ns = _nc_open(pro_path, 'AI-HV-')
         applied = {}
-        used = set()
         for d, req in zip(doms, reqs):
             if req <= 0:
                 continue
-            base_name = 'AI-HV-' + (re.sub(r'[^A-Za-z0-9]+', '_',
-                                           d['name']).strip('_') or 'DOMAIN')
-            name, k = base_name, 2
-            while name in used:
-                name = '%s_%d' % (base_name, k)
-                k += 1
-            used.add(name)
-            clone = dict(by_name.get('Default') or _ENG_DEFAULT_CLASS)
-            clone['name'] = name
-            clone['clearance'] = round(req, 4)
-            clone['priority'] = 1000
-            if name in by_name:
-                classes[classes.index(by_name[name])] = clone
-            else:
-                classes.append(clone)
-            by_name[name] = clone
-            nets = list(d['nets'])
-            patterns[:] = [pp for pp in patterns
-                           if not (isinstance(pp, dict)
-                                   and pp.get('pattern') in nets)]
-            for net in nets:
-                patterns.append({'netclass': name, 'pattern': net})
-            applied[d['name']] = {'class': name,
+            # One class per set of values the domain's nets have now, so
+            # each keeps its own width and vias; a clearance the user
+            # already set higher is never lowered.
+            groups = []
+            for net in d['nets']:
+                v = _nc_effective(ns, net)
+                v['clearance'] = max(round(req, 4), float(v.get('clearance') or 0.0))
+                for vals, nets in groups:
+                    if vals == v: nets.append(net); break
+                else: groups.append((v, [net]))
+            base = _nc_label('AI-HV-', d['name'], 'DOMAIN')
+            names = [_nc_add(ns, base, v, nets) for v, nets in groups]
+            applied[d['name']] = {'class': names[0],
                                   'clearance_mm': round(req, 4),
-                                  'nets': nets}
+                                  'nets': list(d['nets'])}
+            if len(names) > 1: applied[d['name']]['classes'] = names
         if applied:
-            with open(pro_path, 'w') as fh:
-                json.dump(data, fh, indent=1)
+            _nc_save(pro_path, data)
         return applied
+
+    def _eng_verify_hv(self, applied):
+        """#325: read back what KiCad really applies to each net."""
+        nets = sorted({n for v in applied.values() for n in v['nets']})
+        if not nets: return
+        got = self._worker('stackup', '--board', self.base, '--nets', ','.join(nets)).get('nets') or {}
+        for name, v in applied.items():
+            bad = [n for n in v['nets']
+                   if ((got.get(n) or {}).get('netclass_clearance_mm') or 0.0) < v['clearance_mm'] - 0.001]
+            v['verified'] = not bad
+            if bad:
+                v['not_applied'] = bad
+                self.log('HV spacing for %s (%.3f mm) is NOT in force on %s -- '
+                         'another netclass overrides it' % (name, v['clearance_mm'], bad))
 
     def _eng_diff_layer(self, pair, cu, ncu):
         # #67 Step 3: edge-coupled pair geometry for one layer.  Surface
@@ -1440,7 +1474,9 @@ class Pipeline:
                 er = da.get('er') or db.get('er')
             if not er:
                 return {'error': 'dielectric er unknown and no dk in marking'}
-            diff_of = lambda w, s: _tlcalc.diff_stripline(w, s, b, t, er)
+            if da.get('er') and db.get('er') and not pair.get('dk') and abs(da['er'] - db['er']) > 0.05:
+                flags.append('mixed_dielectric_er_weighted')
+            diff_of = lambda w, s: _tlcalc.diff_stripline(w, s, b, t, er, a=h1)
             single_of = lambda w: _tlcalc.stripline(w, b, t, er, a=h1)
             model = 'diff_stripline'
         else:
@@ -1457,57 +1493,22 @@ class Pipeline:
 
     def _eng_patch_pro_diff(self, dsized, su):
         # #67 Step 3: one AI-DIFF-* netclass per pair in the workdir
-        # project file, same discipline as _eng_patch_pro: clone of the
-        # first leg's current class with track width, diff-pair width
-        # and diff-pair gap replaced, and BOTH legs' pattern
-        # assignments replaced outright.
+        # project file, same discipline as _eng_patch_pro: the first
+        # leg's current values with track width, diff-pair width and
+        # diff-pair gap replaced; both legs share it.
         pro_path = os.path.join(self.workdir, 'input.kicad_pro')
-        data = None
-        if os.path.exists(pro_path):
-            try:
-                with open(pro_path) as fh:
-                    data = json.load(fh)
-            except Exception:
-                data = None
-        if not isinstance(data, dict):
-            data = {}
-        nset = data.setdefault('net_settings', {})
-        classes = nset.setdefault('classes', [])
-        patterns = nset.setdefault('netclass_patterns', [])
-        if not any(isinstance(c, dict) and c.get('name') == 'Default' for c in classes):
-            classes.insert(0, dict(_ENG_DEFAULT_CLASS))
-        by_name = {c.get('name'): c for c in classes if isinstance(c, dict)}
+        data, ns = _nc_open(pro_path, 'AI-DIFF-')
         applied = {}
-        used = set()
         for pname, rec in dsized.items():
             if not rec.get('width_mm') or not rec.get('gap_mm'):
                 continue
-            base_name = 'AI-DIFF-' + (re.sub(r'[^A-Za-z0-9]+', '_', pname).strip('_') or 'PAIR')
-            name, k = base_name, 2
-            while name in used:
-                name = '%s_%d' % (base_name, k)
-                k += 1
-            used.add(name)
-            src_name = ((su.get('nets') or {}).get(rec['nets'][0]) or {}).get('netclass')
-            clone = dict(by_name.get(src_name) or by_name.get('Default')
-                         or _ENG_DEFAULT_CLASS)
-            clone['name'] = name
-            clone['track_width'] = round(rec['width_mm'], 4)
-            clone['diff_pair_width'] = round(rec['width_mm'], 4)
-            clone['diff_pair_gap'] = round(rec['gap_mm'], 4)
-            clone['priority'] = 1000
-            if name in by_name:
-                classes[classes.index(by_name[name])] = clone
-            else:
-                classes.append(clone)
-            by_name[name] = clone
-            for leg in rec['nets']:
-                patterns[:] = [pp for pp in patterns
-                               if not (isinstance(pp, dict) and pp.get('pattern') == leg)]
-                patterns.append({'netclass': name, 'pattern': leg})
-            applied[pname] = name
-        with open(pro_path, 'w') as fh:
-            json.dump(data, fh, indent=1)
+            legs = [_nc_effective(ns, n) for n in rec['nets']]
+            v = dict(legs[0], clearance=max(float(x.get('clearance') or 0.0) for x in legs),
+                     track_width=round(rec['width_mm'], 4),
+                     diff_pair_width=round(rec['width_mm'], 4),
+                     diff_pair_gap=round(rec['gap_mm'], 4))
+            applied[pname] = _nc_add(ns, _nc_label('AI-DIFF-', pname, 'PAIR'), v, list(rec['nets']))
+        _nc_save(pro_path, data)
         return applied
 
     # ---- #67 Step 2: RF checks + treatments (branch-only) ----
@@ -2762,6 +2763,7 @@ class Pipeline:
                  'computed_width_mm': sized.get('width_mm'),
                  'applied_width_mm': sized.get('applied_width_mm'),
                  'width_verified': sized.get('width_verified'),
+                 'in_range': ((sized.get('per_layer') or {}).get(sized.get('primary_layer') or '') or {}).get('in_range'),
                  'per_layer': sized.get('per_layer'),
                  'routed_layers': routed_layers,
                  'vias': info.get('vias'),
@@ -2770,6 +2772,8 @@ class Pipeline:
                  'warnings': []}
             if sized.get('warning'):
                 e['warnings'].append(sized['warning'])
+            if e['in_range'] is False:
+                e['warnings'].append('impedance model out of range on %s' % e['primary_layer'])
             if any(r['result'] == 'warn' for r in ref):
                 e['warnings'].append('no ground pour found on a reference layer')
             f = sized.get('freq_hz')
@@ -2802,6 +2806,7 @@ class Pipeline:
                 'applied_gap_mm': rec.get('gap_mm'),
                 'applied_class': rec.get('applied_class'),
                 'verified': rec.get('verified'),
+                'in_range': ((rec.get('per_layer') or {}).get(rec.get('primary_layer') or '') or {}).get('in_range'),
                 'leg_lengths_mm': lens,
                 'skew_mm': (round(abs(lens[rec['nets'][0]] - lens[rec['nets'][1]]), 2)
                             if len(lens) == 2 else None),

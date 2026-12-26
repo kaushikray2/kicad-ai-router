@@ -375,7 +375,8 @@ def evaluate_net(marking, ctx, facts):
                 seen.setdefault((it['layer'], round(it['w'], 4)), it)
         for (layer, w), it in sorted(seen.items()):
             try:
-                z = fns[layer](w).z0
+                res = fns[layer](w)
+                z = res.z0
             except Exception:
                 continue
             if z < lo - 1e-9 or z > hi + 1e-9:
@@ -384,6 +385,14 @@ def evaluate_net(marking, ctx, facts):
                               'Z0 %.1f ohm, outside the %.1f ohm '
                               '+/-%.4g%% band [%.1f, %.1f]'
                               % (layer, w, z, z0t, tolp, lo, hi),
+                              (it.get('x1', it.get('sx')),
+                               it.get('y1', it.get('sy')))))
+            elif not getattr(res, 'in_range', True):
+                # #324: in band by a model used outside its range
+                out.append(_f('GATE-13', 'warn',
+                              'on %s the impedance of width %.3f mm is not '
+                              'verified: the model is out of range (%s)'
+                              % (layer, w, ', '.join(res.flags)),
                               (it.get('x1', it.get('sx')),
                                it.get('y1', it.get('sy')))))
 

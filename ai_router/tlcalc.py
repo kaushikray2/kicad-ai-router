@@ -357,6 +357,20 @@ def _sl_line_impedance(a_height, w, t, er):
     return ZF0 / (2.0 * math.pi * math.sqrt(er)) * math.log(4.0 * a_height / (math.pi * de))
 
 
+# #324: how far off centre a strip may sit between its planes,
+# |h1 - h2| / (h1 + h2), before a result is out of range.  Measured
+# against an exact 2-D solution (tests/test_stripline_offset_324.py):
+# the pair model assumes a centred pair and passes +4% at 0.2 and +28%
+# at 0.7; the single-line model stays near 2% to 0.5, then reaches +12%.
+PAIR_OFFSET_MAX = 0.1
+SINGLE_OFFSET_MAX = 0.5
+
+
+def _strip_offset(b, t, a):
+    h2 = b - t - a
+    return abs(a - h2) / (a + h2)
+
+
 def stripline(w, b, t, er, a=None, f_hz=0.0, tand=0.0):
     """Stripline Z0.  eps_eff = er (homogeneous dielectric, no dispersion,
     as in the reference implementation).  Loss is the dielectric term only.
@@ -373,6 +387,9 @@ def stripline(w, b, t, er, a=None, f_hz=0.0, tand=0.0):
     if t / b > 0.25:
         in_range = False
         flags.append('thick_strip_beyond_crosscheck_range')
+    if _strip_offset(b, t, a) > SINGLE_OFFSET_MAX:
+        in_range = False
+        flags.append('offset_strip_beyond_checked_range')
     loss = None
     if f_hz and f_hz > 0 and tand and tand > 0:
         loss = (20.0 / math.log(10.0)) * (math.pi / C0_MM) * f_hz * math.sqrt(er) * tand
@@ -517,8 +534,10 @@ def _cohn_fringe_ratio(x):
     return (2.0 * y * math.log(y + 1.0) - (y - 1.0) * math.log(y * y - 1.0)) / (2.0 * math.log(2.0))
 
 
-def diff_stripline(w, s, b, t, er):
-    """Differential pair centred between planes b apart.  eps_eff = er."""
+def diff_stripline(w, s, b, t, er, a=None):
+    """Differential pair centred between planes b apart.  eps_eff = er.
+    `a`, the gap to the lower plane, does not change the result; it only
+    marks a pair that is too far off centre for this model (#324)."""
     if s <= 0.0:
         raise ValueError('diff stripline spacing must be positive')
     z0s = _cohn_z0_symmetric(w, b, t, er)
@@ -527,6 +546,9 @@ def diff_stripline(w, s, b, t, er):
     if t / b > 0.25:
         in_range = False
         flags.append('thickness_correction_beyond_t_over_b_0.25')
+    if a is not None and _strip_offset(b, t, a) > PAIR_OFFSET_MAX:
+        in_range = False
+        flags.append('offset_pair_not_modelled')
     if t <= 0.0:
         ze, zo = _cohn_modes_thin(w, s, b, er)
         return TLResult(z0=z0s, eps_eff=float(er), model='diff_stripline',

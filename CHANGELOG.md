@@ -12,7 +12,7 @@ Entries below are in a single descending order, newest first (the pre-version da
 
 ## Unreleased -- engineered nets merged with main (2026-12-26)
 
-refs #322, #323, #326.
+refs #322, #323, #324, #325, #326.
 
 - The native grid stamper applies the HV and quiet keepouts; before, it
   returned without them. The finish_attempt_once and fix_violations
@@ -23,6 +23,15 @@ refs #322, #323, #326.
 - HV spacing: with AC on either side the two peaks add. Two AC domains
   that declare the same `phase` use the difference. The keepouts, the
   check and the editor preview share this rule.
+- Multi-ply dielectrics are read the way KiCad writes them (bare
+  `addsublayer`); before, only the last ply counted (#324).
+- Impedance on inner layers: a pair more than 0.1 off centre, or a
+  single line more than 0.5, is marked out of range and reported as a
+  warning instead of a pass (#324).
+- Engineered netclasses now win over the board's own classes, in KiCad
+  and in the engine, and keep every value they do not set. The HV
+  clearance is read back and a class that does not hold is logged
+  (#325).
 - Without markings, seven dev boards route to the same copper as main
   (KiCad 10.0.9, engine memory off).
 

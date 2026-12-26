@@ -880,7 +880,7 @@ def summarize_report(rep, audit=None):
             fails = [c for c in s.get('checks') or [] if c.get('severity') == 'fail']
             if cs.get('fail'):
                 verdict = 'FAIL'
-            elif cs.get('warn') or s.get('width_verified') is False:
+            elif cs.get('warn') or s.get('width_verified') is False or s.get('in_range') is False:
                 verdict = 'WARN'
             else:
                 verdict = 'PASS'
@@ -906,6 +906,9 @@ def summarize_report(rep, audit=None):
             v = d.get('verified')
             verdict = 'PASS' if v is True else ('FAIL' if v is False else 'WARN')
             parts = []
+            if d.get('in_range') is False:  # #324: written, but not a verified impedance
+                verdict = 'WARN' if verdict == 'PASS' else verdict
+                parts.append('impedance model out of range on this layer')
             if d.get('applied_width_mm') is not None:
                 parts.append('solved %s/%s mm on %s' % (_fmt(d['applied_width_mm']),
                              _fmt(d.get('applied_gap_mm')), d.get('primary_layer')))
