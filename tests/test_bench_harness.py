@@ -343,8 +343,7 @@ def test_effective_cfg_work_key_and_unknown_key_warning():
 
 def test_effective_cfg_tool_paths_from_load():
     # #225(b): machine tool paths come from config.load() when not
-    # overridden -- DEFAULTS' tracemaker_path is a stale path from
-    # 2026-11-12.  Other values stay at DEFAULTS (only the tool
+    # overridden -- DEFAULTS' tracemaker_path is empty (#319).  Other values stay at DEFAULTS (only the tool
     # paths are machine state).
     from ai_router import config as cfgmod
     with tempfile.TemporaryDirectory() as tmp:
