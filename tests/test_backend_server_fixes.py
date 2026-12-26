@@ -153,7 +153,7 @@ def test_s3_rejected_post_persists_nothing_and_valid_posts_pass():
     code, body = _req('GET', '/api/config')
     assert body['routing']['max_passes'] == before, body['routing']
     good = [
-        {'routing': {'max_passes': 8, 'work': 1, 'time_limit_s': 0, 'mode': 'llm',
+        {'routing': {'max_passes': 8, 'work': 1, 'time_limit_s': 0, 'mode': 'llm', 'allow_llm_jobs': True,
                      'strip_existing': False, 'deterministic': True, 'route_open_only': False,
                      'layer_cost': 'In1.Cu=10,In2.Cu=1.25', 'no_tracks_on': 'In1.Cu'}},
         {'routing': {'layer_cost': ''}},

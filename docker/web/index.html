@@ -339,12 +339,14 @@ SPDX-License-Identifier: GPL-3.0-or-later
             <div class="row">
               <div class="col-md-4 mb-3"><label class="form-label" for="rt_mode">Mode</label>
                 <select class="form-select" id="rt_mode" x-model="form.mode" @change="applyDetState()" :disabled="!can('operator')">
-                  <option value="auto">AUTO</option><option value="llm">LLM</option></select></div>
+                  <option value="auto">AUTO</option><option value="llm" :disabled="!form.allowLlm">LLM</option></select></div>
               <div class="col-md-4 mb-3"><label class="form-label" for="rt_passes">Max passes</label>
                 <input class="form-control" type="number" id="rt_passes" min="1" max="8" x-model.number="form.maxPasses" :disabled="!can('operator')"></div>
               <div class="col-md-4 mb-3"><label class="form-label" for="rt_work">Work budget</label>
                 <input class="form-control" type="number" id="rt_work" step="1000000" x-model.number="form.work" :disabled="!can('operator')"></div>
             </div>
+            <div class="form-check mb-3"><input class="form-check-input" type="checkbox" id="rt_allow_llm" x-model="form.allowLlm" :disabled="!can('admin')">
+              <label class="form-check-label" for="rt_allow_llm">Allow LLM jobs (admin only) — jobs may use the LLM endpoint and key saved above; off by default</label></div>
             <div class="mb-3"><label class="form-label" for="rt_ban">Never route tracks on layers (comma list)</label>
               <input class="form-control" type="text" id="rt_ban" x-model="form.ban" :disabled="!can('operator')"></div>
             <div class="mb-3"><label class="form-label" for="rt_cost">Layer costs (LAYER=FACTOR, comma list, e.g. In1.Cu=10,In2.Cu=10; blank = off)</label>
@@ -539,7 +541,7 @@ SPDX-License-Identifier: GPL-3.0-or-later
           </ul>
           <div class="mt-3"><label class="form-label" for="nj_overrides">Overrides (JSON object, optional)</label>
             <textarea class="form-control air-mono" id="nj_overrides" rows="4" x-model="njOverrides" placeholder='{"max_passes": 2}' :disabled="!can('operator')"></textarea>
-            <div class="form-text">Validated here and again on the server; leave empty to use the saved routing defaults.</div>
+            <div class="form-text">Allowed keys: mode, max_passes, no_tracks_on, layer_cost, strip_existing, max_tool_calls, deterministic, route_open_only, finish_rip_walls, pair_negotiate, time_limit_s. Any other key is refused. Leave empty to use the saved routing defaults.</div>
           </div>
           <div class="alert alert-danger py-2 mt-3" x-cloak x-show="njError" x-text="njError" role="alert"></div>
           <div class="d-flex align-items-center gap-3 mt-3">

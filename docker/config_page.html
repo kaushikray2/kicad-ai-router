@@ -133,7 +133,7 @@ async function saveConfig(){
     pair_negotiate:document.getElementById('rt_pn').checked}};
   const r = await api('/api/config',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
   if(r.ok){ msg('cfgmsg','Saved.',true); document.getElementById('llm_key').value=''; document.getElementById('llm_clear').checked=false; loadAll(); }
-  else msg('cfgmsg','Save failed.',false);
+  else { const j = await r.json().catch(()=>({})); msg('cfgmsg', 'Save failed. '+(j.error||''), false); }
 }
 async function tmLoad(){
   const t = await (await api('/api/tracemaker')).json();

@@ -81,6 +81,16 @@ except ImportError:
     _spp = _ilu_p.spec_from_loader('air_privdrop', _ldp)
     _privdrop = _ilu_p.module_from_spec(_spp); _ldp.exec_module(_privdrop)
 
+# (#335): what a job may override, shared with run_job.py. Same
+# load pattern as auth.py above.
+try:
+    import job_policy as _job_policy
+except ImportError:
+    import importlib.machinery as _ilm_j, importlib.util as _ilu_j
+    _ldj = _ilm_j.SourceFileLoader('air_job_policy', os.path.join(HERE, 'job_policy.py'))
+    _spj = _ilu_j.spec_from_loader('air_job_policy', _ldj)
+    _job_policy = _ilu_j.module_from_spec(_spj); _ldj.exec_module(_job_policy)
+
 _auth = None
 def auth_store():
     global _auth
@@ -153,6 +163,7 @@ def default_config():
             'allowed_hosts': [],
             'llm': {'endpoint': 'http://127.0.0.1:8080/v1', 'model': 'local-model', 'api_key': ''},
             'routing': {'mode': 'auto', 'max_passes': 4, 'work': 40000000,
+                        'allow_llm_jobs': False,  # (#335): admin-only; LLM jobs spend the admin's endpoint and key
                         'no_tracks_on': 'In1.Cu', 'strip_existing': True,
                         'time_limit_s': 0,  # #61: best-so-far deadline for a run, seconds; 0 = no limit
                         'finish_rip_walls': False, 'pair_negotiate': False},  # Phase 1 item 3 Step 2: the opt-in engine flags, off by default (see ai_router/config.py)
@@ -217,6 +228,12 @@ def _load_config_uncached():
     _routing = cfg.get('routing')
     if isinstance(_routing, dict) and _routing.get('work') == 20000000:
         _routing['work'] = 40000000
+        save_config(cfg)
+    # (#335): LLM jobs now need routing.allow_llm_jobs. A backend
+    # already set to run LLM by default keeps doing so after the
+    # upgrade; every other one starts with it off.
+    if isinstance(_routing, dict) and 'allow_llm_jobs' not in _routing:
+        _routing['allow_llm_jobs'] = _routing.get('mode') == 'llm'
         save_config(cfg)
     return cfg
 
@@ -954,7 +971,7 @@ def _validate_config_update(upd):
         if 'max_passes' in rt and not (_is_int(rt['max_passes']) and 1 <= rt['max_passes'] <= 8): return ('routing.max_passes', 'routing.max_passes must be an integer 1..8')
         if 'work' in rt and not (_is_int(rt['work']) and rt['work'] > 0): return ('routing.work', 'routing.work must be a positive integer')
         if 'time_limit_s' in rt and not (_is_int(rt['time_limit_s']) and rt['time_limit_s'] >= 0): return ('routing.time_limit_s', 'routing.time_limit_s must be an integer >= 0')
-        for name in ('strip_existing', 'deterministic', 'route_open_only', 'finish_rip_walls', 'pair_negotiate'):
+        for name in ('strip_existing', 'deterministic', 'route_open_only', 'finish_rip_walls', 'pair_negotiate', 'allow_llm_jobs'):
             if name in rt and not isinstance(rt[name], bool): return ('routing.' + name, 'routing.%s must be a boolean' % name)
         if 'no_tracks_on' in rt and not isinstance(rt['no_tracks_on'], str): return ('routing.no_tracks_on', 'routing.no_tracks_on must be a string')
         if 'layer_cost' in rt and not _layer_cost_spec_ok(rt['layer_cost']): return ('routing.layer_cost', 'routing.layer_cost is not a valid LAYER=FACTOR spec')
@@ -1671,8 +1688,16 @@ class Handler(BaseHTTPRequestHandler):
                     for _sec in ('allowed_hosts', 'retention', 'auth'):
                         if _sec in upd:
                             self._send(403, {'error': 'forbidden: %s requires admin' % _sec}); return
+                    if 'allow_llm_jobs' in (upd.get('routing') or {}):  # (#335)
+                        self._send(403, {'error': 'forbidden: routing.allow_llm_jobs requires admin'}); return
                 with _cfg_rmw_lock:
                     cfg = self._cfg()
+                    # (#335): a default mode every job would then be
+                    # refused for is not saved. cfg is a private copy,
+                    # so refusing here leaves the config untouched.
+                    _rt_new = dict(cfg.get('routing') or {}, **(upd.get('routing') or {}))
+                    if _rt_new.get('mode') == 'llm' and not _job_policy.llm_allowed(_rt_new) and {'mode', 'allow_llm_jobs'} & set(upd.get('routing') or {}):
+                        self._send(400, {'error': "the default mode cannot be LLM while 'Allow LLM jobs' (routing.allow_llm_jobs, admin only) is off", 'field': 'routing.mode'}); return
                     llm = upd.get('llm') or {}
                     _key_cleared = False
                     if 'endpoint' in llm:
@@ -1695,7 +1720,7 @@ class Handler(BaseHTTPRequestHandler):
                     if llm.get('api_key'): cfg['llm']['api_key'] = llm['api_key']
                     if llm.get('clear_api_key'): cfg['llm']['api_key'] = ''
                     rt = upd.get('routing') or {}
-                    for k in ('mode', 'max_passes', 'work', 'no_tracks_on', 'layer_cost', 'strip_existing', 'engine_portfolio', 'layer_law_policy', 'reroute_window_cap', 'reroute_accept', 'reroute_margin', 'pass_advice', 'advice_regions', 'first_nets_policy', 'finish_signal_cap', 'finish_pour_cap', 'long_finish_cap', 'ilp_repair_cap', 'attempt_select', 'deterministic', 'route_open_only', 'finish_rip_walls', 'pair_negotiate', 'time_limit_s'):  # v1.9.6 (#40): Phase 1 keys were silently dropped; v1.12.2 (#171): the Phase 2 run actions
+                    for k in ('mode', 'max_passes', 'work', 'no_tracks_on', 'layer_cost', 'strip_existing', 'engine_portfolio', 'layer_law_policy', 'reroute_window_cap', 'reroute_accept', 'reroute_margin', 'pass_advice', 'advice_regions', 'first_nets_policy', 'finish_signal_cap', 'finish_pour_cap', 'long_finish_cap', 'ilp_repair_cap', 'attempt_select', 'deterministic', 'route_open_only', 'finish_rip_walls', 'pair_negotiate', 'time_limit_s', 'allow_llm_jobs'):  # v1.9.6 (#40): Phase 1 keys were silently dropped; v1.12.2 (#171): the Phase 2 run actions
                         if k in rt: cfg['routing'][k] = rt[k]
                     if 'allowed_hosts' in upd: cfg['allowed_hosts'] = upd['allowed_hosts']
                     if 'retention' in upd: cfg['retention'] = upd['retention']
@@ -1740,6 +1765,9 @@ class Handler(BaseHTTPRequestHandler):
                 _ov = req.get('overrides') or {}
                 if not isinstance(_ov, dict):
                     self._send(400, {'error': 'overrides must be a JSON object'}); return
+                _refused = _job_policy.check_overrides(_ov, self._cfg().get('routing') or {})  # (#335)
+                if _refused:
+                    self._send(_refused[0], {'error': _refused[2], 'field': _refused[1]}); return
                 try:
                     jid, dup = submit_job(board, pro, req.get('board_name', 'board.kicad_pcb'), _ov, dru_bytes=dru)
                 except _QueueFull as e:

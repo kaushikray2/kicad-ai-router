@@ -163,6 +163,24 @@ def build_cfg(rt, llm, tm_exe):
         print('build_cfg: DEFAULTS forwarding failed (%r)' % (e,), file=sys.stderr, flush=True)  # v1.11.5 (#123)
     return cfg
 
+# v1.9 (S6): job overrides are untrusted input to a shared backend --
+# clamp the numeric routing params to sane ranges (a max_passes of
+# 100000 or a negative work budget otherwise runs effectively
+# forever). Unparseable values are dropped, leaving the pipeline's
+# own fallbacks. Every numeric key in job_policy.OVERRIDE_KEYS has a
+# range here; max_tool_calls matches the dialog's 1-1000 (#335).
+CLAMPS = {'max_passes': (1, 8), 'work': (100000, 500000000),
+          'finish_signal_cap': (0, 32), 'finish_pour_cap': (0, 32),
+          'long_finish_cap': (0, 32), 'ilp_repair_cap': (0, 8),
+          'reroute_window_cap': (0, 16), 'reroute_margin': (0.5, 50.0),
+          'time_limit_s': (0, 86400), 'max_tool_calls': (1, 1000)}
+
+def apply_clamps(cfg):
+    for k, (lo, hi) in CLAMPS.items():
+        if k in cfg:
+            try: cfg[k] = max(lo, min(hi, type(lo)(cfg[k])))
+            except Exception: cfg.pop(k, None)
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--data', required=True)
@@ -179,7 +197,11 @@ def main():
     try:
         cfgj = json.load(open(os.path.join(a.data, 'config', 'config.json')))
         llm = cfgj.get('llm', {}); rt = dict(cfgj.get('routing', {}))
-        rt.update(rec.get('overrides') or {})
+        import job_policy
+        # (#335): the server checked these at submit; the record on
+        # disk is checked again before it reaches the admin's config.
+        rt.update(job_policy.accepted_overrides(rec.get('overrides')))
+        rt['mode'] = job_policy.checked_mode(rt)
         tm_ver = (cfgj.get('tracemaker') or {}).get('selected_version', '')
         if not tm_ver:
             tm_dir = os.path.join(a.data, 'tracemaker')
@@ -215,20 +237,7 @@ def main():
         # also misdescribed the flow and invited fixes in the wrong
         # place). The effective merged config is recorded in the job
         # status below for audit.
-        # v1.9 (S6): job overrides are untrusted input to a shared
-        # backend -- clamp the numeric routing params to sane ranges
-        # (a max_passes of 100000 or a negative work budget otherwise
-        # runs effectively forever). Unparseable values are dropped,
-        # leaving the pipeline's own fallbacks.
-        _CLAMPS = {'max_passes': (1, 8), 'work': (100000, 500000000),
-                   'finish_signal_cap': (0, 32), 'finish_pour_cap': (0, 32),
-                   'long_finish_cap': (0, 32), 'ilp_repair_cap': (0, 8),
-                   'reroute_window_cap': (0, 16), 'reroute_margin': (0.5, 50.0),
-                   'time_limit_s': (0, 86400)}
-        for _k, (_lo, _hi) in _CLAMPS.items():
-            if _k in cfg:
-                try: cfg[_k] = max(_lo, min(_hi, type(_lo)(cfg[_k])))
-                except Exception: cfg.pop(_k, None)
+        apply_clamps(cfg)
         # #61: the limit becomes ONE absolute deadline, computed
         # once here and shared by every worker in the run -- the
         # pipeline reads cfg['deadline_epoch']; subprocess workers

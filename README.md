@@ -149,6 +149,13 @@ Any OpenAI-compatible API endpoint.
 
 AUTO mode does not require an LLM.
 
+On a shared backend, LLM jobs use the endpoint and key saved in the
+backend's settings, so they are off by default: an admin turns them
+on with "Allow LLM jobs" in the web UI's Settings
+(`routing.allow_llm_jobs`). Until then a job that asks for LLM mode
+is refused with a 403. A backend whose saved default mode was
+already LLM keeps it on after the upgrade.
+
 ### Backend
 
 Either:
@@ -388,7 +395,14 @@ with lockout after repeated failures, an audit log at
 |---|---|
 | viewer | read everything: jobs, gate results, logs, downloads |
 | operator | viewer + submit/cancel jobs, run the self-test, edit routing and LLM settings |
-| admin | operator + TraceMaker select/update, record baselines, users, sessions, API-token rotation, allowed hosts, security settings |
+| admin | operator + TraceMaker select/update, record baselines, users, sessions, API-token rotation, allowed hosts, security settings, allowing LLM jobs |
+
+A job may override only these settings: `mode`, `max_passes`,
+`no_tracks_on`, `layer_cost`, `strip_existing`, `max_tool_calls`,
+`deterministic`, `route_open_only`, `finish_rip_walls`,
+`pair_negotiate` and `time_limit_s`. `POST /api/runs` refuses any
+other key with a 400 that names it; everything else comes from the
+backend's own settings.
 
 The plugin is unaffected on the routes it uses -- but the
 token is no longer an admin credential (#310).
