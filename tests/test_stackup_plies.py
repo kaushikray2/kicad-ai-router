@@ -46,14 +46,14 @@ def _diel(text):
 
 
 def test_two_ply_thickness_sums():
-    if w is None: print('skip'); return
+    if w is None: import pytest; pytest.skip('pcbnew unavailable')
     e = _diel(TWO_PLY)
     assert abs(e['thickness_mm'] - 0.14) < 1e-9, e
     assert abs(e['er'] - 4.5) < 1e-9, e
 
 
 def test_mixed_ply_series_mean_er():
-    if w is None: print('skip'); return
+    if w is None: import pytest; pytest.skip('pcbnew unavailable')
     e = _diel(MIXED_PLY)
     assert abs(e['thickness_mm'] - 0.15) < 1e-9, e
     expect = 0.15 / (0.1 / 4.0 + 0.05 / 5.0)
@@ -63,7 +63,7 @@ def test_mixed_ply_series_mean_er():
 
 
 def test_single_ply_unchanged():
-    if w is None: print('skip'); return
+    if w is None: import pytest; pytest.skip('pcbnew unavailable')
     e = _diel(ONE_PLY)
     assert abs(e['thickness_mm'] - 0.2) < 1e-9, e
     assert abs(e['er'] - 4.4) < 1e-9, e

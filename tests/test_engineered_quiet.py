@@ -4,7 +4,8 @@ the land pattern are caught and located, and opt-in
 materialisation produces a domain spec (#80: no zones)."""
 import json, os, sys
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
-import pcbnew
+import pytest
+pcbnew = pytest.importorskip('pcbnew')
 from ai_router.pipeline import Pipeline
 
 V = pcbnew.VECTOR2I

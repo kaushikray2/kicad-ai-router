@@ -28,7 +28,10 @@ else (dialog, naming, file write) is the real code.  Standalone:
 """
 import json, os, shutil, sys, tempfile
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..'))
-import wx
+try: import wx
+except ImportError:  # no desktop here; run as a script it needs wx
+    import pytest
+    wx = pytest.importorskip('wx')
 from ai_router import backend_client
 from ai_router import dialog as dlgmod
 
@@ -67,6 +70,11 @@ def main():
         print('BACKEND LEDGER SMOKE PASS')
     finally:
         dlg.Destroy()
+
+
+def test_window_smoke():
+    import gui_smoke
+    gui_smoke.run(__file__)
 
 
 if __name__ == '__main__':

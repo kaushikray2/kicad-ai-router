@@ -69,8 +69,8 @@ def _pipe(tmp, cfg):
 
 def test_switch_off_sidecar_present_does_not_apply():
     if not _pcbnew_available():
-        print('skip: pcbnew unavailable')
-        return
+        import pytest
+        pytest.skip('pcbnew unavailable')
     with tempfile.TemporaryDirectory() as tmp:
         pipe = _pipe(tmp, {'engineered_nets': False})
         assert pipe._audit is not None and pipe._audit.get('status') == 'ok', pipe._audit
@@ -83,8 +83,8 @@ def test_switch_off_sidecar_present_does_not_apply():
 
 def test_switch_on_sidecar_present_applies_as_before():
     if not _pcbnew_available():
-        print('skip: pcbnew unavailable')
-        return
+        import pytest
+        pytest.skip('pcbnew unavailable')
     with tempfile.TemporaryDirectory() as tmp:
         pipe = _pipe(tmp, {})
         assert pipe._audit_apply is True
@@ -93,8 +93,8 @@ def test_switch_on_sidecar_present_applies_as_before():
 
 def test_explicit_apply_opt_in_is_switch_independent():
     if not _pcbnew_available():
-        print('skip: pcbnew unavailable')
-        return
+        import pytest
+        pytest.skip('pcbnew unavailable')
     with tempfile.TemporaryDirectory() as tmp:
         pipe = _pipe(tmp, {'engineered_nets': False,
                            'placement_audit': 'apply'})

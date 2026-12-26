@@ -33,6 +33,8 @@ the pad centre -- both sides were rejected in empty space.
 Run: python3 tests/test_meander_outline.py"""
 import os, sys, tempfile
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
+import pytest
+pytest.importorskip('pcbnew')
 from ai_router import worker
 
 

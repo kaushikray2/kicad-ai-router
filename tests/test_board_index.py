@@ -29,6 +29,8 @@ FIXTURE = os.path.join(os.path.dirname(os.path.abspath(__file__)),
 
 
 def test_fixture_index():
+    import pytest
+    pytest.importorskip('pcbnew')
     idx = board_index.load_index(FIXTURE)
     assert idx is not None
     assert idx['layers'] == ['F.Cu', 'B.Cu']

@@ -6,7 +6,8 @@ domain spacing by the Grid stamp.  The post-route checker catching
 a planted violation is covered by test_engineered_hv.py."""
 import json, math, os, sys
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
-import pcbnew
+import pytest
+pcbnew = pytest.importorskip('pcbnew')
 from ai_router.pipeline import Pipeline
 
 V = pcbnew.VECTOR2I

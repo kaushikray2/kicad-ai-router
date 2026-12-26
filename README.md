@@ -2,7 +2,7 @@
 
 Developed by [SiliconBrane Inc](https://www.siliconbrane.com)
 
-![version](https://img.shields.io/badge/version-v1.11.6-blue)
+![version](https://img.shields.io/badge/version-v1.12.5-blue)
 ![license](https://img.shields.io/badge/license-GPL--3.0--or--later-blue)
 
 KiCad AI Router is a routing and routing-repair system for KiCad 10.
@@ -55,11 +55,11 @@ Full-board routing runs in `AUTO` mode (the default, measured path):
 
 When full-board passes leave split nets or isolated pour islands, deterministic repair stages run in sequence:
 
-- **Local and board-scale finishing (`finish_leg`, `long_finish`, `ilp_repair`):** 3D grid A* finishing (respecting configured bans and layer costs), single- and cut-set victim displacement with re-bridging, and large-window hard-A* paths for distant fragments.
+- **Local and board-scale finishing (`finish_leg`, `long_finish`):** 3D grid A* finishing (respecting configured bans and layer costs), single- and cut-set victim displacement with re-bridging, and large-window hard-A* paths for distant fragments. (`ilp_repair` no longer runs in `AUTO` mode: re-measured on 61 net instances, it closed none that the other finishers had not. It remains available to `LLM` mode.)
 - **Pour stitching and plane healing (`stitch`, `heal`, `prune`):** Via stitching and short track bridges for floating pour pads, additive bridges (with island via-hunting) for split power/ground planes, dead-copper pruning, and a post-prune pour pass.
 - **Windowed engine re-route (`reroute_window`, opt-in):** Locks copper outside a stuck connection's corridor (preserving user-locked tracks by UUID), lets TraceMaker `--reroute` rip and re-route the window, and accepts the trade under a configurable key (`connectivity` or `faults`).
 
-Finisher, stitch, and heal additions are checked before commit against exact clearance, keepout, drill (`hole_clearance` / `hole_to_hole`), and `Edge.Cuts` geometry, and every pipeline step is gated by `kicad-cli` DRC plus the banned-layer track census (reverting steps that degrade the stage's acceptance key).
+Finisher and heal additions are checked before commit against exact clearance, keepout, drill (`hole_clearance` / `hole_to_hole`), and `Edge.Cuts` geometry. Stitch vias are checked against pads, vias, tracks and no-via areas only; hole spacing and the board edge are left to the gate. Every pipeline step is gated by `kicad-cli` DRC plus the banned-layer track census (reverting steps that degrade the stage's acceptance key).
 
 ### AUTO mode vs. LLM mode
 
@@ -75,7 +75,22 @@ Finisher, stitch, and heal additions are checked before commit against exact cle
 
 ## Results
 
-All measurements below were run in deterministic `AUTO` mode (`strip_existing=true`) and verified with `kicad-cli` DRC plus the pipeline's connectivity and banned-layer census.
+All measurements below were run in `AUTO` mode (`strip_existing=true`, no LLM) and verified with `kicad-cli` DRC plus the pipeline's connectivity and banned-layer census. They were not run with the *Reproducible run* option: the default `tm_relax` engine pass was limited by wall-clock time until #52 was fixed (after `v1.12.5`), so results from before that could vary with machine speed.
+
+### Held-out exam (2026-11-30)
+
+The most important result: 49 boards that were never used for tuning, routed once each by two versions. Errors count as failures.
+
+| | Newer: `v1.12.5` line, engine phase-2-end | Older: `v1.9.6`, engine 0.12.1 |
+|---|---|---|
+| Finished without an error | 43 of 49 | 49 of 49 |
+| Fully connected boards | 28 | 28 |
+| Clean boards | 5 | 11 |
+| Connections completed, all 49 boards | 84.44% | 95.67% |
+| Connections completed, the 43 boards both finished | 96.99% | 96.23% |
+| Copper violations on those 43 boards | 2,388 | 1,389 |
+
+**The newer version did not win.** Six boards were lost to one crash (fixed since, #301). On the boards both finished, completion was about equal and the older version's copper was markedly cleaner. The newer version may also have used 2 to 4 times the compute. Full record: `docs/programme-plan.md`, Phase 1 item 1. The exam boards are spent and have not been re-run, so there is no held-out result for the current code.
 
 ### Early PCBench sample (`v1.6`–`v1.7`, pre-portfolio baseline)
 
@@ -83,9 +98,11 @@ All measurements below were run in deterministic `AUTO` mode (`strip_existing=tr
 
 ### `dataset-v3` corpus (`v1.8`, layer-law ablation)
 
-- **139** public KiCad boards (`dataset-v3/` manifests and submission drivers committed in-repo; **432** backend runs across policy arms).
-- On completed boards: median wirelength **0.83×** the original human-routed board; via count typically **1.0×–1.1×**.
-- Key finding: net-ordering heuristics (`first_nets_policy`, `pass_advice`) had negligible effect, whereas layer-law selection (`layer_law_policy=auto`, Variant B-first with Variant A escalation on ≥4-layer pour boards) closed most of the 44-connection single-policy vs. oracle gap on the 54 multilayer boards.
+- **139** public KiCad boards (`dataset-v3/`, manifests and submission drivers in-repo). The **432** backend runs cover the 90 training boards only; 49 were held out.
+- Boards that reached 0 unconnected: 22 of 36 two-layer boards, and 21 (Variant A) and 22 (Variant B) of 54 multilayer boards.
+- On those boards, median wirelength against the original human routing was **0.91×** (two-layer) and **0.83×** (multilayer); median via count was **0.78×** and **0.74×–0.81×**. These describe the boards that finished, which tend to be the easier ones. (Recomputed from `dataset-v3/dataset.json` on 2026-12-26; this page used to quote 0.83× for all boards and 1.0×–1.1× for vias.)
+- Layer law, on the 54 multilayer boards: always using Variant A left 334 unconnected, always B 340, and the better of the two per board 290. The shipped rule (`layer_law_policy=auto`: B first, then A if signal nets stay split) comes to **309**, which closes 25 of the 44-connection gap. That figure is **simulated** from the A and B runs; the rule itself never fired on a backend job in this dataset (#8).
+- Net ordering was **not measured**. The ordering setting did not reach the backend, so those arms were repeat runs of one configuration (#8, `CHANGELOG.md` v1.8.1).
 
 ### Tiered benchmark & `P2.0` fault census (`v1.9.5`–`v1.9.6`)
 
@@ -133,18 +150,35 @@ inside the backend data directory.
 
 The backend fetches TraceMaker from the configured URL (`TRACEMAKER_URL` or the `tracemaker.url` config) -- on first startup and via its update endpoint -- and installs it only after a sha256 check against the recorded hash for that version (first use of a new version is trust-on-first-use). A local file path or `file://` URL can be configured instead of a download.
 
+For the best results, use the forked TraceMaker from https://github.com/kaushikray2/TraceMaker -- that fork is the engine this plugin is developed and tested against.
+
+#### Upgrading the engine
+
+Each backend release pins one TraceMaker build by archive sha256. The engine's version string does **not** change between builds -- two different builds both report `0.12.1` -- so the pin, not the version, is what identifies the build a release runs.
+
+When you upgrade the backend, the download URL has to move with the pin: set `TRACEMAKER_URL` to the new release's archive. The build pinned by the current source is `https://github.com/kaushikray2/TraceMaker/releases/download/phase-4-end/tracemaker-0.12.1-linux-x86_64.tar.gz`. If the URL still points at the previous release's archive, the old engine is re-installed on every restart and the pinned build is never installed. The startup log prints `TraceMaker bootstrap: installed 0.12.1` either way, because that line names the version, not the build.
+
+To confirm an upgrade worked, check `/health`: `tracemaker_provenance` shows the installed build's tag and commit, and `engine_pin_missing` is `false`. If the pinned build is not installed, the backend logs a `TraceMaker WARNING: the pinned engine build is NOT installed` line at startup, `/health` reports `engine_pin_missing: true`, and both web UIs show a warning banner. The backend keeps running with the installed engine in that state -- the warning exists so a missed upgrade does not look like a success.
+
 ### For AI mode
 
 Any OpenAI-compatible API endpoint.
 
 AUTO mode does not require an LLM.
 
+On a shared backend, LLM jobs use the endpoint and key saved in the
+backend's settings, so they are off by default: an admin turns them
+on with "Allow LLM jobs" in the web UI's Settings
+(`routing.allow_llm_jobs`). Until then a job that asks for LLM mode
+is refused with a 403. A backend whose saved default mode was
+already LLM keeps it on after the upgrade.
+
 ### Backend
 
 Either:
 
 - Docker (recommended)
-- A host machine with KiCad 10 and Python 3 capable of running `docker/server.py`
+- A Linux host with KiCad 10 and Python 3 running `docker/server.py` directly (cancelling a job uses POSIX process groups, so Windows is not supported as a backend host; use Docker there)
 
 ---
 
@@ -164,7 +198,7 @@ or download the package zip from this repository and install it
 from the Plugin and Content Manager via "Install from File...":
 
 ```
-pcm-repo/ai-router-1.11.6.zip
+pcm-repo/ai-router-1.12.5.zip
 ```
 
 Configure the backend connection in:
@@ -172,6 +206,17 @@ Configure the backend connection in:
 ```
 ~/.config/ai_router/config.json
 ```
+
+#### Platform support
+
+| | Backend runs | Local runs ("This computer") |
+|---|---|---|
+| Linux | Yes | Yes |
+| Windows, macOS | Yes | Only with a TraceMaker program you built yourself: its releases are Linux builds |
+
+Local runs use the Python and `kicad-cli` of the KiCad that opened
+the plugin. Set the TraceMaker path in the dialog; there is no
+default. macOS is untested.
 
 #### Windows notes
 
@@ -208,11 +253,86 @@ docker build -f Dockerfile -t ai-router-backend ..
 docker run -d -p 127.0.0.1:8731:8731 -v $PWD/data:/data ai-router-backend
 ```
 
+#### The KiCad base image
+
+The backend image does not install KiCad itself. It builds
+`FROM` a base image we publish -- Ubuntu 24.04 plus the pinned
+KiCad packages and the backend apt/Python dependencies
+(`docker/Dockerfile.kicad-base`) -- referenced in
+`docker/Dockerfile` by tag and digest:
+
+```
+ghcr.io/kaushikray2/ai-router-kicad-base:<kicad-version>-<n>@sha256:<digest>
+```
+
+Builds therefore never touch the KiCad PPA. That matters
+because the PPA keeps only the newest patch release: when
+10.0.9 superseded 10.0.8, the exact pin in the old build
+stopped installing and every CI image build failed (#356).
+A floating pin is not the answer either -- `kicad-cli` DRC is
+the gate, so the judge must never move silently. Every job
+run record (`status.json`) names the base it ran under as
+`kicad_base_image`, next to `kicad_cli`.
+
+The base image redistributes KiCad binaries (KiCad is
+GPL-3.0-or-later). The corresponding source is the KiCad
+source repository (https://gitlab.com/kicad/code/kicad) and
+the source packages of the KiCad 10.0 PPA the image
+installs from (`ppa:kicad/kicad-10.0-releases`,
+https://launchpad.net/~kicad/+archive/ubuntu/kicad-10.0-releases).
+The same note ships in the image at
+`/usr/share/doc/ai-router-kicad-base/KICAD-SOURCE.txt` and
+in the `ca.siliconbrane.kicad.source` image label.
+
+The base is published manually, never automatically: the
+"KiCad base image" workflow (`workflow_dispatch`) builds
+`docker/Dockerfile.kicad-base` and pushes the tag. Until the
+first publish lands (or for an offline build), build the base
+locally and substitute it -- CI does exactly this as a
+bootstrap:
+
+```bash
+docker build -f docker/Dockerfile.kicad-base -t ghcr.io/kaushikray2/ai-router-kicad-base:10.0.9-1 .
+docker build -f docker/Dockerfile --build-arg KICAD_BASE_IMAGE=ghcr.io/kaushikray2/ai-router-kicad-base:10.0.9-1 -t ai-router-backend .
+```
+
+**A deliberate KiCad bump** is its own PR, in this order:
+
+1. Update the KiCad pins in `docker/Dockerfile.kicad-base`
+   and the `<n>` in its tag (and in the default tag of the
+   publish workflow).
+2. Dispatch the "KiCad base image" workflow to publish the
+   new base; note the digest it reports.
+3. Move the digest pin in `docker/Dockerfile` to the
+   published digest.
+4. Repeat the #356 gate check under the new KiCad: the four
+   delivered boards (mapone, hbridge, co2mon, vumeter)
+   re-gated, plus one mapone AUTO run end to end. The gate
+   records must match the old KiCad exactly; if any count
+   moves, stop -- do not merge.
+
 On first startup the backend creates:
 
 - Configuration files
 - Authentication token
 - Runtime directories
+
+#### Data directory ownership
+
+The server runs as a fixed user, `airuser`, uid **1001** --
+never as root. `/data` is a host directory bind-mounted into
+the container, and on a fresh deployment it is typically owned
+by root or by your host user, which the server could not
+write. The image's entrypoint handles this: the container
+starts as root, the entrypoint chowns `/data` and the subtrees
+the server itself uses (`config`, `runs`, `logs`, `tracemaker`,
+`selftest`) that are not already owned by uid 1001 -- anything
+else mounted there is logged and left untouched -- then drops
+to uid 1001
+and starts the server. A fresh data directory therefore works
+on first start with no manual step. (If you run the image
+with your own `--user`, the entrypoint cannot chown; run
+`sudo chown -R 1001:1001 <data dir>` on the host once instead.)
 
 The backend also includes built-in self-tests using public sample boards.
 
@@ -221,25 +341,198 @@ Tests can be run through:
 - The status page
 - `POST /api/selftest/run`
 
+#### Time limits and best-so-far results
+
+Backend routing runs are not all-or-nothing. While a job runs,
+the result artifact (`result.kicad_pcb` in the job's run
+directory, served at `GET /api/runs/<id>/result`) is rewritten
+whenever a finished pass or portfolio variant beats the best
+gate key seen so far, and every write is atomic (written beside
+the target, then renamed over it), so the file is always a
+complete, gate-checkable board. Killing a job, cancelling it,
+or losing the runner at any point leaves the best routing found
+so far as the artifact instead of nothing.
+
+A run can also be time-boxed with the routing setting
+`time_limit_s` (seconds, `0` = no limit -- the default; settable
+in the backend's `config.json` routing section, via
+`POST /api/config`, or as a per-job override). At job start the
+limit is converted once into a single absolute deadline -- one
+point in time, shared by every worker in the run (the pipeline,
+its worker subprocesses and the portfolio race legs all compare
+against the same instant). When the deadline passes, no new
+work starts: the run finishes with the best board so far. A
+result the deadline actually truncated is labelled in the job
+status (`deadline_hit` / `nondeterministic`) -- how much routing
+got done by then depends on machine speed. A deadline that
+never binds changes nothing and labels nothing, and
+deadline-free runs keep the usual determinism contract.
+
+#### Memory limit
+
+The compose service carries a container memory limit,
+`mem_limit: ${AIR_MEM_LIMIT:-24g}` -- override it in the
+environment (`AIR_MEM_LIMIT=32g docker compose up -d`). The
+limit covers the whole container: the HTTP server plus every
+job worker it spawns. It exists so a memory runaway kills a
+job, not the host; a job that hits it is marked `error` and
+the server keeps serving.
+
+Size the limit from the per-job peak, times the concurrency
+you configure. Measured on the largest board ever submitted
+to the production backend (10,113,374 bytes,
+`e3w2q_Kasumigasane-keypad__0.kicad_pcb`), a full AUTO job at
+`max_concurrent_jobs` 1 peaked at 22,030,303,232 bytes
+(~20.5 GiB, the container cgroup's `memory.peak` on a scratch
+backend; the idle server is ~80 MB). The 24g default covers
+that board class at concurrency 1 with about 3.5 GiB of
+headroom. Ordinary boards are smaller (the largest engine
+peak observed on the dev set is ~5.1 GiB), but size from
+the largest board you actually route -- and multiply the
+per-job figure by
+`max_concurrent_jobs` (config `max_concurrent_jobs`, clamped
+to a ceiling of 64): the worst case is one peak per concurrent
+job.
+
+One stage deserves its own warning: AUTO *can* reach the
+finisher's ladder. After the route passes, `run_auto` calls
+`tool_finish_leg` for every still-split signal net (up to
+`finish_signal_cap`, default 8), and `cmd_finish_leg` runs the
+`finish_attempt` ladder -- so a job's peak is not bounded by
+the routing passes alone. That ladder has peaked at 14.3 GB
+on a single gate board in engine testing -- one reason the
+per-job figure to size from is the measured whole-job peak,
+not a routing-pass number.
+
 ---
+
+## Backend web UI & accounts
+
+The backend serves its operator UI at `/` (the pre-accounts
+single-page UI remains available at `/legacy` for this release).
+The UI is served entirely by the backend itself -- vendored
+Bootstrap / Alpine.js / Chart.js, no CDN, no external requests --
+and the backend stays Python-standard-library only.
+
+**Accounts and roles.** Sign-in is by username + password
+(scrypt password hashes, server-side sessions, login throttling
+with lockout after repeated failures, an audit log at
+`<data>/logs/audit.jsonl`). Roles:
+
+| Role | Can |
+|---|---|
+| viewer | read everything: jobs, gate results, logs, downloads |
+| operator | viewer + submit/cancel jobs, run the self-test, edit routing and LLM settings |
+| admin | operator + TraceMaker select/update, record baselines, users, sessions, API-token rotation, allowed hosts, security settings, allowing LLM jobs |
+
+A job may override only these settings: `mode`, `max_passes`,
+`no_tracks_on`, `layer_cost`, `strip_existing`, `max_tool_calls`,
+`deterministic`, `route_open_only`, `finish_rip_walls`,
+`pair_negotiate`, `engineered_nets` and `time_limit_s`. `POST /api/runs` refuses any
+other key with a 400 that names it; everything else comes from the
+backend's own settings.
+
+The plugin is unaffected on the routes it uses -- but the
+token is no longer an admin credential (#310).
+`Authorization: Bearer <auth_token>` is scoped to the plugin's
+own surface -- `/health` and `/api/runs*` --
+and is refused (403) on everything else: users, sessions,
+API-token rotation, the audit log, the config and TraceMaker
+administration all require signing in as a user with the role
+the route needs (admin for those). Scripts or tools that used
+the shared token for admin actions must switch to an admin
+sign-in; that break is deliberate -- the token ships in every
+plugin install, so it must not be able to administer the
+server.
+
+**First admin -- pick one:**
+
+- *Docker secret (recommended for compose):* set `AIR_ADMIN_USER`
+  and `AIR_ADMIN_PASSWORD_FILE` (a file containing the password,
+  e.g. a Docker secret mounted into the container). On a backend
+  with no users yet, that admin is created at startup.
+- *First-run setup page:* with no users configured, the UI shows
+  a setup screen that asks for the backend `auth_token` (from
+  `<data>/config/config.json`) as proof of host access, then
+  creates the first administrator.
+- *Recovery CLI* (works any time, from the host):
+  `docker exec -u airuser ai-router-backend python3 /opt/ai-router/server.py user add|passwd|list|disable <name>`
+  -- the password is read from the terminal, never from argv. The CLI also drops to uid 1001 itself when started as root, so users.json always stays readable by the server.
+
+Admins manage users, sessions and the API token from the
+**Security** page; an admin-created or admin-reset account must
+change its password at first sign-in.
+
+**Legacy token sign-in.** The old shared-token sign-in
+(`POST /login`, the `air_token` cookie) works only while no
+user accounts exist -- it is how the first admin is created
+(that, or `/auth/setup` with the token). Once any account
+exists the legacy sign-in is retired: `/login` refuses, the
+`air_token` cookie no longer authenticates, and an explicit
+`auth.legacy_token_login: true` is ignored; the Security
+settings show the toggle as unavailable, with the reason.
+Before accounts exist, `auth.legacy_token_login` still
+controls it (default on). Retiring it does not affect the
+plugin's Bearer token.
+
+**HTTPS (optional).** `docker/docker-compose.https.yaml` adds a
+Caddy 2 container (Apache-2.0, a separate program) that
+terminates TLS in front of the backend:
+
+```bash
+cd docker
+AIR_TLS_SITE=router.lan docker compose -f docker-compose.yaml -f docker-compose.https.yaml up -d
+```
+
+Caddy issues an internal-CA certificate for `AIR_TLS_SITE`
+(default `localhost`); clients must trust Caddy's root CA from
+the `caddy_data` volume (`caddy/pki/authorities/local/root.crt`).
+For a public DNS name, remove `tls internal` from
+`docker/Caddyfile` and Caddy will fetch a public ACME
+certificate instead. Behind the proxy, set
+`auth.trust_proxy: true` and `auth.cookie_secure: true` in the
+backend config (Security page or `config.json`) so the backend
+honours `X-Forwarded-Proto`, uses `X-Forwarded-For` for login
+throttling and audit, and marks session cookies `Secure`.
+Also add the site name itself (`router.lan` in this example) to
+**Allowed hosts** on the Security page: Caddy forwards the
+original `Host` header, and the backend rejects any host that is
+neither one of its own addresses nor an allowed host (403).
+The backend's own port stays published on loopback only
+(127.0.0.1:8731), so a plugin on the host can keep using it
+directly. A plugin going through Caddy uses the site's address as its
+Backend URL (`https://router.lan`). Up to v1.12.5 the plugin refuses a
+URL without a port, so write `https://router.lan:443` there.
+
+**End-to-end UI tests** (development only, Playwright; not part
+of the shipped image): `python3 tests/e2e/run_e2e.py` -- see
+`tests/e2e/README.md`. Screenshots of every view in light and
+dark mode live in `docs/ui-screenshots/`.
 
 ## Repository layout
 
 ```text
-ai_router/
-├── worker.py
-├── pipeline.py
-├── orchestrator.py
+ai_router/                the KiCad plugin and the routing pipeline
+├── ai_router_plugin.py   KiCad entry point
+├── dialog.py, ui_model.py
+├── backend_client.py     talks to a remote backend
+├── orchestrator.py       AUTO and LLM strategy
+├── pipeline.py           routing stages and the gate
+├── engine_run.py         TraceMaker command lines and results
+├── worker.py             geometry tools (run under pcbnew)
+├── astar_kernel.py       loads the native A* kernel
+└── config.py             settings and defaults
 
-docker/
-├── server.py
-├── run_job.py
-├── selftest/
-
-dataset-v1/
-dataset-v2/
-dataset-v3/
-
+native/                   C++ source of the A* kernel
+docker/                   backend: server.py, run_job.py, auth.py,
+                          job_policy.py, web/ (UI), selftest/,
+                          Dockerfile, compose files
+bench_harness/            A/B measurement harness
+tests/                    test suite; tests/e2e/ is the browser suite
+dataset-v1/ -v2/ -v3/     benchmark manifests and results
+docs/                     programme plan and records
+pcm-repo/                 published plugin package and its index
+build_package.py          builds the package and the index
 CHANGELOG.md
 ```
 

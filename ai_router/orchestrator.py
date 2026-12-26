@@ -29,9 +29,9 @@ try:
 except ImportError:
     from llm_client import LLMClient, LLMError
 try:
-    from .pipeline import Pipeline, cost_tail, fault_count, parse_layer_cost, starved_delta
+    from .pipeline import Pipeline, cost_tail, fault_count, parse_layer_cost, starved_delta, _beats, _deciding_caps, _final_key, _unc_key
 except ImportError:
-    from pipeline import Pipeline, cost_tail, fault_count, parse_layer_cost, starved_delta
+    from pipeline import Pipeline, cost_tail, fault_count, parse_layer_cost, starved_delta, _beats, _deciding_caps, _final_key, _unc_key
 try:
     from .config import DEFAULTS as _CFG_DEFAULTS
 except Exception:
@@ -132,12 +132,150 @@ def _cfg_int(cfg, key, default):
         return default
 
 
+# Pre-Exam Polish (plan.md Section C): two-tier target-keyed
+# RepeatGuard for run_llm. Tier 1 (repeat): an identical call
+# (same tool, same canonicalised args) that keeps failing -- or
+# keeps returning the exact payload the model already saw, i.e.
+# no progress -- is refused after REPEAT_LIMIT executions.
+# Tier 2 (streak): consecutive failures against the same target
+# entity are refused after STREAK_LIMIT executions, however the
+# other parameters are dithered. The target entity is the call's
+# net/nets/ref/refs argument; on this toolset route's first_nets
+# is its target argument and is keyed the same way. Progress
+# (a payload carrying new information) resets the counters of
+# the call that made it -- its repeat key and its (tool,
+# target) streak key -- and no others (#239). A refusal is
+# handed back as a tool payload carrying an explicit
+# strategy-switch hint; the run itself continues.
+REPEAT_LIMIT = 2
+STREAK_LIMIT = 4
+
+
+def _guard_call_key(name, args):
+    return (name, json.dumps(args or {}, sort_keys=True, default=str))
+
+
+def _guard_target_key(name, args):
+    # #239 (6b): the streak key carries the TOOL name. The
+    # refusal hint advises switching tools on the same target;
+    # keyed on the target alone, the advised switch was itself
+    # refused the moment one tool had tripped the streak.
+    args = args or {}
+    for k in ('net', 'ref'):
+        v = args.get(k)
+        if isinstance(v, str) and v:
+            return (name, k, v)
+    for k in ('nets', 'refs', 'first_nets'):
+        v = args.get(k)
+        if isinstance(v, (list, tuple)) and v:
+            return (name, 'nets', tuple(sorted(str(x) for x in v)))
+    return None
+
+
+# #239 (6a): the pipeline tools report failure as STATUS
+# dicts ({'status': 'reverted_faults'}, {'status': 'failed'},
+# {'status': 'no_board'}, ...) with no 'error' key -- the old
+# error-only test never counted a real routing failure, so
+# neither tier ever armed outside the exception path.
+_FAIL_STATUSES = frozenset(['failed', 'no_board', 'no_path',
+                             'reverted', 'reverted_faults', 'error',
+                             # (#321): the rest of the tools' failures
+                             'reverted_worse', 'rolled_back', 'no_output',
+                             'engine_failed', 'lock_failed', 'lock_restore_failed'])
+
+
+def _payload_failed(parsed):
+    if not isinstance(parsed, dict):
+        return False
+    if parsed.get('error'):
+        return True
+    st = parsed.get('status')
+    if st in _FAIL_STATUSES:
+        return True
+    # (#321): heal's 'partial' with no bridge drawn changed nothing.
+    if st == 'partial' and not parsed.get('bridges'):
+        return True
+    # A route-family 'done' that routed nothing made no
+    # progress against its target: count it as a failure.
+    if st in ('done', 'ok') and 'routed' in parsed \
+            and not parsed.get('routed'):
+        return True
+    return False
+
+
+class RepeatGuard(object):
+    def __init__(self):
+        self._repeat = {}        # call key -> consecutive fail/no-progress count
+        self._streak = {}        # target key -> consecutive failure count
+        self._last_payload = {}  # call key -> last payload the model saw
+
+    def check(self, name, args):
+        """Refusal payload dict if this call must not execute, else None."""
+        ck = _guard_call_key(name, args)
+        if self._repeat.get(ck, 0) >= REPEAT_LIMIT:
+            return self._refusal(name, args, 'repeat', self._repeat[ck])
+        tk = _guard_target_key(name, args)
+        if tk is not None and self._streak.get(tk, 0) >= STREAK_LIMIT:
+            return self._refusal(name, args, 'streak', self._streak[tk])
+        return None
+
+    def _refusal(self, name, args, tier, count):
+        tk = _guard_target_key(name, args)
+        if tier == 'repeat':
+            why = ('this exact %s call has already failed or made no '
+                   'progress %d times' % (name, count))
+        else:
+            why = ('%s calls have failed %d times in a row against '
+                   'target %r' % (name, count, tk[-1] if tk else None))
+        hint = ('STOP repeating this call. Switch strategy: use a '
+                'different tool for the target (finish_leg / '
+                'long_finish / ilp_repair), promote the failing net '
+                'into first_nets and re-route from the clean base, '
+                'or call done and report the target as '
+                'congestion-bound.')
+        return {'error': 'RepeatGuard refused the call: %s.' % why,
+                'strategy_switch_hint': hint,
+                'repeat_guard': {'tier': tier, 'tool': name,
+                                 'target': list(tk) if tk else None,
+                                 'count': count}}
+
+    def record(self, name, args, payload):
+        """Feed back the payload of an EXECUTED call."""
+        ck = _guard_call_key(name, args)
+        failed = False
+        try:
+            parsed = json.loads(payload)
+            failed = _payload_failed(parsed)
+        except Exception:
+            failed = False
+        if failed:
+            self._repeat[ck] = self._repeat.get(ck, 0) + 1
+            tk = _guard_target_key(name, args)
+            if tk is not None:
+                self._streak[tk] = self._streak.get(tk, 0) + 1
+        elif payload == self._last_payload.get(ck):
+            # Same call, same thing the model already saw: no progress.
+            self._repeat[ck] = self._repeat.get(ck, 0) + 1
+        else:
+            # Progress: new information from THIS call. Reset
+            # only this call's counters (#239 (6c)): the old
+            # global clear let one successful call anywhere --
+            # a board_summary between route attempts -- disarm
+            # the guard for every other target, so an
+            # alternating loop was never refused.
+            self._repeat.pop(ck, None)
+            tk = _guard_target_key(name, args)
+            if tk is not None:
+                self._streak.pop(tk, None)
+        self._last_payload[ck] = payload
+
+
 def _route_info(pipe):
     # v1.12.2 (#170): the last engine pass's structured contract,
     # carried into the run result (the backend writes it into the
     # job status; the dialog result keeps it too).
     lr = getattr(pipe, 'last_route', None) or {}
-    return {k: lr.get(k) for k in ('exit_code', 'stopped_by', 'route_open_only', 'open_at_start')}
+    return {k: lr.get(k) for k in ('exit_code', 'stopped_by', 'route_open_only', 'open_at_start', 'exit_reason')}  # exit_reason: Phase 1 item 3 Step 2 (None when the engine emitted none)
 
 
 def run_llm(cfg, pipe, log):
@@ -146,7 +284,11 @@ def run_llm(cfg, pipe, log):
                 {'role': 'user', 'content': 'Route this board. Board file: %s. Begin.' % pipe.board_path}]
     max_calls = _cfg_int(cfg, 'max_tool_calls', 48)
     calls_made = 0
+    guard = RepeatGuard()
     while calls_made < max_calls:
+        if getattr(pipe, 'deadline_passed', None) is not None and pipe.deadline_passed():  # #61: stop starting new work; finalize delivers the best so far
+            log('Deadline passed -- finishing with the best board so far (#61)')
+            break
         try:
             resp = client.chat(messages, TOOLS)
         except LLMError as e:
@@ -170,11 +312,17 @@ def run_llm(cfg, pipe, log):
                 log('LLM done: ' + str(args.get('note', ''))[:300])
                 finished = True
                 break
-            try:
-                result = _dispatch(pipe, name, args)
-                payload = _trim(result)
-            except Exception as e:
-                payload = json.dumps({'error': str(e)[:400]})
+            refusal = guard.check(name, args)
+            if refusal is not None:
+                log('RepeatGuard: refused %s (%s tier)' % (name, refusal['repeat_guard']['tier']))
+                payload = _trim(refusal)
+            else:
+                try:
+                    result = _dispatch(pipe, name, args)
+                    payload = _trim(result)
+                except Exception as e:
+                    payload = json.dumps({'error': str(e)[:400]})
+                guard.record(name, args, payload)
             messages.append({'role': 'tool', 'tool_call_id': call['id'] or 'x', 'content': payload})
         if finished: break
     # #214 (option (b), owner ruling 2026-11-27): the LLM loop's
@@ -190,9 +338,11 @@ def run_llm(cfg, pipe, log):
         try: pipe.tool_fix_violations()
         except Exception as e: log('fix_violations failed: %s' % e)
     _run_engineered_stages(pipe, log)
+    if getattr(pipe, 'deadline_hit', False):
+        pipe._record('deadline', {'epoch': pipe._deadline_epoch(), 'hit': True})  # #61
     final = pipe.finalize()
     gate = pipe.tool_gate(final)  # v1.8.2 (#18): report the gate of the DELIVERED file
-    result = {'final_board': final, 'gate': gate, 'route': _route_info(pipe)}
+    result = {'final_board': final, 'gate': gate, 'route': _route_info(pipe), 'native_kernel': getattr(pipe, 'native_kernel', None), 'deadline_hit': bool(getattr(pipe, 'deadline_hit', False)), 'nondeterministic': bool(getattr(pipe, 'nondeterministic', False)) or bool(getattr(pipe, 'deadline_hit', False)), 'engine_flags_ignored': list(getattr(pipe, '_engine_flags_ignored', []) or [])}  # Step 2 hold round: ticked opt-in flags the configured engine does not support, omitted from its command line (see Pipeline._note_engine_flags_ignored)
     try:
         rep = pipe.engineered_report(final)  # #67 Step 1
         if rep is not None:
@@ -223,27 +373,11 @@ def default_first_nets(pipe):
             seen.add(p); out.append(p)
     return out[:6]
 
-def _unc_key(g):
-    # v1.8.2 (#13): None-safe -- 'unconnected_total or 9999' mapped a
-    # fully connected board (0) to 9999, the WORST key, so the pass
-    # loop restored worse passes over perfect ones and a layer-law
-    # escalation that connected everything lost to the split variant.
-    u = (g or {}).get('unconnected_total')
-    return 10 ** 9 if u is None else u
-
-def _final_key(g):
-    # v1.11.4 (#115): the same layer-cost tail as _accept_key,
-    # appended last -- this key's (unconnected, splits, faults)
-    # order is deliberate (#37) and unchanged; the tail only breaks
-    # full ties, so between two passes equal on the gate the cheaper
-    # one now wins instead of whichever came first.
-    # Merged key (P2.1b merge, 2026-11-26): the starved-thermal
-    # delta tier (#116) and the skeleton-intrusion tier (#63/#158)
-    # both price after real faults and before the cost tail --
-    # starved is a connectivity-quality signal, intrusions a
-    # policy census, so starved ranks first of the two.
-    _intr = int(g.get('skeleton_intrusions') or 0)
-    return (_unc_key(g), len(g.get('split_nets') or []), fault_count(g), starved_delta(g), _intr, cost_tail(g))
+# _unc_key / _final_key are defined in pipeline.py since #61 --
+# the best-so-far checkpoint hook prices candidate boards with
+# the run key, so it must be the same function this policy's
+# best-tracking uses -- and imported above, so
+# orchestrator._final_key still resolves for its callers/tests.
 
 def _b_needs_escalation(gate):
     # v1.12.2 (#179): B is kept only when it left NOTHING split.
@@ -329,18 +463,49 @@ def run_auto(cfg, pipe, log):
             import time as _time; _time.sleep(1.1)  # pipe_b needs a distinct workdir stamp
             cfg_b = dict(cfg); cfg_b['no_tracks_on'] = 'In1.Cu,In2.Cu'
             log('Layer-law policy: Variant B (In2 banned) first on this %d-layer pour board' % len(layers))
-            res_b = _run_auto_once(cfg_b, Pipeline(cfg_b, pipe.board_path, log), log)
+            pipe_b = Pipeline(cfg_b, pipe.board_path, log)
+            pipe_b.best_so_far_path = getattr(pipe, 'best_so_far_path', None)  # #61: the variants share the caller's checkpoint artifact
+            _shared_best = getattr(pipe, '_best_state', None)  # #61: ... and its best-key state, so neither variant can overwrite the other's better board with a worse one
+            if _shared_best is not None: pipe_b._best_state = _shared_best
+            res_b = _run_auto_once(cfg_b, pipe_b, log)
+            # #241: a deadline-bound B must not escalate -- the
+            # shared deadline has passed, so Variant A could
+            # only burn its setup (sleep, a new Pipeline,
+            # gate/summary/scorecard) before its first routing
+            # tool raises DeadlinePassed. B's result, with its
+            # checkpointed best-so-far, is the deliverable.
+            _b_dl = getattr(pipe_b, 'deadline_passed', None)
+            if res_b.get('deadline_hit') or (_b_dl is not None and _b_dl()):
+                log('Layer-law policy: Variant B hit the shared deadline -- keeping B (no escalation past the deadline)')
+                return res_b
             if not _b_needs_escalation(res_b['gate']):
                 log('Layer-law policy: B left no split nets -- keeping B')
                 return res_b
             log('Layer-law policy: B left split nets (signal %s, pour %s) -- escalating to Variant A' % (res_b['gate'].get('split_signal_nets'), res_b['gate'].get('split_pour_nets')))
             import time as _time; _time.sleep(1.1)  # pipe2 needs a distinct workdir stamp
             cfg2 = dict(cfg); cfg2['no_tracks_on'] = 'In1.Cu'
-            res_a = _run_auto_once(cfg2, Pipeline(cfg2, pipe.board_path, log), log)
+            pipe_a = Pipeline(cfg2, pipe.board_path, log)
+            pipe_a.best_so_far_path = getattr(pipe, 'best_so_far_path', None)  # #61: shared checkpoint artifact (see Variant B)
+            _shared_best = getattr(pipe, '_best_state', None)  # #61: shared best-key state
+            if _shared_best is not None: pipe_a._best_state = _shared_best
+            res_a = _run_auto_once(cfg2, pipe_a, log)
             ka, kb = _final_key(res_a['gate']), _final_key(res_b['gate'])
-            log('Layer-law policy: A key %s vs B key %s -- keeping %s' % (ka, kb, 'A' if ka < kb else 'B'))
-            return res_a if ka < kb else res_b
+            a_wins = _beats(res_a['gate'], res_b['gate'])  # #334: B stays when A cannot be judged
+            log('Layer-law policy: A key %s vs B key %s -- keeping %s' % (ka, kb, 'A' if a_wins else 'B'))
+            keep = res_a if a_wins else res_b
+            # #241: the kept result carries the RUN's deadline
+            # label -- if either variant was deadline-bound,
+            # the delivered result was too.
+            keep['deadline_hit'] = bool(res_a.get('deadline_hit')
+                                        or res_b.get('deadline_hit'))
+            keep['nondeterministic'] = bool(res_a.get('nondeterministic')
+                                            or res_b.get('nondeterministic'))
+            return keep
     return _run_auto_once(cfg, pipe, log)
+
+def _no_dirtier(g, base_gate):
+    # #334: a fault count at KiCad's report limit cannot show this.
+    return fault_count(g) <= fault_count(base_gate) and not _deciding_caps(g)
 
 def _run_auto_once(cfg, pipe, log):
     log('AUTO policy: base gate + summary + scorecard')
@@ -378,7 +543,7 @@ def _run_auto_once(cfg, pipe, log):
         if pg is not None:
             if (pipe.last_gate or {}).get('board') != pipe.current:
                 pg = pipe.tool_gate(pipe.current)  # last_gate may hold a losing candidate's gate
-            best = (_final_key(pg), pipe.current)  # v1.11.4 (#115): was an inline copy of this key's shape
+            best = (_final_key(pg), pipe.current, pg)  # v1.11.4 (#115): was an inline copy of this key's shape
             gate = pg
             # v1.9.6 (#37): skip passes ONLY for a winner that is fully
             # connected (any net kind -- split_nets excludes GND, so
@@ -386,7 +551,7 @@ def _run_auto_once(cfg, pipe, log):
             # the base board. A dirty-but-connected --relax winner
             # previously locked its copper faults in unseen.
             splits_any = (pg.get('split_nets') or []) + (pg.get('split_pour_nets') or [])
-            if _unc_key(pg) == 0 and not splits_any and fault_count(pg) <= fault_count(base_gate):
+            if _unc_key(pg) == 0 and not splits_any and _no_dirtier(pg, base_gate):
                 log('Portfolio board is fully connected and no dirtier than base -- skipping TraceMaker passes')
                 max_passes = 0
     for pno in range(1, max_passes + 1):
@@ -398,7 +563,7 @@ def _run_auto_once(cfg, pipe, log):
         gate = pipe.tool_gate()
         failing = list(gate.get('split_nets') or [])
         key = _final_key(gate)  # v1.11.4 (#115): len(failing) IS len(gate's split_nets); one key definition, no inline copies
-        if best is None or key < best[0]: best = (key, pipe.current)
+        if best is None or _beats(gate, best[2]): best = (key, pipe.current, gate)  # #334: compared as gates, so a capped count cannot win a tie
         if not failing:
             log('All signal nets connected after pass %d' % pno)
             break
@@ -452,15 +617,17 @@ def _run_auto_once(cfg, pipe, log):
     for n in long_still[:int(cfg.get('long_finish_cap', 6))]:
         try: pipe.tool_long_finish(n)
         except Exception as e: log('long_finish %s failed: %s' % (n, e))
-    # v1.5 phase (c) Stage B: signal nets STILL split are handed to
-    # the joint ILP repair in groups of up to 6 -- the selection is
-    # joint exactly where sequential greedy legs interact (shared
-    # victims, crossing corridors).
-    gate = pipe.tool_gate()
-    ilp_still = list(gate.get('split_signal_nets') or [])[:int(cfg.get('ilp_repair_cap', 0))]  # v1.9 (L2): fallback was 6 here vs 0 in config/pipeline -- ILP could run when the config never enabled it
-    for k in range(0, len(ilp_still), 6):
-        try: pipe.tool_ilp_repair(ilp_still[k:k + 6])
-        except Exception as e: log('ilp_repair %s failed: %s' % (ilp_still[k:k + 6], e))
+    # RETIRED from AUTO (pivot Phase 1 item 5, #262): the joint ILP
+    # repair stage no longer runs in the deterministic playbook.
+    # After the P-D/P-C/tabu/fallback fixes it was re-measured on
+    # the 12-call #262 census protocol (record:
+    # agent-runs/phase1-item5/RESULTS-ITEM5.md): pricing deaths
+    # 16 -> 0 and silent leg deaths 13 -> 0, but extra closures
+    # 0 -- the same 3 of 61 net instances routed. The plan's kill
+    # criterion fired. ilp_repair remains available as an
+    # LLM-invoked tool (tool schema + _dispatch above;
+    # Pipeline.tool_ilp_repair and worker cmd_ilp_repair unchanged);
+    # the ilp_repair_cap config key is now inert for AUTO.
     # Pour-net splits left by the passes (a fragmented power plane when
     # the plane layer is routable) get finish_leg attempts too: stitch
     # only heals floating pads, it cannot rejoin plane fragments.
@@ -535,10 +702,15 @@ def _run_auto_once(cfg, pipe, log):
         except Exception as e: log('fix_violations failed: %s' % e)
         gate = pipe.tool_gate()
     _run_engineered_stages(pipe, log)
+    if getattr(pipe, 'deadline_hit', False):
+        # #61: the deadline shaped this result -- the ledger says
+        # so, and run_job labels the job non-deterministic.
+        pipe._record('deadline', {'epoch': pipe._deadline_epoch(), 'hit': True})
+        log('Deadline was hit -- this result is the best found so far and is labelled non-deterministic (#61)')
     final = pipe.finalize()
     gate = pipe.tool_gate(final)  # v1.8.2 (#18): the reported gate measures the delivered file
     log('AUTO done: %s' % json.dumps({k: gate.get(k) for k in ('unconnected_total', 'pour_items', 'split_nets', 'violations_total')}))
-    result = {'final_board': final, 'gate': gate, 'route': _route_info(pipe)}
+    result = {'final_board': final, 'gate': gate, 'route': _route_info(pipe), 'native_kernel': getattr(pipe, 'native_kernel', None), 'deadline_hit': bool(getattr(pipe, 'deadline_hit', False)), 'nondeterministic': bool(getattr(pipe, 'nondeterministic', False)) or bool(getattr(pipe, 'deadline_hit', False)), 'engine_flags_ignored': list(getattr(pipe, '_engine_flags_ignored', []) or [])}  # Step 2 hold round: ticked opt-in flags the configured engine does not support, omitted from its command line (see Pipeline._note_engine_flags_ignored)
     try:
         rep = pipe.engineered_report(final)  # #67 Step 1
         if rep is not None:

@@ -31,19 +31,24 @@ def make_pipe(after_gate):
     p.tool_gate = lambda board=None: dict(after_gate)
     return p
 
-orig_key = pl._accept_key
-pl._accept_key = lambda g: orig_key(g) + (float((g or {}).get('cost', 0.0)),)  # simulated merged key
-try:
-    # needed meander: connectivity/faults unchanged, wire cost up
-    p = make_pipe({'classes': {}, 'unconnected_total': 2, 'split_nets': [], 'cost': 160.0})
-    r = p._eng_gate_try('meander', ['--net', 'A', '--add-mm', '5'], 'meander')
-    assert r.get('adopted') is True, 'needed meander reverted by the cost tail: %r' % (r,)
-    assert r.get('full_key_status') == 'reverted_cost', r
-    assert p.current != os.path.join(p.workdir, 'cur.kicad_pcb') or True  # adopted -> current moved to the candidate
-    # fault-adding treatment: still reverts, as reverted_faults
-    p2 = make_pipe({'classes': {'clearance': 1}, 'unconnected_total': 2, 'split_nets': [], 'cost': 40.0})
-    r2 = p2._eng_gate_try('meander', ['--net', 'A', '--add-mm', '5'], 'meander')
-    assert r2.get('adopted') is False and r2.get('status') == 'reverted_faults', r2
-finally:
-    pl._accept_key = orig_key
-print('PASS test_treatment_key')
+def test_cost_never_reverts_a_treatment():
+    orig_key = pl._accept_key
+    pl._accept_key = lambda g: orig_key(g) + (float((g or {}).get('cost', 0.0)),)  # simulated merged key
+    try:
+        # needed meander: connectivity/faults unchanged, wire cost up
+        p = make_pipe({'classes': {}, 'unconnected_total': 2, 'split_nets': [], 'cost': 160.0})
+        r = p._eng_gate_try('meander', ['--net', 'A', '--add-mm', '5'], 'meander')
+        assert r.get('adopted') is True, 'needed meander reverted by the cost tail: %r' % (r,)
+        assert r.get('full_key_status') == 'reverted_cost', r
+        assert p.current != os.path.join(p.workdir, 'cur.kicad_pcb') or True  # adopted -> current moved to the candidate
+        # fault-adding treatment: still reverts, as reverted_faults
+        p2 = make_pipe({'classes': {'clearance': 1}, 'unconnected_total': 2, 'split_nets': [], 'cost': 40.0})
+        r2 = p2._eng_gate_try('meander', ['--net', 'A', '--add-mm', '5'], 'meander')
+        assert r2.get('adopted') is False and r2.get('status') == 'reverted_faults', r2
+    finally:
+        pl._accept_key = orig_key
+    print('PASS test_treatment_key')
+
+
+if __name__ == '__main__':
+    test_cost_never_reverts_a_treatment()

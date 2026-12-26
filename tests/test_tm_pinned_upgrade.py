@@ -53,6 +53,9 @@ def _load_server(data_dir):
 
 
 def _scenario():
+    if os.name == 'nt':
+        import pytest
+        pytest.skip('installs from a local archive path, which the Linux-only server reads as a URL on Windows')
     d = tempfile.mkdtemp()
     data = os.path.join(d, 'data')
     old_bin = os.path.join(data, 'tracemaker', '0.12.1', 'bin')

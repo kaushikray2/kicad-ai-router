@@ -160,7 +160,8 @@ def test_summarize_names_marked_nets():
 
 
 def test_tool_power_early_return_carries_marked_nets(tmp_path):
-    import pcbnew
+    import pytest
+    pcbnew = pytest.importorskip('pcbnew')
     V = pcbnew.VECTOR2I
     b = pcbnew.BOARD()
     n = pcbnew.NETINFO_ITEM(b, '+3V3')

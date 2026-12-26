@@ -117,11 +117,13 @@ def test_llm_unmarked_result_shape_unchanged(monkeypatch):
     res, pipe = _run(monkeypatch, marked=False)
     assert 'engineered_nets' not in res
     assert 'placement_audit' not in res
-    assert set(res) == {'final_board', 'gate', 'route', 'ledger_path'}
+    assert set(res) == {'final_board', 'gate', 'route', 'ledger_path', 'native_kernel', 'deadline_hit',
+                        'nondeterministic', 'engine_flags_ignored'}
 
 
 def test_board_summary_surfaces_engineered_first_nets(tmp_path):
-    import pcbnew
+    import pytest
+    pcbnew = pytest.importorskip('pcbnew')
     V = pcbnew.VECTOR2I
     NM = 1000000
     b = pcbnew.BOARD()

@@ -26,6 +26,8 @@ rectangular bumps up to 6 mm tall with no spacing floor and no
 obstacle test at all."""
 import math, os, sys, tempfile
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
+import pytest
+pytest.importorskip('pcbnew')
 from ai_router import worker
 
 

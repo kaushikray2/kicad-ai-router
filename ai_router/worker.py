@@ -26,6 +26,54 @@ import sys, os, json, math, argparse, heapq
 import numpy as np
 import pcbnew
 
+try:
+    from . import dsn_law  # #46: DSN layer-law rewrite (pure text)
+except Exception:
+    # Script execution (sys.path[0] is this file's directory) and
+    # SourceFileLoader test loads (no package, no path entry).
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    import dsn_law
+
+try:
+    from . import astar_kernel  # P2.7b (#248): native A* kernel (fail-soft)
+except Exception:
+    try:
+        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+        import astar_kernel
+    except Exception:
+        astar_kernel = None
+
+try:
+    from . import drc_caps  # (#334): KiCad's DRC report limit
+except Exception:
+    try:
+        import drc_caps
+    except Exception:
+        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+        import drc_caps
+try:
+    from . import child_registry  # (#314): the backend runner's child-process registry
+except Exception:
+    try:
+        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+        import child_registry
+    except Exception:
+        child_registry = None
+
+
+def _spawn_kwargs():
+    # (#314): PR_SET_PDEATHSIG kwargs for this module's spawns,
+    # {} when the registry module is unavailable (a partial tree
+    # must never fail a run over a kill-discipline helper).
+    if child_registry is None:
+        return {}
+    return child_registry.spawn_kwargs()
+
+
+def _register_group(pgid, label):
+    if child_registry is not None:
+        child_registry.register_group(pgid, label)
+
 # v1.3.2 layer-law plumbing: the pipeline passes the run's banned
 # layers (--no-tracks-on, canonical names); Grid excludes them from
 # routable. Default when the flag is absent: In1.Cu only.
@@ -169,7 +217,11 @@ def _via_on_pad_census(b, tracks):
         if t.Type() != pcbnew.PCB_VIA_T:
             continue
         vx, vy = mm(t.GetPosition().x), mm(t.GetPosition().y)
-        vr = mm(t.GetWidth()) / 2.0
+        # #253: the layer argument is mandatory -- the no-arg
+        # PCB_VIA::GetWidth() asserts (a modal dialog, i.e. a
+        # hang of cmd_summary, on wxMSW) because a via's width
+        # is per-layer.
+        vr = mm(t.GetWidth(t.TopLayer())) / 2.0
         try:
             lo = stack.index(t.TopLayer()); hi = stack.index(t.BottomLayer())
         except ValueError:
@@ -196,6 +248,315 @@ def _is_rule_area(z):
     try: return bool(z.GetIsRuleArea())
     except Exception: return False
 
+def _pad_endpoint(p, layer_names):
+    ref = p.GetParentFootprint().GetReference()
+    name = p.GetName()
+    try: pin = p.GetPinFunction() or ''
+    except Exception: pin = ''
+    text = '%s.%s (%s)' % (ref, name, pin) if pin else '%s.%s' % (ref, name)
+    layers = [layer_names.get(l) for l in p.GetLayerSet().CuStack()]
+    layers = [l for l in layers if l]
+    return {'kind': 'pad', 'text': text, 'ref': ref, 'pad': name, 'pin': pin,
+            'x': round(mm(p.GetPosition().x), 2), 'y': round(mm(p.GetPosition().y), 2),
+            'layer': layers[0] if len(layers) == 1 else None}
+
+
+def _copper_endpoint(items, pads, layer_names):
+    # A pad-less fragment's endpoint: a free segment end (touched
+    # by one item only) when one exists, else the fragment's
+    # lowest endpoint; anchored to the nearest pad of the net.
+    pts = {}
+    for t in items:
+        tt = t.Type()
+        if tt == pcbnew.PCB_VIA_T:
+            cand = [(mm(t.GetPosition().x), mm(t.GetPosition().y), None)]
+        elif tt in (pcbnew.PCB_TRACE_T, pcbnew.PCB_ARC_T):
+            cand = [(mm(t.GetStart().x), mm(t.GetStart().y), layer_names.get(t.GetLayer())),
+                    (mm(t.GetEnd().x), mm(t.GetEnd().y), layer_names.get(t.GetLayer()))]
+        else:
+            # #301: GetConnectedItems also returns the fragment's
+            # ZONE (PCB_ZONE_T) when the fragment touches a pour
+            # fill (cmd_prune keys on zones in connected items
+            # explicitly). A zone is an area, not a linear item:
+            # it has no GetStart/GetEnd and contributes no segment
+            # ends, so it adds no points here. The old else-branch
+            # called GetStart() on every non-via item and the
+            # AttributeError killed cmd_summary outright (the
+            # worker died, the pipeline saw no result line). Any
+            # other endpoint-less type lands here too. Every
+            # fragment is seeded by a track, so pts is never empty.
+            continue
+        for (x, y, lay) in cand:
+            # #251: keyed by layer too -- same-XY ends on different
+            # layers are distinct ends, not one degree-2 point.
+            pts.setdefault((lay, round(x, 2), round(y, 2)), []).append((x, y, lay))
+    free = [v[0] for v in pts.values() if len(v) == 1]
+    pool = free or [v[0] for v in pts.values()]
+    x, y, lay = min(pool, key=lambda q: (round(q[0], 2), round(q[1], 2)))
+    return _copper_point(pads, x, y, lay)
+
+
+def _copper_point(pads, x, y, lay):
+    # One copper endpoint record, anchored to the nearest pad of
+    # the net (shared by fragment ends and dangling ends).
+    near = None
+    if pads:
+        np_ = min(pads, key=lambda p: ((mm(p.GetPosition().x) - x) ** 2 + (mm(p.GetPosition().y) - y) ** 2, p.GetParentFootprint().GetReference(), p.GetName()))
+        near = (np_.GetParentFootprint().GetReference(), np_.GetName())
+    text = 'copper of %s.%s at (%.2f, %.2f)' % (near[0], near[1], x, y) if near else 'copper at (%.2f, %.2f)' % (x, y)
+    return {'kind': 'copper', 'text': text, 'ref': near[0] if near else None, 'pad': near[1] if near else None, 'pin': '',
+            'x': round(x, 2), 'y': round(y, 2), 'layer': lay}
+
+
+def _dangling_ends(items, pads, layer_names):
+    # #250: the free track ends of a PAD-CONNECTED copper group.
+    # _split_details used to skip pad-connected groups entirely,
+    # so a dangling end where a trace stops mid-board never
+    # became an endpoint -- and two such ends meeting at the
+    # same XY on different layers (the classic plan-view
+    # near-miss) were never flagged. An end is free when exactly
+    # one track end touches its (layer, x, y), it does not land
+    # on a pad of the group, it is not at a via of the group
+    # (the via joins the layers there), and it does not butt
+    # into the middle of another segment of the group.
+    tracks = [it for it in items if it.Type() in (pcbnew.PCB_TRACE_T, pcbnew.PCB_ARC_T)]
+    if not tracks: return []
+    group_vias = [it for it in items if it.Type() == pcbnew.PCB_VIA_T]
+    group_pads = [it for it in items if it.Type() == pcbnew.PCB_PAD_T]
+    pad_pts = set()
+    for it in group_pads:
+        for l in it.GetLayerSet().CuStack():
+            pad_pts.add((l, round(mm(it.GetPosition().x), 2), round(mm(it.GetPosition().y), 2)))
+    deg = {}
+    ends = []
+    for t in tracks:
+        lay = t.GetLayer()
+        for pt in (t.GetStart(), t.GetEnd()):
+            k = (lay, round(mm(pt.x), 2), round(mm(pt.y), 2))
+            deg[k] = deg.get(k, 0) + 1
+            ends.append((t, k, pt))
+    out = []
+    for t, k, pt in ends:
+        if deg[k] != 1: continue
+        lay, x, y = k
+        # #268(a): a landing anywhere ON a group via is a via
+        # landing -- the old test excused only an exact hit on the
+        # via's rounded CENTRE, so a track ending off-centre inside
+        # the annulus was reported dangling (the via twin of #258).
+        if any(v.IsOnLayer(lay) and v.HitTest(pt) for v in group_vias): continue
+        if k in pad_pts: continue
+        # #258: a landing anywhere ON a pad of the group is a
+        # pad landing, not a dangling end -- pad_pts holds only
+        # pad CENTRES, so a trace stopping off-centre inside a
+        # large pad was reported as dangling copper. HitTest
+        # tests the pad's real shape (rotated pads included).
+        # #261: HitTest the TRUE end point (pt, full nm
+        # precision), not the rounded key (x, y) -- the key
+        # misjudges landings within ~0.005 mm of a pad edge
+        # in both directions.
+        if any(lay in set(pd.GetLayerSet().CuStack()) and pd.HitTest(pt) for pd in group_pads): continue
+        on_seg = False
+        for o in tracks:
+            if o is t or o.GetLayer() != lay: continue
+            if o.Type() == pcbnew.PCB_ARC_T:
+                # #268(b): test the butt joint against the ARC
+                # itself, not its chord -- a T-joint onto mid-arc
+                # sits far from the chord and was reported dangling.
+                if o.HitTest(pt, nm(0.01)): on_seg = True; break
+                continue
+            if seg_pt(x, y, mm(o.GetStart().x), mm(o.GetStart().y), mm(o.GetEnd().x), mm(o.GetEnd().y)) <= 0.01:
+                on_seg = True; break
+        if on_seg: continue
+        out.append(_copper_point(pads, x, y, layer_names.get(lay)))
+    return out
+
+
+def _split_details(b, conn, nets, clusters_by_net, tracks, layer_names):
+    # Section B (#247): pin-named & copper-anchored split reports.
+    # For every net whose pads form > 1 connectivity cluster,
+    # resolve the open ratsnest endpoints (capped): one pad
+    # endpoint per cluster, one endpoint per pad-less copper
+    # fragment, and flag endpoints of the net that share an XY on
+    # different layers with no via there -- the plan-view
+    # near-miss that looks connected but is not. Report-only.
+    out = {}
+    vias_by_net = {}
+    for t in tracks:
+        if t.Type() == pcbnew.PCB_VIA_T:
+            vias_by_net.setdefault(t.GetNetname(), set()).add((round(mm(t.GetPosition().x), 2), round(mm(t.GetPosition().y), 2)))
+    for n, clusters in clusters_by_net.items():
+        if len(clusters) <= 1: continue
+        pads = nets.get(n) or []
+        endpoints = [_pad_endpoint(min(members, key=lambda p: (p.GetParentFootprint().GetReference(), p.GetName(), mm(p.GetPosition().x), mm(p.GetPosition().y))), layer_names) for members in clusters]
+        frags = []
+        dangling = []
+        seen_groups = set()
+        for t in tracks:
+            if t.GetNetname() != n: continue
+            items = conn.GetConnectedItems(t)
+            # #251: group by item IDENTITY -- the old (type, x, y)
+            # key merged disconnected fragments that merely start
+            # at the same XY on different layers into one fragment
+            # and erased their cross-layer overlap.
+            gkey = frozenset(it.m_Uuid.AsString() for it in items)
+            if gkey in seen_groups: continue
+            seen_groups.add(gkey)
+            if any(it.Type() == pcbnew.PCB_PAD_T for it in items):
+                # #250: a pad-connected group's free ends are
+                # open ratsnest endpoints too.
+                dangling.extend(_dangling_ends(items, pads, layer_names))
+            else:
+                frags.append(items)
+        for items in frags:
+            endpoints.append(_copper_endpoint(items, pads, layer_names))
+        endpoints.extend(dangling)
+        endpoints.sort(key=lambda e: (e['x'], e['y'], e['text']))
+        total_eps = len(endpoints)
+        by_xy = {}
+        for e in endpoints:
+            by_xy.setdefault((e['x'], e['y']), []).append(e)
+        overlaps = []
+        for (x, y), es in sorted(by_xy.items()):
+            layers = sorted({e['layer'] for e in es if e.get('layer')})
+            if len(layers) >= 2 and (x, y) not in vias_by_net.get(n, set()):
+                overlaps.append({'x': x, 'y': y, 'layers': layers})
+        # #254(a): the cap trims the REPORTED list only -- it is
+        # applied after the overlap scan, so a pair sorted past
+        # the cap is still flagged above.
+        out[n] = {'endpoints': endpoints[:10], 'endpoints_total': total_eps, 'overlaps': overlaps[:5]}
+    return out
+
+
+def _pour_stranded(b, nets, layer_names):
+    # Section B (#246): pour-reachability diagnostic -- extends
+    # #116's starved_thermal COUNT with the per-pad WHY. For every
+    # pad inside a pour zone's outline, find the filled island it
+    # lands in on each of the zone's layers and count the pads of
+    # the net sharing that island; a pad that reaches no island
+    # holding >= 2 pads of its net is stranded (from there the
+    # pour cannot carry its net anywhere). Membership is
+    # containment first (#249): a solid-connected pad sits in
+    # the island's interior, far from any outline, and a
+    # distance-only test called it stranded. A thermal-relief
+    # pad is NOT contained (its centre sits in the relief hole
+    # the fill cuts around it), so it falls back to distance:
+    # the filled polygon stops a thermal gap short of the pad,
+    # and the pad belongs to the island when the island's edge
+    # comes within (pad half-diagonal + thermal gap + slack) of
+    # the pad centre. Report-only: nothing here feeds
+    # a verdict, an accept key or a routing decision. Returns
+    # (entries, total), or None when the board is too large for
+    # the census (the caller then omits the keys entirely).
+    zones = [z for z in b.Zones() if z.GetNetname() and not _is_rule_area(z)]
+    if not zones: return [], 0
+    if sum(len(nets.get(z.GetNetname()) or []) for z in zones) > 5000: return None
+    best = {}
+    order = []
+    for z in sorted(zones, key=lambda zz: (zz.GetNetname(), zz.GetZoneName() or '')):
+        net = z.GetNetname()
+        pads = sorted(nets.get(net) or [], key=lambda p: (p.GetParentFootprint().GetReference(), p.GetName(), mm(p.GetPosition().x), mm(p.GetPosition().y)))
+        if not pads: continue
+        try: gap = mm(z.GetThermalReliefGap())
+        except Exception: gap = 0.0
+        clr = mm(z.GetLocalClearance())
+        if clr <= 0: clr = board_clearance(b)
+        outline = z.Outline()
+        try: zlayers = list(z.GetLayerSet().CuStack())
+        except Exception: zlayers = [z.GetLayer()]
+        for L in zlayers:
+            polys = z.GetFilledPolysList(L)
+            islands = []
+            if polys is not None:
+                for ii in range(polys.OutlineCount()):
+                    sh = polys.Outline(ii)
+                    pts = [(mm(sh.CPoint(k).x), mm(sh.CPoint(k).y)) for k in range(sh.PointCount())]
+                    if len(pts) < 3: continue
+                    xs = [q[0] for q in pts]; ys = [q[1] for q in pts]
+                    islands.append({'oi': ii, 'pts': pts, 'bbox': (min(xs), min(ys), max(xs), max(ys))})
+            counts = {}
+            assign = {}
+            for p in pads:
+                if L not in set(p.GetLayerSet().CuStack()): continue
+                pt = p.GetPosition()
+                if not outline.Contains(pt): continue
+                cx, cy = mm(pt.x), mm(pt.y)
+                reach = 0.5 * math.hypot(mm(p.GetSize().x), mm(p.GetSize().y)) + gap + 0.3
+                hit = None
+                for ii, isl in enumerate(islands):
+                    if polys.Contains(pt, isl['oi']): hit = ii; break
+                if hit is None:
+                    for ii, isl in enumerate(islands):
+                        x0, y0, x1, y1 = isl['bbox']
+                        if not (x0 - reach <= cx <= x1 + reach and y0 - reach <= cy <= y1 + reach): continue
+                        pts = isl['pts']
+                        d = None
+                        for k in range(len(pts)):
+                            ax, ay = pts[k]; bx, by = pts[(k + 1) % len(pts)]
+                            if max(ax, bx) < cx - reach or min(ax, bx) > cx + reach: continue
+                            if max(ay, by) < cy - reach or min(ay, by) > cy + reach: continue
+                            dd = seg_pt(cx, cy, ax, ay, bx, by)
+                            if d is None or dd < d: d = dd
+                        if d is not None and d <= reach: hit = ii; break
+                assign[id(p)] = hit
+                if hit is not None: counts[hit] = counts.get(hit, 0) + 1
+            for p in pads:
+                if id(p) not in assign: continue
+                hit = assign[id(p)]
+                shared = counts.get(hit, 0) if hit is not None else 0
+                # #256: the record is keyed by pad IDENTITY.
+                # #254(c) keyed it by (ref, pad, net, position)
+                # to keep duplicate-ref pads apart, but the
+                # position came from cx, cy -- assigned only in
+                # the island-assignment loop above, so by here
+                # they held the LAST assigned pad's coordinates
+                # and every pad in the zone keyed at that one
+                # point: the same pad earned different keys in
+                # different zones (a good island elsewhere never
+                # cleared a bad record), and same-zone duplicate
+                # refs collapsed into one record anyway. The
+                # pad's UUID keys the same pad across zones and
+                # layers (the keying #252 uses in cmd_summary);
+                # on improvement the WHOLE record is replaced,
+                # so zone/layer/gap/clearance describe the
+                # island the count came from.
+                key = p.m_Uuid.AsString()
+                rec = {'ref': p.GetParentFootprint().GetReference(), 'pad': p.GetName(), 'net': net,
+                       'zone': z.GetZoneName() or '', 'layer': layer_names.get(L),
+                       'island_pads': shared,
+                       'thermal_gap_mm': round(gap, 3),
+                       'zone_clearance_mm': round(clr, 3)}
+                if key not in best:
+                    order.append(key)
+                    best[key] = rec
+                elif shared > best[key]['island_pads']:
+                    best[key] = rec
+    stranded = [best[k] for k in order if best[k]['island_pads'] < 2]
+    return stranded[:50], len(stranded)
+
+
+def _report_only_census(name, fn, *args):
+    # F1 part 2 (owner review on PR #328, refs #301): defence in
+    # depth for cmd_summary's REPORT-ONLY censuses. The #301 crash
+    # proved a reporting path can abort the whole summary; these
+    # censuses feed no gate count, so a failure must degrade to a
+    # recorded error, never an abort. Returns (value, None) on
+    # success and (None, {'error': '<Type>: <message>'}) on
+    # failure, logging the failure exactly once (stderr).
+    # Gate-critical counts (net components/splits, the layer
+    # census, DRC faults) are never computed through here -- they
+    # still fail loudly.
+    try:
+        return fn(*args), None
+    except Exception as e:
+        err = {'error': '%s: %s' % (type(e).__name__, e)}
+        print('cmd_summary: report-only census %s failed: %s' % (name, err['error']), file=sys.stderr)
+        return None, err
+
+
+def _kernel_status():
+    if astar_kernel is None: return {'search': 'python', 'stamp': 'python', 'reason': 'module missing'}
+    return astar_kernel.status()
+
 def cmd_summary(board_path, fast=False):
     b = pcbnew.LoadBoard(board_path)
     refill(b)
@@ -207,21 +568,39 @@ def cmd_summary(board_path, fast=False):
             if not n: continue
             nets.setdefault(n, []).append(p)
     result = []
+    _clusters = {}
     for n, pads in sorted(nets.items()):
         # component counting: pads sharing a connectivity cluster
+        # (Section B #247: cluster members are also recorded so a
+        # split net's endpoints can be resolved below -- the count
+        # itself is computed exactly as before.)
         seen = []
+        members = []
         comp = 0
-        pad_ids = set()
         for p in pads:
             items = conn.GetConnectedItems(p)
             ids = set()
             for it in items:
                 if it.Type() == pcbnew.PCB_PAD_T:
-                    ids.add((round(mm(it.GetPosition().x), 2), round(mm(it.GetPosition().y), 2)))
-            key = (round(mm(p.GetPosition().x), 2), round(mm(p.GetPosition().y), 2))
-            if not any(key in s for s in seen):
+                    ids.add(it.m_Uuid.AsString())
+            # #252: cluster by pad IDENTITY, not position -- two
+            # unconnected opposite-side pads at the same (x, y)
+            # used to merge into one component on the position
+            # key alone, hiding the split. The connectivity
+            # engine returns the whole component for each pad,
+            # so identity keying keeps every genuinely connected
+            # pad in a single cluster.
+            key = p.m_Uuid.AsString()
+            hit = None
+            for ci, s in enumerate(seen):
+                if key in s: hit = ci; break
+            if hit is None:
                 comp += 1
                 seen.append(ids)
+                members.append([p])
+            else:
+                members[hit].append(p)
+        _clusters[n] = members
         result.append({'net': n, 'pads': len(pads), 'components': comp})
     tracks = list(b.GetTracks())
     # v1.11.5 (#119): lock/free-via census -- the pipeline's gate compares the
@@ -275,7 +654,23 @@ def cmd_summary(board_path, fast=False):
             if _zl in _lidx:
                 pour_layers.setdefault(_zn, set()).add(copper_layers[_lidx[_zl]])
     pour_layers = {k: sorted(v) for k, v in pour_layers.items()}
-    via_on_pad = _via_on_pad_census(b, tracks)
+    # F1 part 2 (owner review on PR #328, refs #301): the three
+    # report-only censuses run guarded -- a failure records
+    # {'error': ...} and the summary still completes. via_on_pad's
+    # own slot carries the error dict; pour_stranded/split_details
+    # record theirs under pour_stranded_error/split_details_error
+    # below (their value slots are list/per-net shaped and are
+    # consumed as such by the gate). Gate-critical counts above
+    # and below stay unwrapped.
+    via_on_pad, _vop_err = _report_only_census('via_on_pad', _via_on_pad_census, b, tracks)
+    if _vop_err is not None: via_on_pad = _vop_err
+    _ps, _ps_err = _report_only_census('pour_stranded', _pour_stranded, b, nets, {lid: copper_layers[k] for lid, k in _lidx.items()})  # Section B (#246): report-only stranded-pad census
+    _sd, _sd_err = _report_only_census('split_details', _split_details, b, conn, nets, _clusters, tracks, {lid: copper_layers[k] for lid, k in _lidx.items()})  # Section B (#247): report-only split endpoints
+    if _sd is None: _sd = {}
+    for _entry in result:
+        _d = _sd.get(_entry['net'])
+        if _d:
+            _entry['split_endpoints'] = _d['endpoints']; _entry['split_endpoints_total'] = _d['endpoints_total']; _entry['split_overlaps'] = _d['overlaps']
     # v1.12 (#63): the gate's skeleton census -- foreign copper in
     # reserved corridors, counted by the pipeline as router-added
     # faults. Only when the run turned the reservation on; the keys
@@ -293,8 +688,11 @@ def cmd_summary(board_path, fast=False):
                 'vias': len([t for t in tracks if t.Type() == pcbnew.PCB_VIA_T]),
                 'wirelength_mm': round(sum(mm(t.GetLength()) for t in tracks if t.Type() != pcbnew.PCB_VIA_T), 1),
                 'tracks_by_layer': tracks_by_layer, 'track_length_by_layer': {k: round(v, 1) for k, v in track_length_by_layer.items()}, 'tracks_by_layer_net': tracks_by_layer_net, 'pour_layers': pour_layers,
-                'footprints': len(list(b.GetFootprints())), 'locked_items': locked_items, 'free_vias': free_vias, 'via_on_pad': via_on_pad}
+                'footprints': len(list(b.GetFootprints())), 'locked_items': locked_items, 'free_vias': free_vias, 'via_on_pad': via_on_pad, 'native_kernel': _kernel_status()}
         if _sk_items is not None: _res['skeleton_intrusions'] = _sk_items; _res['skeleton_intrusion_mm'] = _sk_mm
+        if _ps is not None: _res['pour_stranded'] = _ps[0]; _res['pour_stranded_total'] = _ps[1]
+        if _ps_err is not None: _res['pour_stranded_error'] = _ps_err
+        if _sd_err is not None: _res['split_details_error'] = _sd_err
         return _res
     # v1.2.2 congestion features (for the strategy dataset): ratsnest
     # MST crossings between different nets + RUDY peak/p95 of net
@@ -346,8 +744,11 @@ def cmd_summary(board_path, fast=False):
             'vias': len([t for t in tracks if t.Type() == pcbnew.PCB_VIA_T]),
             'wirelength_mm': round(sum(mm(t.GetLength()) for t in tracks if t.Type() != pcbnew.PCB_VIA_T), 1),
             'tracks_by_layer': tracks_by_layer, 'track_length_by_layer': {k: round(v, 1) for k, v in track_length_by_layer.items()}, 'tracks_by_layer_net': tracks_by_layer_net, 'pour_layers': pour_layers,
-            'footprints': len(list(b.GetFootprints())), 'locked_items': locked_items, 'free_vias': free_vias, 'via_on_pad': via_on_pad}
+            'footprints': len(list(b.GetFootprints())), 'locked_items': locked_items, 'free_vias': free_vias, 'via_on_pad': via_on_pad, 'native_kernel': _kernel_status()}
     if _sk_items is not None: _res['skeleton_intrusions'] = _sk_items; _res['skeleton_intrusion_mm'] = _sk_mm
+    if _ps is not None: _res['pour_stranded'] = _ps[0]; _res['pour_stranded_total'] = _ps[1]
+    if _ps_err is not None: _res['pour_stranded_error'] = _ps_err
+    if _sd_err is not None: _res['split_details_error'] = _sd_err
     return _res
 
 # ---------------------------------------------------------------- fix_violations (#155)
@@ -391,7 +792,7 @@ def _restore_key(b, key):
         t.SetStart(pcbnew.VECTOR2I(x1, y1)); t.SetEnd(pcbnew.VECTOR2I(x2, y2))
         t.SetWidth(wdt); t.SetLayer(lay); t.SetNetCode(code); b.Add(t)
 
-def _fix_one_violation(b, net, x, y, radius=3.0):
+def _fix_one_violation(b, net, x, y, radius=3.0, keep_widths=False):
     # P2.1b (#155): rip ONLY `net`'s copper within `radius` of the
     # fault point (+-3 mm per plan.md) and re-close the net with the
     # exact-checked bridge planner. True = the rip stood; False =
@@ -422,6 +823,14 @@ def _fix_one_violation(b, net, x, y, radius=3.0):
         elif seg_pt(x, y, mm(t.GetStart().x), mm(t.GetStart().y), mm(t.GetEnd().x), mm(t.GetEnd().y)) < radius + mm(t.GetWidth()) / 2:
             rip.append(t)
     if not rip: return False
+    tw = net_class_width(b, net, W_TRACK); vd, vdr = net_class_via(b, net)
+    if keep_widths:
+        # (#321): the ripped copper may be the user's. Close at least
+        # as wide as it was; if that does not fit, the rip rolls back.
+        for t in rip:
+            if t.Type() == pcbnew.PCB_VIA_T:
+                if mm(t.GetWidth(pcbnew.F_Cu)) > vd: vd, vdr = mm(t.GetWidth(pcbnew.F_Cu)), mm(t.GetDrillValue())
+            else: tw = max(tw, mm(t.GetWidth()))
     saved = [_track_key(t) for t in rip]
     for t in rip: b.RemoveNative(t)
     # Vias of the net inside the window that the rip left dangling
@@ -441,11 +850,10 @@ def _fix_one_violation(b, net, x, y, radius=3.0):
     now = len(_pad_clusters(b, conn, net)[1])
     rounds = 0
     while now > before and rounds < 4:
-        plan = _bridge_plan(b, net, before)
+        plan = _bridge_plan(b, net, before, sizes=(tw, vd, vdr))
         if not plan: break
         segs, vias = plan
         if not segs and not vias: break
-        tw = net_class_width(b, net, W_TRACK); vd, vdr = net_class_via(b, net)
         for (li, x1, y1, x2, y2) in segs:
             drawn.append(_track_key(add_seg(b, nets, net, li, x1, y1, x2, y2, tw)))  # (#195): key the item add_seg actually created -- the hand-built tuple desyncs silently if its defaults ever change, and rollback would leave drawn copper behind
         for (vx, vy) in vias:
@@ -463,23 +871,316 @@ def _fix_one_violation(b, net, x, y, radius=3.0):
         return False
     return True
 
-def cmd_fix_violations(board_path, out_path, faults):
+# (#165): the DRC classes the pipeline gate counts as faults.
+# Mirrors pipeline.FAULT_CLASSES -- keep in step; the worker cannot
+# import the pipeline (the pipeline imports the worker).
+FAULT_CLASSES = ('shorting_items', 'clearance', 'items_not_allowed',
+                 'tracks_crossing', 'hole_clearance', 'hole_to_hole',
+                 'copper_edge_clearance', 'annular_width', 'via_diameter',
+                 'drill_out_of_range', 'track_width', 'solder_mask_bridge',
+                 'track_dangling', 'via_dangling', 'copper_sliver')
+
+def cmd_size_census(board_path):
+    # #334: how many vias and holes are smaller than the board allows,
+    # counted from the board itself, for when KiCad's report stops at
+    # its limit. The same tests as KiCad's via_diameter and
+    # drill_out_of_range checks: a via's narrowest copper against the
+    # minimum via size, every via drill and pad hole against the
+    # minimum hole (microvias against their own diameter minimum; a
+    # small microvia drill is a different DRC type). Custom rules on
+    # these sizes are not evaluated here: then there is no exact
+    # count and the caller treats the type as unknown.
+    dru = os.path.splitext(board_path)[0] + '.kicad_dru'
+    if os.path.exists(dru):
+        with open(dru, encoding='utf-8', errors='replace') as f: text = f.read()
+        if 'via_diameter' in text or 'hole_size' in text: return {'status': 'custom_rules'}
+    b = pcbnew.LoadBoard(board_path)
+    ds = b.GetDesignSettings()
+    small = holes = 0
+    for t in b.GetTracks():
+        if t.Type() != pcbnew.PCB_VIA_T: continue
+        micro = t.GetViaType() == pcbnew.VIATYPE_MICROVIA
+        width = min(t.GetWidth(l) for l in (t.TopLayer(), t.BottomLayer()))
+        if width < (ds.m_MicroViasMinSize if micro else ds.m_ViasMinSize): small += 1
+        if not micro and t.GetDrillValue() < ds.m_MinThroughDrill: holes += 1
+    for fp in b.GetFootprints():
+        for pad in fp.Pads():
+            d = pad.GetDrillSize(); d = min(d.x, d.y)
+            if 0 < d < ds.m_MinThroughDrill: holes += 1
+    return {'status': 'ok', 'via_diameter': small, 'drill_out_of_range': holes}
+
+def _size_census_child(board_file, timeout):
+    # In its own process: a second LoadBoard here could switch the
+    # project settings under the board being edited.
+    res, _err = _worker_child([sys.executable, os.path.abspath(__file__), 'size_census', '--board', board_file, '--result', board_file + '.sizes.json'], board_file + '.sizes.json', timeout)
+    return res if (res or {}).get('status') == 'ok' else {}
+
+def _drc_fault_census(board_file, kicad_cli, timeout=900):
+    # (#165): the stage's own fault detection, run per fault attempt
+    # so a fix is only allowed to stand when the recount does not
+    # regress. Same detector and classes as the pipeline's
+    # _drc_fault_items (kicad-cli DRC on the refilled board, item-
+    # level FAULT_CLASSES violations).
+    # #316: the SAME census JSON also carries the connectivity the
+    # pipeline's aggregate gate checks -- the unconnected_items
+    # total and its all-Zone subset (pour splits), classified the
+    # way pipeline._drc_measure classifies them -- so a fix that
+    # cuts another net's pour neck is caught per fault from this
+    # one run instead of sinking the whole stage at the gate.
+    # Returns {'faults': n, 'unconnected': u, 'pour_unconnected': p}.
+    import subprocess
+    jp = board_file + '.drc.json'
+    p = subprocess.run([kicad_cli, 'pcb', 'drc', '--refill-zones',
+                        '--format', 'json', '--output', jp, board_file],
+                       capture_output=True, encoding='utf-8', errors='replace', timeout=timeout, **_spawn_kwargs())
+    if p.returncode != 0 or not os.path.exists(jp):
+        raise RuntimeError('kicad-cli DRC (fault census) failed (rc=%s) on %s: %s' % (p.returncode, os.path.basename(board_file), (p.stderr or '')[-300:]))
+    doc = json.load(open(jp))
+    n = 0; kinds = {}
+    for v in doc.get('violations') or []:
+        t = v.get('type') or ''
+        if t in FAULT_CLASSES:
+            kinds[t] = kinds.get(t, 0) + 1
+            if v.get('items') or []: n += 1
+    uncs = doc.get('unconnected_items') or []
+    pour = 0
+    for u in uncs:
+        items = u.get('items') or []
+        if items and all(str(it.get('description', '')).split(' ', 1)[0] == 'Zone' for it in items): pour += 1
+    if uncs: kinds['unconnected_items'] = len(uncs)
+    out = {'faults': n, 'unconnected': len(uncs), 'pour_unconnected': pour}
+    if any(t in drc_caps.COUNTABLE for t in drc_caps.capped_types(kinds)):
+        listed = dict(kinds)
+        kinds, used = drc_caps.use_exact(kinds, _size_census_child(board_file, min(timeout, 300)))
+        out['faults'] += sum(kinds[t] - listed[t] for t in used)
+        for t in used: kinds.pop(t)  # counted exactly, so no longer a minimum
+    capped = drc_caps.capped_types(kinds)
+    if capped: out['capped'] = capped  # #334: these counts are minimums
+    return out
+
+def _census_no_worse(after, before):
+    # #334: a count at KiCad's report limit cannot show that a fix
+    # added nothing, so such a fix does not stand.
+    return (after['faults'] <= before['faults']
+            and after['unconnected'] <= before['unconnected']
+            and after['pour_unconnected'] <= before['pour_unconnected']
+            and not after.get('capped'))
+
+def _census_count(board_file, kicad_cli, timeout=900):
+    # (#307): the census as a value, not an exception: returns
+    # (census, None, False) on success, or (None, reason, timed_out)
+    # when the census itself failed -- a non-zero kicad-cli exit or
+    # missing/malformed report (RuntimeError / ValueError out of
+    # _drc_fault_census), or its wall clock (TimeoutExpired; 900 s
+    # by default, the stage budget when #316's budget is running).
+    # The caller fails only the fault being verified, never the
+    # whole stage.
+    import subprocess
+    try:
+        return _drc_fault_census(board_file, kicad_cli, timeout), None, False
+    except subprocess.TimeoutExpired as e:
+        return None, 'census timed out after %s s' % (e.timeout,), True
+    except Exception as e:
+        return None, '%s: %s' % (type(e).__name__, e), False
+
+def _snapshot_tracks(b):
+    # (#165): whole-board track/via state as a _track_key multiset --
+    # the per-fault snapshot. pcbnew exposes no BOARD copy, and the
+    # key multiset is the codebase's own rollback identity (#187 made
+    # the keys bit-exact for exactly this). A fault attempt mutates
+    # only tracks/vias (rip + bridge draws) plus zone fills, which
+    # are derived geometry the refill regenerates.
+    counts = {}
+    for t in b.GetTracks():
+        k = _track_key(t); counts[k] = counts.get(k, 0) + 1
+    return counts
+
+def _rollback_to_snapshot(b, snap):
+    # (#165): undo one fault attempt: remove items the attempt added
+    # (keys in surplus over the snapshot), restore items it removed
+    # (keys in deficit), then refill so zone fills match the restored
+    # copper again.
+    want = dict(snap)
+    for t in list(b.GetTracks()):
+        k = _track_key(t)
+        if want.get(k): want[k] -= 1
+        else: b.RemoveNative(t)
+    have = {}
+    for t in b.GetTracks():
+        k = _track_key(t); have[k] = have.get(k, 0) + 1
+    for k, n in snap.items():
+        for _i in range(n - have.get(k, 0)): _restore_key(b, k)
+    if list(b.Zones()): refill(b)
+
+def _stage_census_sidecars(src_board, census_file):
+    # #316: KiCad reads netclasses from <board>.kicad_pro and custom
+    # rules from <board>.kicad_dru beside the board under test. The
+    # census copies live in a temp dir under their own names, so
+    # without staging the census judged under default rules while
+    # the pipeline gate (which reads the run's staged copies) judged
+    # under the project's -- a fix could stand in the census and
+    # fail the gate. Stage the source board's project files beside
+    # each census file (the cmd_krt_route pattern). Absent files
+    # stage nothing: the census then judges as it did before.
+    import shutil
+    src_stem = os.path.splitext(src_board)[0]
+    dst_stem = os.path.splitext(census_file)[0]
+    for ext in ('.kicad_pro', '.kicad_dru'):
+        src = src_stem + ext
+        if os.path.exists(src): shutil.copy(src, dst_stem + ext)
+
+def _stage_census_timeout(t0, budget):
+    # #316: a census never outlives the stage budget containing it
+    # (900 s of its own when no budget is running).
+    import time
+    if budget is None: return 900
+    return max(1.0, min(900.0, budget - (time.monotonic() - t0)))
+
+def cmd_fix_violations(board_path, out_path, faults, kicad_cli='kicad-cli', budget=None, deadline=None, keep_widths=False):
     # faults: [{type, x, y, nets: [candidate offender nets, in
     # order]}] -- the router-added faults from the pipeline's base
     # diff (#155). Each fault is attempted per candidate net until
     # one rip+reclose stands.
+    # #165 (Option B, owner ruling 2026-11-29): a standing fix used
+    # to be believed unconditionally, so one fault's regression hid
+    # inside the batch's net-negative gate pass (masking) or sank
+    # every good fix with it (all-or-nothing). Now each fault is
+    # transactional: snapshot the board's track state before the
+    # fault, recount the board's DRC faults after a standing
+    # attempt, and roll back just that fault when the recount
+    # regresses. The per-fault outcomes (with before/after counts)
+    # ride the result into the run ledger; the pipeline's aggregate
+    # gate stays as the backstop.
+    # #307: a census failure (kicad-cli error, malformed report or
+    # its 900 s wall clock) is a failed attempt for that fault
+    # only -- roll back, record census_error, continue the batch;
+    # a census timeout also reports timeout_hit /
+    # timeout_children ['fix_census'] so the pipeline labels the
+    # run non-deterministic through the #269/#302 channel.
+    # #316: three census-honesty fixes on top. (1) The census files
+    # are staged with the source board's .kicad_pro / .kicad_dru
+    # beside them (_stage_census_sidecars), so the recount judges
+    # under the project's own rules, as the gate does. (2) A standing
+    # attempt must also not grow the census's unconnected items or
+    # pour splits (read from the same census JSON) -- the per-fault
+    # form of the aggregate gate's connectivity terms, so one fix
+    # can no longer pass per fault and sink the batch in aggregate.
+    # (3) `budget` (seconds; the pipeline passes the worker timeout
+    # minus a reserve) bounds the whole stage: once exhausted, no
+    # further fault is attempted, the fixes already standing are
+    # saved, the un-attempted faults are recorded 'not_attempted',
+    # and the result carries budget_exhausted plus the #307 timeout
+    # labelling (child 'fix_budget') -- where a kill at the worker
+    # timeout would have discarded everything, unlabelled.
+    # `deadline` (an absolute monotonic end time) is the shared
+    # form main() passes: computed once for the whole worker call,
+    # it is converted below to the budget remaining at entry, so
+    # a _with_yield retry measures against the same end time
+    # instead of restarting the clock (owner hold on PR #355).
+    import shutil, tempfile, time
+    t0 = time.monotonic()  # #316: the stage budget clock starts at entry
+    if deadline is not None:
+        # #316 (owner hold, PR #355): a shared end time governs the
+        # whole worker call -- convert it to the budget remaining
+        # at this entry, so the checks and census caps below
+        # measure against the same end time on a yield retry as on
+        # the first call, never a fresh full budget.
+        budget = deadline - t0
     b = pcbnew.LoadBoard(board_path); refill(b)
-    fixed, failed = [], []
-    for f in faults:
-        ok = None
-        for net in (f.get('nets') or []):
-            if _fix_one_violation(b, net, float(f['x']), float(f['y'])):
-                ok = net; break
-        rec = {'type': f.get('type'), 'x': f.get('x'), 'y': f.get('y'), 'net': ok or (f.get('nets') or [None])[0]}
-        (fixed if ok else failed).append(rec)
+    fixed, failed, outcomes = [], [], []
+    timeout_hit = False  # #307: any census wall-clock timeout in this call
+    timeout_children = []  # #316: 'fix_census' (#307) and/or 'fix_budget'
+    budget_exhausted = False
+    tmpd = tempfile.mkdtemp(prefix='fix165-')
+    try:
+        for fi, f in enumerate(faults):
+            if budget is not None and time.monotonic() - t0 >= budget:
+                # #316: stop attempting; what stands is saved below.
+                budget_exhausted = True
+                for f2 in faults[fi:]:
+                    rec2 = {'type': f2.get('type'), 'x': f2.get('x'), 'y': f2.get('y'), 'net': (f2.get('nets') or [None])[0]}
+                    failed.append(rec2)
+                    outcomes.append({'type': f2.get('type'), 'x': f2.get('x'), 'y': f2.get('y'), 'net': rec2['net'],
+                                     'outcome': 'not_attempted', 'attempts': []})
+                break
+            x, y = float(f['x']), float(f['y'])
+            snap = _snapshot_tracks(b)
+            before_file = os.path.join(tmpd, 'fault-%03d-before.kicad_pcb' % fi)
+            after_file = os.path.join(tmpd, 'fault-%03d-after.kicad_pcb' % fi)
+            pcbnew.SaveBoard(before_file, b)  # the pre-fault state, for the census if an attempt stands
+            _stage_census_sidecars(board_path, before_file)  # #316: judge under the project's own rules
+            census_before = None  # lazy: the census DRC runs only when an attempt stands
+            attempts = []
+            ok = None
+            for net in (f.get('nets') or []):
+                if not _fix_one_violation(b, net, x, y, keep_widths=keep_widths):
+                    attempts.append({'net': net, 'outcome': 'failed', 'faults_before': None, 'faults_after': None, 'unconnected_before': None, 'unconnected_after': None, 'pour_before': None, 'pour_after': None})
+                    continue
+                if census_before is None:
+                    census_before, cerr, ctmo = _census_count(before_file, kicad_cli, _stage_census_timeout(t0, budget))
+                    if cerr is not None:
+                        # #307: the pre-fault census failed, so this
+                        # standing attempt cannot be verified -- roll
+                        # it back and fail THIS fault only; verified
+                        # fixes from earlier faults (and the rest of
+                        # the batch) are untouched.
+                        if ctmo:
+                            timeout_hit = True; timeout_children.append('fix_census')
+                        _rollback_to_snapshot(b, snap)
+                        attempts.append({'net': net, 'outcome': 'census_error', 'reason': cerr, 'faults_before': None, 'faults_after': None, 'unconnected_before': None, 'unconnected_after': None, 'pour_before': None, 'pour_after': None})
+                        break
+                pcbnew.SaveBoard(after_file, b)
+                _stage_census_sidecars(board_path, after_file)  # #316: the recount judges under the same rules
+                census_after, cerr, ctmo = _census_count(after_file, kicad_cli, _stage_census_timeout(t0, budget))
+                if cerr is not None:
+                    # #307: same treatment for the post-attempt census.
+                    if ctmo:
+                        timeout_hit = True; timeout_children.append('fix_census')
+                    _rollback_to_snapshot(b, snap)
+                    attempts.append({'net': net, 'outcome': 'census_error', 'reason': cerr, 'faults_before': census_before['faults'], 'faults_after': None, 'unconnected_before': census_before['unconnected'], 'unconnected_after': None, 'pour_before': census_before['pour_unconnected'], 'pour_after': None})
+                    break
+                att = {'net': net, 'faults_before': census_before['faults'], 'faults_after': census_after['faults'],
+                       'unconnected_before': census_before['unconnected'], 'unconnected_after': census_after['unconnected'],
+                       'pour_before': census_before['pour_unconnected'], 'pour_after': census_after['pour_unconnected']}
+                if _census_no_worse(census_after, census_before):
+                    att['outcome'] = 'fixed'
+                    attempts.append(att)
+                    ok = net; break
+                _rollback_to_snapshot(b, snap)
+                att['outcome'] = 'rolled_back'
+                if census_after['faults'] <= census_before['faults']:
+                    # #316: the fault count held -- the connectivity
+                    # terms are what regressed; name which.
+                    if census_after['unconnected'] > census_before['unconnected']:
+                        att['reason'] = 'unconnected grew %d -> %d' % (census_before['unconnected'], census_after['unconnected'])
+                    elif census_after['pour_unconnected'] > census_before['pour_unconnected']:
+                        att['reason'] = 'pour splits grew %d -> %d' % (census_before['pour_unconnected'], census_after['pour_unconnected'])
+                    elif census_after.get('capped'):
+                        att['reason'] = "%s at KiCad's report limit" % ', '.join(census_after['capped'])  # #334
+                attempts.append(att)
+            for a in attempts:
+                if a['faults_before'] is None and census_before is not None:
+                    a['faults_before'] = census_before['faults']
+                    a['unconnected_before'] = census_before['unconnected']
+                    a['pour_before'] = census_before['pour_unconnected']
+            rec = {'type': f.get('type'), 'x': f.get('x'), 'y': f.get('y'), 'net': ok or (f.get('nets') or [None])[0]}
+            (fixed if ok else failed).append(rec)
+            outcomes.append({'type': f.get('type'), 'x': f.get('x'), 'y': f.get('y'), 'net': rec['net'],
+                             'outcome': 'fixed' if ok else ('census_error' if any(a['outcome'] == 'census_error' for a in attempts) else ('rolled_back' if any(a['outcome'] == 'rolled_back' for a in attempts) else 'failed')),
+                             'attempts': attempts})
+    finally:
+        shutil.rmtree(tmpd, ignore_errors=True)
     if fixed:
         refill(b); pcbnew.SaveBoard(out_path, b)
-    return {'status': 'ok' if fixed else 'none', 'fixed': fixed, 'failed': failed}
+    res = {'status': 'ok' if fixed else 'none', 'fixed': fixed, 'failed': failed, 'fault_outcomes': outcomes}
+    if budget_exhausted:
+        # #316: the stage stopped on its budget -- a timing-shaped
+        # outcome, so it rides the #307 labelling channel too.
+        res['budget_exhausted'] = True
+        timeout_hit = True; timeout_children.append('fix_budget')
+    if timeout_hit:
+        res['timeout_hit'] = True; res['timeout_children'] = sorted(set(timeout_children))  # #307: the pipeline labels the run non-deterministic (#302 flag, never deadline_hit)
+    return res
 
 # ---------------------------------------------------------------- skeleton
 def cmd_skeleton(board_path):
@@ -506,8 +1207,8 @@ def cmd_skeleton(board_path):
             ids = set()
             for it in conn.GetConnectedItems(p):
                 if it.Type() == pcbnew.PCB_PAD_T:
-                    ids.add((round(mm(it.GetPosition().x), 2), round(mm(it.GetPosition().y), 2)))
-            key = (round(mm(p.GetPosition().x), 2), round(mm(p.GetPosition().y), 2))
+                    ids.add(it.m_Uuid.AsString())  # #267: identity, not rounded position
+            key = p.m_Uuid.AsString()
             if not any(key in s for s in seen):
                 comp += 1; seen.append(ids)
         comp_cache[net] = comp
@@ -656,7 +1357,12 @@ def pour_skeletons(b):
     zone_nets = set()
     for z in b.Zones():
         if not z.GetIsRuleArea() and z.GetNetname(): zone_nets.add(z.GetNetname())
-    via_sig = tuple(sorted((t.GetNetCode(), t.GetPosition().x, t.GetPosition().y)
+    # #227: the span rides the signature too -- the tree consumes
+    # each via through IsOnLayer(lay), which the span decides, so
+    # a span-only rework (through -> blind, same net/position/
+    # count) changes the tree while the #186 tuple stood still.
+    via_sig = tuple(sorted((t.GetNetCode(), t.GetPosition().x, t.GetPosition().y,
+                            t.TopLayer(), t.BottomLayer())
                            for t in b.GetTracks()
                            if t.Type() == pcbnew.PCB_VIA_T and t.GetNetname() in zone_nets))
     hit = _SKEL_CACHE.get(key)
@@ -978,6 +1684,16 @@ class Grid:
                         if d < self.via_r: via_block[j, i] = True
 
     def build(self, ignore_nets, target=None):
+        # #259 phase 2: native rasteriser when available -- byte-
+        # identical output (tests/test_stamp_grid.py); any problem
+        # falls back to the Python loops below, unchanged.
+        if astar_kernel is not None:
+            stamped = astar_kernel.try_stamp(self, ignore_nets, target, SKELETON_ON, PITCH)
+            if stamped is not None:
+                # (#322): the native code knows nothing of HV and quiet
+                # keepouts; without this every leg routes through them.
+                self._stamp_domains(stamped[0], stamped[1], target)
+                return stamped
         NX, NY, X0, Y0 = self.NX, self.NY, self.X0, self.Y0
         gx, gy = self.gx, self.gy
         blocked = np.zeros((self.nl, NY, NX), dtype=bool)
@@ -1110,6 +1826,21 @@ class Grid:
         # every reachable cell first.
         goalset = {(l, gi[1], gi[0]) for l in goal_layers if l in allowed and not blocked[l, gi[1], gi[0]]}
         if not starts or not goalset: return None, None
+        # P2.7b (#248): native kernel first when available -- it
+        # replicates this search exactly (path identity proven in
+        # tests/test_astar_kernel.py). try_search returns None only
+        # when the kernel is unavailable or errored, and the Python
+        # search below then runs unchanged; (None, None) from the
+        # kernel is a definitive no-path, as here.
+        if astar_kernel is not None:
+            kres = astar_kernel.try_search(
+                blocked, via_block, starts, sorted(goalset), gi[1], gi[0],
+                [1.0 if l in extra else self._lfac[l] for l in range(self.nl)],
+                allowed, max_pops)
+            if kres is not None:
+                kpath, kdist = kres
+                if kpath is None: return None, None
+                return self._astar_simplify(kpath), kdist
         dist = {s: 0.0 for s in starts}; prev = {}
         def _h(j, i):
             dx, dy = abs(i - gi[0]), abs(j - gi[1])
@@ -1146,6 +1877,12 @@ class Grid:
         path = [found]
         while path[-1] in prev: path.append(prev[path[-1]])
         path = path[::-1]
+        return self._astar_simplify(path), dist[found]
+
+    def _astar_simplify(self, path):
+        # Shared tail of astar and of the P2.7b kernel path: grid
+        # nodes -> rounded mm points, collinear same-layer middle
+        # points dropped (a layer change always keeps its point).
         pts = [(p[0], round(float(self.gx[p[2]]), 2), round(float(self.gy[p[1]]), 2)) for p in path]
         simp = [pts[0]]
         for a, bp, c in zip(pts, pts[1:], pts[2:]):
@@ -1153,7 +1890,7 @@ class Grid:
             v1 = (bp[1] - a[1], bp[2] - a[2]); v2 = (c[1] - bp[1], c[2] - bp[2])
             if abs(v1[0] * v2[1] - v1[1] * v2[0]) > 1e-9: simp.append(bp)
         simp.append(pts[-1])
-        return simp, dist[found]
+        return simp
 
     def build_owners(self, ignore_nets, target):
         # v1.3.1 phase (b): like build(), but foreign TRACK/VIA copper
@@ -1443,10 +2180,16 @@ def _pad_clusters(b, conn, netname):
             if p.IsOnLayer(pcbnew.B_Cu): layers.add(nl - 1)
             if p.GetDrillSize().x > 0: layers = set(range(nl))
             pads.append((fp.GetReference() + '.' + p.GetNumber(), mm(p.GetPosition().x), mm(p.GetPosition().y), layers, p))
+    # #267: cluster identity is pad IDENTITY (m_Uuid), as #252 made
+    # it in cmd_summary -- the old sets held (round(x,2), round(y,2))
+    # position keys, so two unconnected opposite-side pads at
+    # identical XY (back-to-back SMD) collapsed into one cluster and
+    # the finisher called the net connected while the gate counted
+    # it split.
     clusters = []
     for (name, x, y, layers, p) in pads:
-        ids = set((round(mm(it.GetPosition().x), 2), round(mm(it.GetPosition().y), 2)) for it in conn.GetConnectedItems(p) if it.Type() == pcbnew.PCB_PAD_T)
-        key = (round(x, 2), round(y, 2))
+        ids = set(it.m_Uuid.AsString() for it in conn.GetConnectedItems(p) if it.Type() == pcbnew.PCB_PAD_T)
+        key = p.m_Uuid.AsString()
         if not any(key in cs for cs in clusters): clusters.append(ids)
     return pads, clusters
 
@@ -1454,10 +2197,14 @@ def _ncomp(b, conn, netname):
     return len(_pad_clusters(b, conn, netname)[1])
 
 def _comp_of(pads, clusters):
+    # #267: keyed by pad UUID, matching _pad_clusters -- the old map
+    # was keyed by pad NAME and matched by rounded position, which
+    # collapsed both coincident pads (this issue) and pads sharing
+    # a REF.NUMBER (#263). Every pad now maps by its own identity.
     m = {}
     for (name, x, y, layers, p) in pads:
         for ci, cs in enumerate(clusters):
-            if (round(x, 2), round(y, 2)) in cs: m[name] = ci; break
+            if p.m_Uuid.AsString() in cs: m[p.m_Uuid.AsString()] = ci; break
     return m
 
 def _stamp_inner_via_blocks(b, via_block, grid, ignore):
@@ -1531,7 +2278,7 @@ def _bridge_candidates(b, conn, net):
         if _pkey(sp, gp) not in seenp: cand.append((sp, gp))
     return cand
 
-def _bridge_plan(b, net, before, margins=(12, 20)):
+def _bridge_plan(b, net, before, margins=(12, 20), sizes=None):
     # Plan-only twin of the v1.6 bridge loop inside _finish_attempt:
     # same candidate pairs, window escalation, bump ladder and
     # keepbacks, but returns (segs, vias) for ONE fragment merge
@@ -1542,7 +2289,7 @@ def _bridge_plan(b, net, before, margins=(12, 20)):
     if len(clusters) <= before: return ([], [])
     cand = _bridge_candidates(b, conn, net)
     if not cand: return None
-    bw = net_class_width(b, net, W_TRACK); vd, vdr = net_class_via(b, net)
+    bw, vd, vdr = sizes or ((net_class_width(b, net, W_TRACK),) + tuple(net_class_via(b, net)))
     for (S, Gp) in cand:
         for margin in margins:
             win = (min(S[1], Gp[1]) - margin, max(S[1], Gp[1]) + margin, min(S[2], Gp[2]) - margin, max(S[2], Gp[2]) + margin)
@@ -1752,22 +2499,46 @@ def _finish_attempt(board_path, out_path, net, A, Bp, simp, victims, window):
     pcbnew.SaveBoard(out_path, b)
     return {'status': 'routed', 'net': net, 'from': A[0], 'to': Bp[0], 'displaced_nets': list(victims)}
 
-def _plan_attempts(board_path, net):
+# #262 P-C (Phase 1 item 5): cutset self-verification budget --
+# the soft-grid cutset search may propose at most this many victim
+# sets per plan, each verified on the hard grid before the next is
+# generated; a tried set's victims are escalated by this phi so
+# the next proposal is a genuinely alternate set.
+CUTSET_MAX_TRIES = 3
+CUTSET_PHI_ESCALATION = 100000.0
+
+
+def _plan_attempts(board_path, net, diag=None):
     # Probe one board state and return (A, Bp, attempts): the closest
     # cross-cluster pad pair and the ordered victim tuples to try.
     # Read-only (load + refill + grid plans); safe to call per round.
+    # #262: diag (optional dict) records why planning ended the way
+    # it did, for the ilp_repair failure taxonomy; writes only, no
+    # behaviour change for any caller.
     b0 = pcbnew.LoadBoard(board_path); refill(b0)
     conn0 = b0.GetConnectivity(); conn0.Build(b0)
     pads0, clusters0 = _pad_clusters(b0, conn0, net)
+    if diag is not None:
+        diag['pads'] = len(pads0); diag['clusters'] = len(clusters0)
     if len(pads0) < 2 or len(clusters0) <= 1:
+        if diag is not None:
+            diag['plan_reason'] = 'lt2_pads' if len(pads0) < 2 else 'single_cluster'
         return None
     cof = _comp_of(pads0, clusters0)
     best = None
     for a in pads0:
         for c in pads0:
-            if cof.get(a[0]) == cof.get(c[0]): continue
+            if cof.get(a[4].m_Uuid.AsString()) == cof.get(c[4].m_Uuid.AsString()): continue
             d = math.hypot(a[1] - c[1], a[2] - c[2])
             if best is None or d < best[0]: best = (d, a, c)
+    if best is None:
+        if diag is not None: diag['plan_reason'] = 'no_cross_pair'
+        # #263/#267: _comp_of keys components by pad UUID, so a
+        # genuinely split net always has a cross-component pair;
+        # this guard is defensive only -- a degenerate component
+        # map must still degrade to the callers' None outcome,
+        # never an unpack crash.
+        return None
     _, A, Bp = best
     start_xy, goal_xy = (A[1], A[2]), (Bp[1], Bp[2])
     window = (min(start_xy[0], goal_xy[0]) - 6, max(start_xy[0], goal_xy[0]) + 6,
@@ -1833,13 +2604,51 @@ def _plan_attempts(board_path, net):
         hb, hvb, owner, via_owner, cs_nets = grid0.build_owners({net}, target=net)
         grid0.free_disc(hb, hvb, *start_xy, layers=tuple(A[3]))
         grid0.free_disc(hb, hvb, *goal_xy, layers=tuple(Bp[3]))
-        _cs_simp, cs_victims = grid0.cutset_astar(hb, hvb, owner, via_owner, start_xy, goal_xy, tuple(A[3]), tuple(Bp[3]), {v: phi_of(v) for v in cs_nets}, nets=cs_nets)
-        if cs_victims and 1 <= len(cs_victims) <= 4 and tuple(cs_victims) not in attempts:
-            attempts.append(tuple(cs_victims))
+        # #262 P-C: the cutset is SELF-VERIFYING. The soft-grid
+        # search proposes a victim set, but pricing re-plans on the
+        # HARD grid -- and in the #262 census 16 of 23 cutset-only
+        # net-rounds (70%) died exactly there: the proposed set was
+        # not hard-sufficient, and the net, whose only candidate it
+        # was, ended no_candidate. Now each proposed set is first
+        # verified on the hard grid (route_plan ignoring exactly
+        # that set -- the same plan _plan_path runs for pricing;
+        # verified directly below that pricing honours the victim
+        # set it is given: _plan_path builds its grid with
+        # ignore = {net} | victims). A set that fails escalates
+        # its victims' phi and the search proposes the next set,
+        # up to CUTSET_MAX_TRIES sets; only a verified set is
+        # offered as an attempt. Every try is recorded in the diag.
+        cs_phi = {v: phi_of(v) for v in cs_nets}
+        cs_tries = []
+        for _try in range(CUTSET_MAX_TRIES):
+            _cs_simp, cs_victims = grid0.cutset_astar(hb, hvb, owner, via_owner, start_xy, goal_xy, tuple(A[3]), tuple(Bp[3]), cs_phi, nets=cs_nets)
+            if not cs_victims or not (1 <= len(cs_victims) <= 4): break
+            vt = tuple(cs_victims)
+            ok = route_plan({net} | set(vt))[0] is not None
+            cs_tries.append({'victims': list(vt), 'hard_plan': bool(ok)})
+            if ok:
+                if vt not in attempts: attempts.append(vt)
+                if diag is not None: diag['cutset_victims'] = list(vt)
+                break
+            for v in vt: cs_phi[v] = cs_phi.get(v, phi_of(v)) + CUTSET_PHI_ESCALATION
+        if diag is not None and cs_tries: diag['cutset_tries'] = cs_tries
     attempts += [(c,) for _, c in singles[:3]]
     if len(singles) >= 2: attempts.append((singles[0][1], singles[1][1]))
     if len(singles) >= 3: attempts.append((singles[0][1], singles[2][1]))
+    if diag is not None:
+        diag['plan_reason'] = 'ok'; diag['attempts'] = len(attempts); diag['singles'] = len(singles)
     return (A, Bp, attempts)
+
+def _probe_rank(entry):
+    # #269: ordering key for bridge-probe verdicts in cmd_finish_leg.
+    # bridgeable (0) < unknown -- the probe died verdict-less (1) <
+    # not-bridgeable (2) < timed out (3). Before #269 a timed-out
+    # probe came back as verdict None and sorted as "unknown" (1),
+    # AHEAD of a completed not-bridgeable verdict, so host load
+    # alone reordered the attempt list in deterministic AUTO.
+    if entry.get('timed_out'): return 3
+    return {True: 0, None: 1, False: 2}[entry.get('bridgeable')]
+
 
 def cmd_finish_leg(board_path, out_path, net, attempt_select=False):
     # A net can sit in 3+ fragments (a plane cut by signal tracks is the
@@ -1859,6 +2668,9 @@ def cmd_finish_leg(board_path, out_path, net, attempt_select=False):
     if len(pclusters) <= 1:
         return {'status': 'already_connected', 'net': net}
     attempted = False
+    tabu_all = []  # #262: (board sha, net, victims) attempts skipped this call
+    wc_hit = False  # #269: set when a child's wall-clock fate -- a subprocess timeout, or a probe dying verdict-less -- decided part of this leg; reported as 'timeout_hit' so the pipeline can label a deterministic run non-deterministic (#61 channel)
+    wc_kids = set()  # owner addendum on #269: WHICH child timed out ('finish_probe' / 'finish_attempt'), reported as 'timeout_children' so the ledger record distinguishes a timeout from a real deadline
     probed_all = []
     routed_res = None
     board_in = board_path
@@ -1868,6 +2680,12 @@ def cmd_finish_leg(board_path, out_path, net, attempt_select=False):
         if plan is None: break
         A, Bp, attempts = plan
         last_pair = (A[0], Bp[0])
+        board_sha = _board_sha(board_in)
+        kept = []
+        for vs in attempts:
+            if _tabu_contains(board_sha, net, vs): tabu_all.append(list(vs))
+            else: kept.append(vs)
+        attempts = kept
         # v1.7: bridge-aware attempt selection -- probe each attempt
         # (child process, plan-only) and order: bridgeable first,
         # then unknown, then not-bridgeable; original price order
@@ -1882,6 +2700,7 @@ def cmd_finish_leg(board_path, out_path, net, attempt_select=False):
             probed = []
             for victims in attempts:
                 verdict = None
+                timed_out = False
                 for _try in range(2):
                     fd, ppath = tempfile.mkstemp(suffix='.json'); os.close(fd)
                     pline = [sys.executable, os.path.abspath(__file__), 'finish_probe',
@@ -1892,43 +2711,62 @@ def cmd_finish_leg(board_path, out_path, net, attempt_select=False):
                     if SKELETON_ON: pline += ['--skeleton']
                     if DOMAINS_RAW: pline += ['--domains', DOMAINS_RAW]
                     try:
-                        subprocess.run(pline, capture_output=True, text=True, timeout=600)
+                        subprocess.run(pline, capture_output=True, encoding='utf-8', errors='replace', timeout=600, **_spawn_kwargs())
                         pres = json.load(open(ppath))
                         verdict = bool(pres.get('bridgeable'))
+                    except subprocess.TimeoutExpired:
+                        timed_out = True; wc_hit = True  # #269
+                        wc_kids.add('finish_probe')
+                        verdict = None
                     except Exception:
                         verdict = None
                     try: os.unlink(ppath)
                     except Exception: pass
                     if verdict is not None: break
-                probed.append({'victims': list(victims), 'bridgeable': verdict})
-            rank = {True: 0, None: 1, False: 2}
-            attempts = sorted(attempts, key=lambda vs: rank[next(p['bridgeable'] for p in probed if p['victims'] == list(vs))])
+                entry = {'victims': list(victims), 'bridgeable': verdict}
+                if verdict is None:
+                    wc_hit = True  # #269: no verdict came back -- a timeout or a dead probe process, not the board, decided this attempt's place
+                    if timed_out: entry['timed_out'] = True
+                probed.append(entry)
+            attempts = sorted(attempts, key=lambda vs: _probe_rank(next(p for p in probed if p['victims'] == list(vs))))
             probed_all.extend(probed)
         round_routed = False
         for victims in attempts:
             fd, rpath = tempfile.mkstemp(suffix='.json'); os.close(fd)
             cmdline = [sys.executable, os.path.abspath(__file__), 'finish_attempt',
                        '--board', board_in, '--out', out_path, '--net', net,
-                       '--victims', ','.join(victims), '--result', rpath]
+                       '--victims', ','.join(victims), '--result', rpath,
+                       '--budget', str(300 - 15)]  # refs #306: the coordinator's total rung budget sits inside this call's 300 s, with 15 s reserve for it to move its output and write its result
             if NO_TRACKS_ON_RAW is not None: cmdline += ['--no-tracks-on', NO_TRACKS_ON_RAW]  # v1.11.2 (#104): forward an explicit '' too
             if LAYER_COST_RAW: cmdline += ['--layer-cost', LAYER_COST_RAW]
             if SKELETON_ON: cmdline += ['--skeleton']
             if DOMAINS_RAW: cmdline += ['--domains', DOMAINS_RAW]
             try:
-                subprocess.run(cmdline, capture_output=True, text=True, timeout=300)
+                _run_group(cmdline, 300)  # refs #306: own session -- on timeout _kill_group takes the whole tree, so a timed-out attempt cannot orphan a finish_attempt_once rung that later overwrites out_path
                 res = json.load(open(rpath))
+            except subprocess.TimeoutExpired:
+                wc_hit = True  # #269: the 300 s wall clock, not the board, failed this attempt
+                wc_kids.add('finish_attempt')
+                res = {'status': 'failed'}
             except Exception:
                 res = {'status': 'failed'}
             try: os.unlink(rpath)
             except Exception: pass
+            if res.get('timeout_hit'): wc_hit = True  # #262 P-D: the attempt coordinator's per-rung wall clock fired inside the child
             if res.get('status') == 'routed':
                 routed_res = res; board_in = out_path; round_routed = True; break
+            _tabu_add(board_sha, net, victims)  # #262: a failed attempt is never re-executed on this board state
             if res.get('status') != 'no_plan': attempted = True
         if not round_routed: break
     if routed_res is not None:
         routed_res = dict(routed_res); routed_res['attempts_probed'] = probed_all
+        if tabu_all: routed_res['tabu_skips'] = tabu_all
+        if wc_hit: routed_res['timeout_hit'] = True; routed_res['timeout_children'] = sorted(wc_kids)
         return routed_res
-    return {'status': 'rolled_back' if attempted else 'no_path', 'net': net, 'from': last_pair[0], 'to': last_pair[1], 'attempts_probed': probed_all}
+    out_res = {'status': 'rolled_back' if attempted else 'no_path', 'net': net, 'from': last_pair[0], 'to': last_pair[1], 'attempts_probed': probed_all}
+    if tabu_all: out_res['tabu_skips'] = tabu_all
+    if wc_hit: out_res['timeout_hit'] = True; out_res['timeout_children'] = sorted(wc_kids)
+    return out_res
 
 def _plan_path(board_path, net, victims, bump=0.0):
     # Planning half of cmd_finish_attempt, extracted (v1.5 Stage B) so
@@ -1947,9 +2785,15 @@ def _plan_path(board_path, net, victims, bump=0.0):
     best = None
     for a in pads0:
         for c in pads0:
-            if cof.get(a[0]) == cof.get(c[0]): continue
+            if cof.get(a[4].m_Uuid.AsString()) == cof.get(c[4].m_Uuid.AsString()): continue
             d = math.hypot(a[1] - c[1], a[2] - c[2])
             if best is None or d < best[0]: best = (d, a, c)
+    if best is None:
+        # #263/#267: defensive twin of the _plan_attempts guard --
+        # with UUID keying a split net always has a cross-component
+        # pair, but a degenerate component map must still report
+        # the existing no_plan outcome instead of crashing.
+        return ({'status': 'no_plan', 'net': net}, None, None, None, None, None)
     _, A, Bp = best
     start_xy, goal_xy = (A[1], A[2]), (Bp[1], Bp[2])
     window = (min(start_xy[0], goal_xy[0]) - 6, max(start_xy[0], goal_xy[0]) + 6,
@@ -1972,7 +2816,166 @@ def _plan_path(board_path, net, victims, bump=0.0):
     return (None, A, Bp, simp, window, cost)
 
 
-def cmd_finish_attempt(board_path, out_path, net, victims):
+# ------------------------------------------------------------------
+# #262 (Phase 1 item 5): the shared attempt tabu. A failed
+# (board sha256, net, victims) attempt is never re-executed in the
+# same run UNDER THE ENVIRONMENT IT FAILED IN (refs #315): the key
+# also carries the attempt environment (_tabu_env) -- the
+# pour-skeleton reservation state, the banned-layer law and the
+# layer-cost spec the attempt was planned and priced under. Before
+# #315 the key was the bare triple, so a failure caused only by the
+# reservation (the leg plans in both states; the victim re-bridge
+# inside the attempt cannot cross a reserved corridor) was recorded
+# against the attempt in every environment, and the _with_yield
+# retry -- which stands the reservation down precisely so the
+# attempt can run unreserved -- filtered the attempt out before
+# executing it. finish_leg and ilp_repair run as separate worker
+# processes, so the set is persisted to a JSON file the pipeline
+# passes to both (--tabu-file, one per run); with no file it is
+# process-local (still shared across the rounds of one call, and
+# across stages when a caller drives both in one process).
+TABU_FILE = None
+_TABU = None
+
+
+def _tabu_env():
+    # refs #315: the environment component of the tabu key. The
+    # reservation state is the component the _with_yield retry
+    # changes; the ban law (--no-tracks-on) and the layer-cost spec
+    # (--layer-cost) are the rest of the per-leg environment the
+    # pipeline hands this process -- they constrain and price
+    # planning exactly as the reservation does, so a failure under
+    # one combination is not evidence under another. JSON-encoded
+    # so the persisted rows stay plain data, the in-memory keys
+    # stay sortable, and None (flag absent) stays distinct from
+    # the explicit empty law (an empty string, #104).
+    return json.dumps([bool(SKELETON_ON), NO_TRACKS_ON_RAW, LAYER_COST_RAW] + ([DOMAINS] if DOMAINS else []),
+                      separators=(',', ':'))
+
+
+def _board_sha(path):
+    import hashlib
+    h = hashlib.sha256()
+    with open(path, 'rb') as f:
+        for chunk in iter(lambda: f.read(1 << 20), b''): h.update(chunk)
+    return h.hexdigest()
+
+
+def _tabu_set():
+    global _TABU
+    if _TABU is None:
+        _TABU = set()
+        if TABU_FILE and os.path.exists(TABU_FILE):
+            try:
+                for row in json.load(open(TABU_FILE)):
+                    # refs #315: rows carry the environment as a 4th
+                    # field; a 3-field row (a pre-#315 file -- the
+                    # file is per-run, so this is belt and braces)
+                    # loads with an empty environment no live key
+                    # ever encodes to, i.e. inert.
+                    _TABU.add((row[0], row[1], tuple(row[2]),
+                               row[3] if len(row) > 3 else ''))
+            except Exception:
+                pass
+    return _TABU
+
+
+def _tabu_contains(board_sha, net, victims):
+    return (board_sha, net, tuple(victims), _tabu_env()) in _tabu_set()
+
+
+def _tabu_add(board_sha, net, victims):
+    t = _tabu_set()
+    key = (board_sha, net, tuple(victims), _tabu_env())
+    if key in t: return
+    t.add(key)
+    if TABU_FILE:
+        try:
+            with open(TABU_FILE, 'w') as f:
+                json.dump([[s, n, list(v), e] for (s, n, v, e) in sorted(t)], f)
+        except Exception:
+            pass
+
+
+def _worker_child(cmdline, rpath, timeout, new_session=True):
+    # Run a worker child process; return (res, err). res is the
+    # child's result dict when one was written and parsed; otherwise
+    # res is None and err describes the failure ({'reason': ...,
+    # 'stderr_tail': ...}). #262 P-D: a child that dies (pcbnew
+    # degradation, crash, timeout) must never surface as a silent
+    # no-result -- callers record err in the diag/ledger.
+    # refs #306: the child runs under a tree-kill discipline. With
+    # new_session=True (default) it roots its own session and a
+    # timeout kills the whole process group (_kill_group: killpg on
+    # POSIX, taskkill /T on Windows). With new_session=False the
+    # child joins the CALLER's process group -- cmd_finish_attempt's
+    # rungs do this, so when an ancestor's group kill fires (the
+    # finish_leg 300 s timeout) the in-flight rung dies with its
+    # coordinator instead of running on as an orphan; a rung is a
+    # leaf (it spawns nothing), so this function's own timeout then
+    # kills just the rung process.
+    import subprocess
+    try:
+        p = subprocess.Popen(cmdline, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                             encoding='utf-8', errors='replace', start_new_session=new_session,
+                             **_spawn_kwargs())
+    except Exception as e:
+        return None, {'reason': 'exception:' + type(e).__name__, 'stderr_tail': ''}
+    if new_session:
+        # (#314): a detached child roots its own session, out of
+        # reach of the runner's process-group SIGTERM -- register
+        # its group so the runner's cancel handler takes the whole
+        # tree down with the job. new_session=False children (the
+        # finish_attempt rungs) share the caller's group, which is
+        # itself registered by the caller's spawn; registering it
+        # again here would name the same group twice for no gain.
+        _register_group(p.pid, 'worker-child')
+    try:
+        _out, err_text = p.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        if new_session: _kill_group(p)
+        else:
+            try: p.kill()
+            except Exception: pass
+        try: _out, err_text = p.communicate(timeout=30)
+        except Exception: err_text = ''
+        return None, {'reason': 'timeout', 'stderr_tail': (err_text or '')[-400:]}
+    except Exception as e:
+        return None, {'reason': 'exception:' + type(e).__name__, 'stderr_tail': ''}
+    try:
+        with open(rpath) as f: return json.load(f), None
+    except Exception as e:
+        return None, {'reason': 'child_died:' + type(e).__name__,
+                      'returncode': p.returncode, 'stderr_tail': (err_text or '')[-400:]}
+
+
+def cmd_finish_attempt_once(board_path, out_path, net, victims, bump=0.0):
+    # One rung of the cmd_finish_attempt ladder, run in its OWN
+    # process (#262 P-D): the ladder's re-plans are load+mutate
+    # cycles, and this KiCad build's pcbnew degrades under repeated
+    # cycles in one process -- both ilp leg deaths sampled in the
+    # #262 census died at a bump re-plan inside a child that had
+    # already loaded the board several times, while a single-load
+    # fresh process planned the same bump cleanly. Returns a ladder
+    # verdict: {'ladder': 'early', 'result': ...} / {'ladder':
+    # 'routed', 'result': ...} / {'ladder': 'rollback'} /
+    # {'ladder': 'error', 'exception': ..., 'detail': ...}.
+    # Exceptions are reported in the verdict, never raised, so the
+    # parent always receives a structured result.
+    try:
+        early, A, Bp, simp, window, _cost = _plan_path(board_path, net, victims, bump=bump)
+    except Exception as e:
+        return {'ladder': 'error', 'exception': type(e).__name__, 'detail': str(e)[:300]}
+    if early is not None: return {'ladder': 'early', 'result': early}
+    try:
+        res = _finish_attempt(board_path, out_path, net, A, Bp, simp, tuple(victims), window)
+    except Exception as e:
+        return {'ladder': 'error', 'exception': type(e).__name__, 'detail': str(e)[:300]}
+    if res is None: return {'ladder': 'rollback'}
+    return {'ladder': 'routed', 'result': res}
+
+
+def cmd_finish_attempt(board_path, out_path, net, victims, budget=None):
     # Single-attempt worker for cmd_finish_leg; runs in its own process.
     # v1.5: clearance-bump ladder, the long_finish lesson applied to
     # displacement legs -- a planned leg can graze exact geometry by
@@ -1980,16 +2983,73 @@ def cmd_finish_attempt(board_path, out_path, net, victims):
     # the 0.200 rule, post-rip), and re-planning at a larger planner
     # clearance is cheaper than discarding the victim set. A no_plan
     # at bump 0 ends the attempt (bumps only shrink the path set).
+    # #262 P-D: each rung now runs in a fresh child process
+    # (finish_attempt_once, one load+plan+attempt cycle each) --
+    # the pre-P-D ladder ran all three rungs in one child, and the
+    # bump re-plans were the measured pcbnew-degradation death
+    # site. A rung that dies returns an error-with-reason result
+    # instead of taking the whole attempt down silently.
+    # refs #306: three disciplines on top of P-D. (1) Each rung
+    # writes a PRIVATE output file beside out_path; only a routed
+    # verdict moves it onto out_path (os.replace, same directory),
+    # so a rung can never write the caller's board directly.
+    # (2) Rungs run in THIS process's group (new_session=False in
+    # _worker_child): when the caller's group kill fires -- the
+    # finish_leg 300 s timeout, the ilp leg's 600 s timeout -- the
+    # in-flight rung dies with this coordinator instead of running
+    # on as an orphan. (3) The ladder shares ONE budget (the
+    # caller's, passed as --budget with a reserve taken by the
+    # caller; default 600 s): each rung's timeout is the time
+    # remaining, so a rung timeout surfaces HERE as timeout_hit
+    # instead of being pre-empted by the caller's outer kill.
+    import tempfile, time
+    if budget is None: budget = 600.0
+    deadline = time.monotonic() + budget
+    out_dir = os.path.dirname(os.path.abspath(out_path))
     for bump in (0.0, 0.05, 0.10):
-        early, A, Bp, simp, window, _cost = _plan_path(board_path, net, victims, bump=bump)
-        if early is not None:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return {'status': 'error', 'net': net, 'reason': 'timeout', 'timeout_hit': True}
+        fd, rpath = tempfile.mkstemp(suffix='.json'); os.close(fd)
+        rfd, rung_out = tempfile.mkstemp(suffix='.kicad_pcb', dir=out_dir); os.close(rfd)
+        cmdline = [sys.executable, os.path.abspath(__file__), 'finish_attempt_once',
+                   '--board', board_path, '--out', rung_out, '--net', net,
+                   '--victims', ','.join(victims), '--bump', str(bump), '--result', rpath]
+        if NO_TRACKS_ON_RAW is not None: cmdline += ['--no-tracks-on', NO_TRACKS_ON_RAW]  # v1.11.2 (#104): forward an explicit '' too
+        if DOMAINS_RAW: cmdline += ['--domains', DOMAINS_RAW]  # (#322): this step arrived from main without the HV and quiet keepouts
+        if LAYER_COST_RAW: cmdline += ['--layer-cost', LAYER_COST_RAW]
+        if SKELETON_ON: cmdline += ['--skeleton']
+        wrap, err = _worker_child(cmdline, rpath, timeout=min(600.0, remaining), new_session=False)
+        try: os.unlink(rpath)
+        except Exception: pass
+        if err is not None:
+            try: os.unlink(rung_out)
+            except Exception: pass
+            out = {'status': 'error', 'net': net, 'reason': err['reason']}
+            if err.get('stderr_tail'): out['stderr_tail'] = err['stderr_tail']
+            if err['reason'] == 'timeout': out['timeout_hit'] = True
+            return out
+        if wrap.get('ladder') == 'routed':
+            res = wrap['result']
+            try:
+                os.replace(rung_out, out_path)
+            except Exception as e:
+                try: os.unlink(rung_out)
+                except Exception: pass
+                return {'status': 'error', 'net': net, 'reason': 'output_move:' + type(e).__name__}
+            if bump: res = dict(res); res['clr_bump'] = bump
+            return res
+        try: os.unlink(rung_out)
+        except Exception: pass
+        if wrap.get('ladder') == 'error':
+            return {'status': 'error', 'net': net,
+                    'exception': wrap.get('exception'), 'detail': wrap.get('detail')}
+        if wrap.get('ladder') == 'early':
+            early = wrap['result']
             if early.get('status') == 'no_plan' and bump == 0.0: return early
             if early.get('status') != 'no_plan': return early
             return {'status': 'failed', 'net': net}
-        res = _finish_attempt(board_path, out_path, net, A, Bp, simp, tuple(victims), window)
-        if res is not None:
-            if bump: res = dict(res); res['clr_bump'] = bump
-            return res
+        # 'rollback' -> next rung
     return {'status': 'failed', 'net': net}
 
 
@@ -2165,12 +3225,15 @@ def cmd_long_attempt(board_path, out_path, net):
     pairs = []
     for a in pads0:
         for c in pads0:
-            if cof.get(a[0]) == cof.get(c[0]): continue
+            if cof.get(a[4].m_Uuid.AsString()) == cof.get(c[4].m_Uuid.AsString()): continue
             pairs.append((math.hypot(a[1] - c[1], a[2] - c[2]), a, c))
     pairs.sort(key=lambda t: t[0])
+    # #267: the pair dedup keys by pad UUID like everything else
+    # here -- keyed by pad NAME it collapsed every pair of a
+    # duplicate-named net to the single closest candidate.
     chosen = []; seen = set()
     for d, a, c in pairs:
-        key = tuple(sorted((a[0], c[0])))
+        key = tuple(sorted((a[4].m_Uuid.AsString(), c[4].m_Uuid.AsString())))
         if key in seen: continue
         seen.add(key); chosen.append((d, a, c))
         if len(chosen) >= 6: break
@@ -2178,9 +3241,9 @@ def cmd_long_attempt(board_path, out_path, net):
     for nm, ci in cof.items(): sizes[ci] = sizes.get(ci, 0) + 1
     big = sorted(sizes, key=lambda k: -sizes[k])[:2]
     if len(big) == 2:
-        pa = next(p for p in pads0 if cof.get(p[0]) == big[0])
-        pc = next(p for p in pads0 if cof.get(p[0]) == big[1])
-        if tuple(sorted((pa[0], pc[0]))) not in seen:
+        pa = next(p for p in pads0 if cof.get(p[4].m_Uuid.AsString()) == big[0])
+        pc = next(p for p in pads0 if cof.get(p[4].m_Uuid.AsString()) == big[1])
+        if tuple(sorted((pa[4].m_Uuid.AsString(), pc[4].m_Uuid.AsString()))) not in seen:
             chosen.append((math.hypot(pa[1] - pc[1], pa[2] - pc[2]), pa, pc))
     tw = net_class_width(b0, net, W_TRACK); vr = net_class_via(b0, net)[0] / 2
     for d, A, Bp in chosen:
@@ -2233,6 +3296,7 @@ def cmd_long_leg(board_path, out_path, net):
     if len(pclusters) <= 1:
         return {'status': 'already_connected', 'net': net}
     board_in = board_path; routed_res = None
+    timeout_hit = False  # #293: set when a long_attempt child hits its 900 s wall clock; reported as 'timeout_hit' so the pipeline labels a deterministic run non-deterministic (#269 channel)
     for _round in range(3):
         fd, rpath = tempfile.mkstemp(suffix='.json'); os.close(fd)
         cmdline = [sys.executable, os.path.abspath(__file__), 'long_attempt',
@@ -2242,8 +3306,11 @@ def cmd_long_leg(board_path, out_path, net):
         if SKELETON_ON: cmdline += ['--skeleton']
         if DOMAINS_RAW: cmdline += ['--domains', DOMAINS_RAW]
         try:
-            subprocess.run(cmdline, capture_output=True, text=True, timeout=900)
+            subprocess.run(cmdline, capture_output=True, encoding='utf-8', errors='replace', timeout=900, **_spawn_kwargs())
             res = json.load(open(rpath))
+        except subprocess.TimeoutExpired:
+            timeout_hit = True  # #293: the 900 s wall clock, not the board, failed this attempt
+            res = {'status': 'failed'}
         except Exception:
             res = {'status': 'failed'}
         try: os.unlink(rpath)
@@ -2251,8 +3318,13 @@ def cmd_long_leg(board_path, out_path, net):
         if res.get('status') == 'routed':
             routed_res = res; board_in = out_path; continue
         break
-    if routed_res is not None: return routed_res
-    return {'status': 'no_path', 'net': net}
+    if routed_res is not None:
+        if timeout_hit:
+            routed_res = dict(routed_res); routed_res['timeout_hit'] = True; routed_res['timeout_children'] = ['long_attempt']
+        return routed_res
+    out_res = {'status': 'no_path', 'net': net}
+    if timeout_hit: out_res['timeout_hit'] = True; out_res['timeout_children'] = ['long_attempt']
+    return out_res
 
 
 # ---------------------------------------------------------------- heal
@@ -2268,14 +3340,14 @@ def _comp_points(b, conn, netname):
     def add(ci, x, y, layers):
         pts.setdefault(ci, []).append((x, y, tuple(sorted(layers))))
     for (name, x, y, layers, p) in pads:
-        ci = comp.get(name)
+        ci = comp.get(p.m_Uuid.AsString())
         if ci is not None: add(ci, x, y, layers)
     # Dedupe by geometric key, never id(): pcbnew SWIG wrappers are
     # per-call temporaries whose id() values get reused after GC, which
     # silently dropped a fragment's only via from the point list.
     seen = set()
     for (name, x, y, layers, p) in pads:
-        ci = comp.get(name)
+        ci = comp.get(p.m_Uuid.AsString())
         if ci is None: continue
         for it in conn.GetConnectedItems(p):
             if it.Type() == pcbnew.PCB_VIA_T:
@@ -2693,6 +3765,7 @@ def cmd_heal(board_path, out_path, only=None):
         if n and n not in pour: pour.append(n)
     if only: pour = [n for n in pour if n in only]
     healed, failed, bridges = [], [], 0
+    timeout_hit = False  # #294: set when a heal_attempt child hits its 300 s wall clock; reported as 'timeout_hit' so the pipeline labels a deterministic run non-deterministic (#269 channel)
     board_in = board_path
     for net in pour:
         was_split = False; net_failed = False
@@ -2716,7 +3789,7 @@ def cmd_heal(board_path, out_path, only=None):
             if not pairs:
                 failed.append({'net': net, 'reason': 'too_far'})
                 net_failed = True; break
-            routed_one = False; last_status = 'failed'
+            routed_one = False; last_status = 'failed'; net_timeout = False
             for _d, (fl, fx, fy), (dl, dx, dy) in pairs[:8]:
                 fd, rpath = tempfile.mkstemp(suffix='.json'); os.close(fd)
                 cmdline = [sys.executable, os.path.abspath(__file__), 'heal_attempt',
@@ -2729,8 +3802,11 @@ def cmd_heal(board_path, out_path, only=None):
                 if SKELETON_ON: cmdline += ['--skeleton']
                 if DOMAINS_RAW: cmdline += ['--domains', DOMAINS_RAW]
                 try:
-                    subprocess.run(cmdline, capture_output=True, text=True, timeout=300)
+                    subprocess.run(cmdline, capture_output=True, encoding='utf-8', errors='replace', timeout=300, **_spawn_kwargs())
                     res = json.load(open(rpath))
+                except subprocess.TimeoutExpired:
+                    timeout_hit = True; net_timeout = True  # #294: the 300 s wall clock, not the board, failed this bridge
+                    res = {'status': 'failed'}
                 except Exception:
                     res = {'status': 'failed'}
                 try: os.unlink(rpath)
@@ -2739,11 +3815,13 @@ def cmd_heal(board_path, out_path, only=None):
                 if last_status == 'routed':
                     board_in = out_path; bridges += 1; routed_one = True; break
             if routed_one: continue
-            failed.append({'net': net, 'reason': last_status})
+            failed.append({'net': net, 'reason': 'timeout' if net_timeout else last_status})
             net_failed = True; break
         if was_split and not net_failed: healed.append(net)
     status = 'healed' if healed and not failed else ('partial' if bridges else 'no_path')
-    return {'status': status, 'healed': healed, 'failed': failed, 'bridges': bridges}
+    out_res = {'status': status, 'healed': healed, 'failed': failed, 'bridges': bridges}
+    if timeout_hit: out_res['timeout_hit'] = True; out_res['timeout_children'] = ['heal_attempt']
+    return out_res
 
 # ---------------------------------------------------------------- stitch
 def _bridge_island(b, conn, netname, pad):
@@ -3268,10 +4346,29 @@ def _phi_of(v, width_of, pads_of):
     return sc
 
 
-def _ilp_candidates(board_path, net):
-    plan = _plan_attempts(board_path, net)
-    if plan is None: return []
+def _ilp_candidates(board_path, net, diag=None):
+    # #262: diag (optional dict) records this net's failure taxonomy:
+    # the plan outcome/reason (via _plan_attempts' own diag writes),
+    # attempts offered vs priced, and per-reason pricing drops. A
+    # planning or pricing exception is recorded and degrades this
+    # net to no-candidate; before #262 it killed the whole
+    # ilp_repair worker call (cf. #263). Candidate generation,
+    # pricing and order are otherwise exactly as before.
+    if diag is not None:
+        diag.update({'plan': None, 'plan_reason': None, 'exception': None,
+                     'attempts': 0, 'priced': 0, 'dropped': {}, 'candidates': 0})
+    try:
+        plan = _plan_attempts(board_path, net, diag=diag)
+    except Exception as e:
+        if diag is not None:
+            diag['plan'] = 'exception'; diag['exception'] = type(e).__name__
+        return []
+    if plan is None:
+        if diag is not None: diag['plan'] = 'none'
+        return []
     _A, _Bp, attempts = plan
+    if diag is not None:
+        diag['plan'] = 'ok'; diag['attempts'] = len(attempts)
     b0 = pcbnew.LoadBoard(board_path); refill(b0)
     width_of, pads_of = _phi_maps(b0)
     tw = net_class_width(b0, net, W_TRACK); vr = net_class_via(b0, net)[0] / 2
@@ -3280,17 +4377,34 @@ def _ilp_candidates(board_path, net):
         victims = tuple(victims)
         if victims in seen: continue
         seen.add(victims)
-        early, _A2, _B2, simp, _window, cost = _plan_path(board_path, net, list(victims))
-        if early is not None or simp is None: continue
+        try:
+            early, _A2, _B2, simp, _window, cost = _plan_path(board_path, net, list(victims))
+        except Exception as e:
+            if diag is not None:
+                k = 'exception:' + type(e).__name__
+                diag['dropped'][k] = diag['dropped'].get(k, 0) + 1
+            continue
+        if early is not None or simp is None:
+            if diag is not None:
+                k = (early or {}).get('status') or 'no_plan'
+                diag['dropped'][k] = diag['dropped'].get(k, 0) + 1
+            continue
         segs, vias = path_segs_vias(simp)
         price = float(cost or 0.0) + sum(_phi_of(v, width_of, pads_of) for v in victims)
         cands.append({'net': net, 'victims': victims, 'segs': segs, 'vias': vias,
                       'cost': price, 'tw': tw, 'vr': vr})
+        if diag is not None: diag['priced'] += 1
+    if diag is not None: diag['candidates'] = len(cands)
     return cands
 
 
 def _cands_conflict(c1, c2, clr):
     if set(c1['victims']) & set(c2['victims']): return True
+    # #265: a candidate whose victim set contains the OTHER
+    # candidate's own net rips the copper that leg stands on --
+    # the two legs conflict by construction, however far apart
+    # they are geometrically.
+    if c2['net'] in c1['victims'] or c1['net'] in c2['victims']: return True
     rr = c1['tw'] / 2 + c2['tw'] / 2 + clr
     for (l1, x1, y1, x2, y2) in c1['segs']:
         for (l2, x3, y3, x4, y4) in c2['segs']:
@@ -3343,22 +4457,87 @@ def _ilp_solve(cands, conflicts):
     return chosen, 'greedy'
 
 
+def _ilp_diag_totals(diag_rounds):
+    # #262: aggregate the per-round ilp_repair failure taxonomy by
+    # reason, across every generation event, selection and leg.
+    t = {'generation_events': 0, 'plan_ok': 0, 'plan_none': {}, 'plan_exception': 0,
+         'attempts_offered': 0, 'attempts_priced': 0, 'attempts_dropped': {},
+         'candidates': 0, 'legs_executed': 0, 'legs_by_outcome': {},
+         'legs_no_result': {}, 'legs_error': {}, 'not_selected': {},
+         'cutset_tries': 0, 'cutset_hard_failures': 0, 'tabu_dropped': 0}
+    for rd in diag_rounds:
+        for nd in rd['generation'].values():
+            t['generation_events'] += 1
+            if nd.get('plan') == 'ok':
+                t['plan_ok'] += 1
+            elif nd.get('plan') == 'exception':
+                t['plan_exception'] += 1
+            elif nd.get('plan') == 'none':
+                r = nd.get('plan_reason') or 'unknown'
+                t['plan_none'][r] = t['plan_none'].get(r, 0) + 1
+            t['attempts_offered'] += nd.get('attempts', 0)
+            for ct in (nd.get('cutset_tries') or []):
+                t['cutset_tries'] += 1
+                if not ct.get('hard_plan'): t['cutset_hard_failures'] += 1
+            t['attempts_priced'] += nd.get('priced', 0)
+            t['tabu_dropped'] += nd.get('tabu_dropped', 0)
+            for k, v in (nd.get('dropped') or {}).items():
+                t['attempts_dropped'][k] = t['attempts_dropped'].get(k, 0) + v
+        t['candidates'] += rd['candidates']
+        for cls in rd['not_selected'].values():
+            t['not_selected'][cls] = t['not_selected'].get(cls, 0) + 1
+        for leg in rd['legs']:
+            t['legs_executed'] += 1
+            oc = leg.get('outcome')
+            t['legs_by_outcome'][oc] = t['legs_by_outcome'].get(oc, 0) + 1
+            if oc == 'no_result':
+                r = leg.get('reason') or 'unknown'
+                t['legs_no_result'][r] = t['legs_no_result'].get(r, 0) + 1
+            if oc == 'error':
+                r = leg.get('reason') or 'unspecified'
+                t['legs_error'][r] = t['legs_error'].get(r, 0) + 1
+    return t
+
+
 def cmd_ilp_repair(board_path, out_path, nets):
     import subprocess, tempfile
     cur = board_path
     results = {}
     solver = None
     rounds = 0
+    # #262: failure taxonomy, recorded into the result (and so into
+    # the pipeline ledger): per round, each net's candidate-
+    # generation outcome, the ILP selection with a classification
+    # for every unselected net, and every executed leg's outcome.
+    # Recording only -- generation, pricing, selection and
+    # execution order below are unchanged (control-pair proof on
+    # the #262 issue).
+    diag_rounds = []
     for round_ in range(2):
         rounds = round_ + 1
         all_cands = []
         cand_counts = {}
+        rdiag = {'round': rounds, 'generation': {}, 'candidates': 0,
+                 'solver': None, 'selected': 0, 'selected_nets': [],
+                 'not_selected': {}, 'legs': []}
+        diag_rounds.append(rdiag)
+        sha_round = _board_sha(cur)
         for net in nets:
             if results.get(net) == 'routed': continue
-            cs = _ilp_candidates(cur, net)
+            nd = {}
+            cs = _ilp_candidates(cur, net, diag=nd)
+            if cs:
+                kept = []
+                for c in cs:
+                    if _tabu_contains(sha_round, net, c['victims']):
+                        nd['tabu_dropped'] = nd.get('tabu_dropped', 0) + 1
+                    else: kept.append(c)
+                cs = kept
+            rdiag['generation'][net] = nd
             cand_counts[net] = len(cs)
             if not cs and net not in results: results[net] = 'no_candidate'
             all_cands += cs
+        rdiag['candidates'] = len(all_cands)
         if not all_cands: break
         b0 = pcbnew.LoadBoard(cur)
         clr = board_clearance(b0); del b0
@@ -3369,12 +4548,23 @@ def cmd_ilp_repair(board_path, out_path, nets):
                     conflicts[i].add(j); conflicts[j].add(i)
         sel, solver = _ilp_solve(all_cands, conflicts)
         sel_nets = {all_cands[i]['net'] for i in sel}
+        rdiag['solver'] = solver
+        rdiag['selected'] = len(sel)
+        rdiag['selected_nets'] = sorted(sel_nets)
+        sel_set = set(sel)
         for net in cand_counts:
             if cand_counts[net] and net not in sel_nets and results.get(net) != 'routed':
                 results[net] = 'not_selected'
+                idxs = [i for i, c in enumerate(all_cands) if c['net'] == net]
+                compat = any(not (conflicts[i] & sel_set) for i in idxs)
+                rdiag['not_selected'][net] = 'compatible_available' if compat else 'all_conflicted'
         if not sel: break
         progressed = False
-        for i in sorted(sel, key=lambda k: all_cands[k]['cost']):
+        def _exec_leg(i, fallback=False):
+            # Execute candidate i's leg on the current board;
+            # record the leg in the round diag, update results/cur/
+            # progressed, tabu a failure. Returns the leg result.
+            nonlocal cur, progressed
             cand = all_cands[i]
             fd, rpath = tempfile.mkstemp(suffix='.json'); os.close(fd)
             # v1.8.2 (#14): unique leg output -- reusing one path made
@@ -3383,26 +4573,85 @@ def cmd_ilp_repair(board_path, out_path, nets):
             tmp_out = '%s.leg-%d-%d.kicad_pcb' % (out_path, rounds, i)
             cmdline = [sys.executable, os.path.abspath(__file__), 'finish_attempt',
                        '--board', cur, '--out', tmp_out, '--net', cand['net'],
-                       '--victims', ','.join(cand['victims']), '--result', rpath]
+                       '--victims', ','.join(cand['victims']), '--result', rpath,
+                       '--budget', str(600 - 15)]  # refs #306: coordinator budget inside this leg's 600 s _worker_child timeout
             if NO_TRACKS_ON_RAW is not None: cmdline += ['--no-tracks-on', NO_TRACKS_ON_RAW]  # v1.11.2 (#104): forward an explicit '' too
             if LAYER_COST_RAW: cmdline += ['--layer-cost', LAYER_COST_RAW]
             if SKELETON_ON: cmdline += ['--skeleton']
             if DOMAINS_RAW: cmdline += ['--domains', DOMAINS_RAW]
-            try:
-                subprocess.run(cmdline, capture_output=True, text=True, timeout=600)
-                res = json.load(open(rpath))
-            except Exception:
-                res = {'status': 'failed'}
+            leg = {'net': cand['net'], 'victims': list(cand['victims']),
+                   'cost': cand['cost'], 'outcome': None, 'reason': None}
+            if fallback: leg['fallback'] = True
+            leg_board = cur
+            res, err = _worker_child(cmdline, rpath, timeout=600)
+            if err is not None:
+                # #262 P-D: a dead leg child is an error WITH a
+                # reason and its stderr tail in the taxonomy, never
+                # a silent no_result.
+                res = {'status': 'error'}
+                leg['outcome'] = 'error'; leg['reason'] = err['reason']
+                if err.get('stderr_tail'): leg['stderr_tail'] = err['stderr_tail']
+            else:
+                leg['outcome'] = res.get('status')
+                if res.get('clr_bump'): leg['clr_bump'] = res['clr_bump']
+                if res.get('status') == 'error':
+                    # A structured error from the child itself
+                    # (finish_attempt reports reason/exception):
+                    # surface it in the taxonomy. A bare error
+                    # status (e.g. plan early-exit) keeps reason
+                    # None, as before.
+                    if res.get('reason'): leg['reason'] = res['reason']
+                    elif res.get('exception'): leg['reason'] = 'exception:' + res['exception']
+                    if res.get('stderr_tail'): leg['stderr_tail'] = res['stderr_tail']
+            rdiag['legs'].append(leg)
             try: os.unlink(rpath)
             except Exception: pass
             results[cand['net']] = res.get('status')
             if res.get('status') == 'routed':
                 cur = tmp_out; progressed = True
+            else:
+                _tabu_add(_board_sha(leg_board), cand['net'], cand['victims'])  # #262: failed triples are never re-executed
+            return res
+        executed = set()
+        routed_idx = set()
+        for i in sorted(sel, key=lambda k: all_cands[k]['cost']):
+            executed.add(i)
+            res = _exec_leg(i)
+            if res.get('status') == 'routed':
+                routed_idx.add(i); continue
+            # #262 (Phase 1 item 5): next-candidate fallback -- a
+            # failed selected leg no longer ends the net's round.
+            # Try the net's remaining candidates in cost order,
+            # skipping any that conflict (the #265 victim-net rule
+            # included, via the shared conflict graph) with a leg
+            # already routed this round or with a selected leg
+            # still pending, and any the tabu has recorded.
+            for j in sorted((j for j in range(len(all_cands))
+                             if all_cands[j]['net'] == all_cands[i]['net'] and j not in executed),
+                            key=lambda k: all_cands[k]['cost']):
+                if conflicts[j] & routed_idx: continue
+                if conflicts[j] & {s for s in sel if s not in executed}: continue
+                if _tabu_contains(_board_sha(cur), all_cands[j]['net'], all_cands[j]['victims']):
+                    rdiag['fallback_tabu_skips'] = rdiag.get('fallback_tabu_skips', 0) + 1
+                    continue
+                executed.add(j)
+                res2 = _exec_leg(j, fallback=True)
+                if res2.get('status') == 'routed':
+                    routed_idx.add(j); break
         if not progressed: break
     if cur != board_path:
         import shutil; shutil.copy(cur, out_path)
-    return {'status': 'done', 'solver': solver, 'rounds': rounds,
-            'routed': [n for n, s in results.items() if s == 'routed'], 'nets': results}
+    out_res = {'status': 'done', 'solver': solver, 'rounds': rounds,
+               'routed': [n for n, s in results.items() if s == 'routed'], 'nets': results,
+               'diag': {'rounds': diag_rounds, 'totals': _ilp_diag_totals(diag_rounds)}}
+    # #269: a leg that hit its 600 s wall-clock timeout is a plain
+    # 'failed' in the per-net results above; flag it at the top
+    # level so the pipeline can label a deterministic run
+    # non-deterministic through the #61 channel.
+    if any(leg.get('reason') == 'timeout' for rd in diag_rounds for leg in rd['legs']):
+        out_res['timeout_hit'] = True
+        out_res['timeout_children'] = ['finish_attempt']  # ilp legs ARE finish_attempt children; the addendum asks which child timed out
+    return out_res
 
 
 
@@ -3443,7 +4692,11 @@ def _run_group(cmd, timeout, cwd=None):
     # NameError and the KRT/Freerouting legs silently returned
     # run_failed since v1.10.1.
     import subprocess
-    p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, cwd=cwd, start_new_session=True)
+    p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, encoding='utf-8', errors='replace', cwd=cwd, start_new_session=True, **_spawn_kwargs())
+    # (#314): the engine group (the Freerouting JVM, KRT's native
+    # children) roots its own session -- register it so the
+    # runner's cancel handler reaches it.
+    _register_group(p.pid, 'engine-group')
     try:
         out, err = p.communicate(timeout=timeout)
     except subprocess.TimeoutExpired:
@@ -3452,12 +4705,41 @@ def _run_group(cmd, timeout, cwd=None):
         raise subprocess.TimeoutExpired(cmd, timeout, output=out, stderr=err)
     return subprocess.CompletedProcess(cmd, p.returncode, out, err)
 
-def cmd_freeroute(board_path, out_path, passes=50):
+def _copper_stack_index(board, layer_name):
+    # #46: a canonical copper layer's position in the stack -- the
+    # (index N) KiCad writes into the DSN layer blocks, in stack
+    # order: F.Cu is 0, InK.Cu is K, B.Cu is last. None for a name
+    # that is not a canonical copper layer.
+    if layer_name == 'F.Cu':
+        return 0
+    if layer_name == 'B.Cu':
+        return board.GetCopperLayerCount() - 1
+    if layer_name.startswith('In') and layer_name.endswith('.Cu'):
+        try:
+            return int(layer_name[2:-3])
+        except ValueError:
+            return None
+    return None
+
+
+def cmd_freeroute(board_path, out_path, passes=50, banned=None):
     # v1.9.5 (Phase 1.2): Freerouting 2.5.0 as a portfolio engine --
     # Specctra DSN out, the JVM distribution routes (the native CLI
     # build crashes on KiCad-exported DSNs: GraalVM serialization
     # config gap, verified 2026-11-23), SES back in. This routes; it
     # does not judge -- the gate census stays the layer-law backstop.
+    # #46: two fairness fixes. -mt 1: freerouting's maintainers flag
+    # multi-threaded optimisation as generating clearance
+    # violations (freerouting#445) and recommend a single thread,
+    # so part of this leg's fault count was a harness artefact.
+    # And the run's layer law now rides the DSN copy: KiCad's
+    # export conveys the board's STACKUP types, not the run's bans
+    # (a stackup-signal layer the run bans exported as routable,
+    # and its tracks then counted as gate faults -- the leg lost
+    # by construction). Banned layers are rewritten to Specctra's
+    # (type power) -- a plane, never routed -- and the rewrite is
+    # verified before the leg runs; an export that cannot convey
+    # the law fails the leg instead of running it unfairly.
     import shutil, subprocess, tempfile, time
     launcher = _freerouting_bin()
     if not launcher:
@@ -3469,30 +4751,127 @@ def cmd_freeroute(board_path, out_path, passes=50):
     if not pcbnew.ExportSpecctraDSN(b, dsn):
         shutil.rmtree(d, ignore_errors=True)
         return {'status': 'dsn_failed'}
+    law = None
+    if banned:
+        positions = {}
+        for name in banned:
+            idx = _copper_stack_index(b, name)
+            if idx is None:
+                shutil.rmtree(d, ignore_errors=True)
+                return {'status': 'dsn_failed',
+                        'detail': 'banned layer %s has no DSN stack position' % name}
+            positions[idx] = name
+        with open(dsn) as f:
+            text = f.read()
+        text, report = dsn_law.apply_power_layers(text, positions)
+        bad = dsn_law.unpowered_bans(text, positions)
+        if bad:
+            shutil.rmtree(d, ignore_errors=True)
+            return {'status': 'dsn_failed',
+                    'detail': 'DSN export does not convey the layer law: banned stack indices %s not power after rewrite' % bad}
+        with open(dsn, 'w') as f:
+            f.write(text)
+        law = {report[i]['layer']: report[i] for i in sorted(report)}
     try:
-        p = _run_group([launcher, '-de', dsn, '-do', ses, '-mp', str(int(passes)), '-mt', '2'], 2400)
+        p = _run_group([launcher, '-de', dsn, '-do', ses, '-mp', str(int(passes)), '-mt', '1'], 2400)
         tail = ((p.stdout or '')[-300:] + (p.stderr or '')[-200:])
     except Exception as e:
         shutil.rmtree(d, ignore_errors=True)
-        return {'status': 'run_failed', 'detail': str(e)[:200]}
+        res = {'status': 'run_failed', 'detail': str(e)[:200]}
+        if law is not None: res['dsn_law'] = law
+        return res
+    if p.returncode != 0:
+        # (#321): it exits 0 even with connections left open, so this
+        # is a crash; a session file it left may be incomplete.
+        shutil.rmtree(d, ignore_errors=True)
+        res = {'status': 'run_failed', 'detail': 'exit code %s: %s' % (p.returncode, tail[-180:])}
+        if law is not None: res['dsn_law'] = law
+        return res
     if not os.path.exists(ses):
         shutil.rmtree(d, ignore_errors=True)
-        return {'status': 'no_ses', 'detail': tail[-200:]}
+        res = {'status': 'no_ses', 'detail': tail[-200:]}
+        if law is not None: res['dsn_law'] = law
+        return res
     b2 = pcbnew.LoadBoard(board_path)
     if not pcbnew.ImportSpecctraSES(b2, ses):
         shutil.rmtree(d, ignore_errors=True)
-        return {'status': 'ses_failed'}
+        res = {'status': 'ses_failed'}
+        if law is not None: res['dsn_law'] = law
+        return res
     refill(b2)
     pcbnew.SaveBoard(out_path, b2)
     shutil.rmtree(d, ignore_errors=True)
-    return {'status': 'routed', 'seconds': round(time.time() - t0, 1)}
+    res = {'status': 'routed', 'seconds': round(time.time() - t0, 1)}
+    if law is not None:
+        res['dsn_law'] = law
+    return res
 
 
-def cmd_krt_route(board_path, out_path):
+LAW_ZONE_NAME = 'AI_ROUTER_LAW'
+
+
+def _stamp_law_zones(board_path, banned):
+    # #46: stamp one full-board rule area per banned layer onto
+    # the board file at board_path (KRT's input copy): tracks,
+    # vias and zone fills forbidden there, pads and footprints
+    # allowed (a banned layer still carries the parts soldered to
+    # it). Returns the layer names actually stamped.
+    b = pcbnew.LoadBoard(board_path)
+    bbox = b.GetBoardEdgesBoundingBox()
+    bbox.Inflate(1000000)  # 1 mm past the outline on every side
+    x0, y0 = bbox.GetLeft(), bbox.GetTop()
+    x1, y1 = bbox.GetRight(), bbox.GetBottom()
+    stamped = []
+    for name in banned:
+        lid = b.GetLayerID(name)
+        if lid < 0 or not pcbnew.IsCopperLayer(lid):
+            continue
+        z = pcbnew.ZONE(b)
+        z.SetLayer(lid)
+        z.SetIsRuleArea(True)
+        z.SetDoNotAllowTracks(True)
+        z.SetDoNotAllowVias(True)
+        z.SetDoNotAllowZoneFills(True)
+        z.SetDoNotAllowFootprints(False)
+        z.SetDoNotAllowPads(False)
+        z.SetZoneName(LAW_ZONE_NAME)
+        o = z.Outline()
+        o.NewOutline()
+        for (x, y) in ((x0, y0), (x1, y0), (x1, y1), (x0, y1)):
+            o.Append(x, y)
+        b.Add(z)
+        stamped.append(name)
+    if stamped:
+        pcbnew.SaveBoard(board_path, b)
+    return stamped
+
+
+def _remove_law_zones(b):
+    # Remove every zone _stamp_law_zones wrote (matched by name).
+    for z in list(b.Zones()):
+        if z.GetZoneName() == LAW_ZONE_NAME:
+            b.Remove(z)
+
+
+def cmd_krt_route(board_path, out_path, banned=None):
     # v1.9.5 (Phase 1.2): KiCadRoutingTools as a portfolio engine --
     # autoroute.py orchestrates the grid_router binary plus its own
     # step chain and writes a routed board. Needs the KRT tree
     # (AI_ROUTER_KRT env or /opt/krt) and shapely in this python.
+    # #45/#46: the chain now runs under the same contract as every
+    # other candidate. --keep-placement: autoroute's decap step
+    # otherwise MOVES decoupling capacitors off the fanout copper.
+    # --board-rules: route to the board's own declared rules
+    # instead of stepping them toward KRT's fab floor -- the gate
+    # DRCs against the board's rules (sidecars), so floor-routed
+    # copper was faults by construction. The layer law rides as
+    # rule-area keepouts stamped on the input copy, one per banned
+    # layer (KRT's router honours rule areas -- its own
+    # add_rule_area.py exists to write them), and is removed from
+    # the output before refill so the candidate carries no
+    # scaffolding. What the flags cannot prevent (its own pours,
+    # any other design change) is caught by the pipeline's
+    # design-invariance gate (#45).
     import shutil, subprocess, tempfile, time
     krt = os.environ.get('AI_ROUTER_KRT') or '/opt/krt'
     auto = os.path.join(krt, 'py_router', 'autoroute.py')
@@ -3508,22 +4887,137 @@ def cmd_krt_route(board_path, out_path):
     dru = os.path.splitext(board_path)[0] + '.kicad_dru'
     if os.path.exists(dru):
         shutil.copy(dru, os.path.join(d, 'in.kicad_dru'))  # v1.9.6 (#40): cmd_freeroute parity
+    law_layers = []
+    if banned:
+        try:
+            law_layers = _stamp_law_zones(inp, banned)
+        except Exception as e:
+            shutil.rmtree(d, ignore_errors=True)
+            return {'status': 'run_failed', 'detail': 'law zones: %s' % str(e)[:160]}
     try:
-        p = _run_group([sys.executable, auto, inp, out_path], 3600, cwd=d)
+        p = _run_group([sys.executable, auto, inp, out_path,
+                        '--keep-placement', '--board-rules'], 3600, cwd=d)
         tail = ((p.stdout or '')[-300:] + (p.stderr or '')[-200:])
     except Exception as e:
         shutil.rmtree(d, ignore_errors=True)
         return {'status': 'run_failed', 'detail': str(e)[:200]}
+    if p.returncode != 0:
+        # (#321): autoroute.py exits 0 whenever it ships a board.
+        shutil.rmtree(d, ignore_errors=True)
+        return {'status': 'run_failed', 'detail': 'exit code %s: %s' % (p.returncode, tail[-180:])}
     if not os.path.exists(out_path):
         shutil.rmtree(d, ignore_errors=True)
         return {'status': 'no_output', 'detail': tail[-200:]}
+    if law_layers:
+        # Strip the scaffolding before anything else reads the
+        # board; a candidate still carrying law zones is
+        # contaminated, so a removal failure fails the leg rather
+        # than letting the zones through disguised as design.
+        try:
+            b3 = pcbnew.LoadBoard(out_path)
+            _remove_law_zones(b3)
+            pcbnew.SaveBoard(out_path, b3)
+        except Exception as e:
+            shutil.rmtree(d, ignore_errors=True)
+            return {'status': 'run_failed', 'detail': 'law zone removal: %s' % str(e)[:160]}
     refill_note = 'skipped'
     try:
         b2 = pcbnew.LoadBoard(out_path); refill(b2); pcbnew.SaveBoard(out_path, b2); refill_note = 'ok'
     except Exception as e:
         refill_note = 'failed: %s' % str(e)[:80]
     shutil.rmtree(d, ignore_errors=True)
-    return {'status': 'routed', 'seconds': round(time.time() - t0, 1), 'refill': refill_note}
+    res = {'status': 'routed', 'seconds': round(time.time() - t0, 1), 'refill': refill_note}
+    if banned is not None:
+        res['law_zones'] = law_layers
+    return res
+
+
+def cmd_design_fingerprint(board_path):
+    # #45: the design-invariance fingerprint a portfolio candidate
+    # is checked against -- everything that makes the board THIS
+    # design rather than another one: footprint placement
+    # (ref, position, orientation, side), pad-net assignments,
+    # the zone census (net, layers, rule-area keepout flags,
+    # outline geometry hash), and the board outline. Tracks and
+    # vias are deliberately absent: routing is what candidates
+    # are FOR. Zone FILLS are absent too (a refill is not a
+    # design change); outlines are hashed, so a pour whose
+    # boundary moved is a changed zone even at the same count.
+    import hashlib
+    b = pcbnew.LoadBoard(board_path)
+    fps, pads = [], []
+    for fp in b.GetFootprints():
+        pos = fp.GetPosition()
+        fps.append([str(fp.GetReference()), int(pos.x), int(pos.y),
+                    round(float(fp.GetOrientationDegrees()), 4),
+                    bool(fp.IsFlipped())])
+        for pad in fp.Pads():
+            pads.append([str(fp.GetReference()), str(pad.GetNumber()),
+                         str(pad.GetNetname())])
+    zones = []
+    for z in b.Zones():
+        layers = sorted(b.GetLayerName(l) for l in z.GetLayerSet().Seq())
+        o = z.Outline()
+        rings, holes = [], []
+        for oi in range(o.OutlineCount()):
+            ch = o.COutline(oi)
+            rings.append([[int(ch.GetPoint(i).x), int(ch.GetPoint(i).y)]
+                          for i in range(ch.PointCount())])
+            for hi in range(o.HoleCount(oi)):
+                ch = o.CHole(oi, hi)
+                holes.append([[int(ch.GetPoint(i).x), int(ch.GetPoint(i).y)]
+                              for i in range(ch.PointCount())])
+        zh = hashlib.sha256(json.dumps([rings, holes]).encode()).hexdigest()[:16]
+        zones.append([str(z.GetNetname()), layers, bool(z.GetIsRuleArea()),
+                      bool(z.GetDoNotAllowTracks()), bool(z.GetDoNotAllowVias()),
+                      bool(z.GetDoNotAllowZoneFills()), zh])
+    edges = []
+    edge_id = b.GetLayerID('Edge.Cuts')
+    for dr in b.GetDrawings():
+        if dr.GetLayer() != edge_id:
+            continue
+        e = [str(dr.Type())]
+        for getter in ('GetStart', 'GetEnd', 'GetCenter'):
+            try:
+                pt = getattr(dr, getter)()
+                e += [int(pt.x), int(pt.y)]
+            except Exception:
+                pass
+        try:
+            if dr.GetShape() in (pcbnew.S_CIRCLE, pcbnew.S_ARC):
+                e.append(int(dr.GetRadius()))
+        except Exception:
+            pass
+        edges.append(e)
+    return {'footprints': sorted(fps), 'pads': sorted(pads),
+            'zones': sorted(zones), 'edges': sorted(edges)}
+
+
+def _merge_timeout_fields(dst, src):
+    # refs #315: a yield runs the command twice; whichever result is
+    # returned must carry BOTH runs' timeout evidence. A timeout is
+    # a property of the command's execution, not of the run whose
+    # result happened to be picked -- the pipeline labels the run
+    # non-deterministic from these fields (the #269/#302 channel),
+    # so dropping the first run's timeout_hit on a clean retry (or
+    # the retry's when both runs fail) silently unlabelled a
+    # wall-clock-decided leg. Returns dst itself when there is
+    # nothing to merge; never mutates either argument.
+    if not src or not src.get('timeout_hit'): return dst
+    out = dict(dst); out['timeout_hit'] = True
+    kids = sorted(set(out.get('timeout_children') or ()) |
+                  set(src.get('timeout_children') or ()))
+    if kids: out['timeout_children'] = kids
+    return out
+
+
+def _stage_end_time(budget):
+    # #316 (owner hold, PR #355): the fix_violations stage budget
+    # as one absolute end time on the monotonic clock, computed
+    # once per worker call in main() and passed through
+    # _with_yield, so the first call and any yield retry share it.
+    import time
+    return None if budget is None else time.monotonic() + budget
 
 
 # ---------------------------------------------------------------- stackup
@@ -5480,8 +6974,19 @@ def _with_yield(fn, is_fail):
             SKELETON_ON = True
         if not is_fail(res2):
             res2 = dict(res2); res2['skeleton_yield'] = True
-            return res2
+            return _merge_timeout_fields(res2, res)
+        return _merge_timeout_fields(res, res2)
     return res
+
+def _ban_arg(a):
+    # #46: the banned-layer list for the external-engine ops, from
+    # the --no-tracks-on flag the pipeline now passes them. None
+    # when the flag is absent (direct worker use keeps the old
+    # no-law behaviour); '' is an explicit empty ban set (#104).
+    if a.no_tracks_on is None:
+        return None
+    return [x.strip() for x in a.no_tracks_on.split(',') if x.strip()]
+
 
 def main():
     ap = argparse.ArgumentParser()
@@ -5495,6 +7000,9 @@ def main():
     ap.add_argument('--attempt-select', action='store_true')
     ap.add_argument('--fast', action='store_true')
     ap.add_argument('--margin', type=float, default=6.0)
+    ap.add_argument('--bump', type=float, default=0.0)  # #262 P-D: finish_attempt_once ladder rung
+    ap.add_argument('--budget', type=float, default=None)  # refs #306: cmd_finish_attempt total rung budget (s)
+    ap.add_argument('--tabu-file')  # #262: shared finish_leg/ilp_repair attempt tabu (JSON)
     ap.add_argument('--locks')
     ap.add_argument('--fx', type=float); ap.add_argument('--fy', type=float)
     ap.add_argument('--tx', type=float); ap.add_argument('--ty', type=float)
@@ -5505,8 +7013,10 @@ def main():
     ap.add_argument('--no-tracks-on')
     ap.add_argument('--layer-cost')
     ap.add_argument('--skeleton', action='store_true')  # v1.12 (#63)
+    ap.add_argument('--keep-widths', action='store_true')  # (#321): fix_violations closes at least as wide as what it ripped
     ap.add_argument('--faults')  # v1.12 (#155): JSON fault list for fix_violations
     ap.add_argument('--domains')
+    ap.add_argument('--kicad-cli', default='kicad-cli')  # (#165): the pipeline's DRC binary, for the per-fault recount
     ap.add_argument('--passes', type=int, default=50)
     a = ap.parse_args()
     if a.no_tracks_on is not None:  # v1.11.2 (#104): '' is an explicit empty ban set, not 'unset' -- the truthiness test silently restored the Grid default {In1_Cu} ban
@@ -5524,6 +7034,9 @@ def main():
         global DOMAINS_RAW, DOMAINS
         DOMAINS_RAW = a.domains
         with open(a.domains) as _f: DOMAINS = json.load(_f)
+    if getattr(a, 'tabu_file', None):
+        global TABU_FILE
+        TABU_FILE = a.tabu_file
     if a.cmd == 'summary': res = cmd_summary(a.board, fast=getattr(a, 'fast', False))
     elif a.cmd == 'stackup': res = cmd_stackup(a.board, [n for n in (a.nets or '').split(',') if n])
     elif a.cmd == 'rf_vias':
@@ -5545,11 +7058,22 @@ def main():
         with open(a.spec) as _f: res = cmd_rfgeom(a.board, json.load(_f))
     elif a.cmd == 'scorecard': res = cmd_scorecard(a.board)
     elif a.cmd == 'skeleton': res = cmd_skeleton(a.board)
-    elif a.cmd == 'fix_violations': res = _with_yield(lambda: cmd_fix_violations(a.board, a.out, json.load(open(a.faults))), lambda r: not r.get('fixed'))
+    elif a.cmd == 'size_census': res = cmd_size_census(a.board)  # #334
+    elif a.cmd == 'fix_violations':
+        _fv_budget = getattr(a, 'budget', None)
+        _fv_end = _stage_end_time(_fv_budget)  # #316 (owner hold, PR #355): ONE end time for the whole worker call, computed once here -- the yield retry measures against the same end time, so it can never spend a second full budget inside the worker timeout
+        res = _with_yield(lambda: cmd_fix_violations(a.board, a.out, json.load(open(a.faults)), kicad_cli=a.kicad_cli, budget=_fv_budget, deadline=_fv_end, keep_widths=a.keep_widths), lambda r: not r.get('fixed') and not r.get('budget_exhausted'))  # #316: --budget bounds the stage; a budget-exhausted result is not yield-retried (the stage already stopped on the shared end time with what stands saved)
     elif a.cmd == 'strip': res = cmd_strip(a.board, a.out)
     elif a.cmd == 'finish_leg': res = _with_yield(lambda: cmd_finish_leg(a.board, a.out, a.net, attempt_select=bool(getattr(a, 'attempt_select', False))), lambda r: r.get('status') not in ('routed', 'already_connected'))
     elif a.cmd == 'finish_probe': res = cmd_finish_probe(a.board, a.net, tuple(v for v in (a.victims or '').split(',') if v))
-    elif a.cmd == 'finish_attempt': res = cmd_finish_attempt(a.board, a.out, a.net, [v for v in (a.victims or '').split(',') if v])
+    elif a.cmd == 'finish_attempt':
+        # #262 P-D: a dying leg child must still write a structured
+        # error result -- the parent's taxonomy reads the result file.
+        try: res = cmd_finish_attempt(a.board, a.out, a.net, [v for v in (a.victims or '').split(',') if v], budget=getattr(a, 'budget', None))
+        except Exception as e: res = {'status': 'error', 'exception': type(e).__name__, 'detail': str(e)[:300]}
+    elif a.cmd == 'finish_attempt_once':
+        try: res = cmd_finish_attempt_once(a.board, a.out, a.net, [v for v in (a.victims or '').split(',') if v], bump=a.bump)
+        except Exception as e: res = {'ladder': 'error', 'exception': type(e).__name__, 'detail': str(e)[:300]}
     elif a.cmd == 'long_leg': res = _with_yield(lambda: cmd_long_leg(a.board, a.out, a.net), lambda r: r.get('status') not in ('routed', 'already_connected'))
     elif a.cmd == 'long_attempt': res = cmd_long_attempt(a.board, a.out, a.net)
     elif a.cmd == 'ilp_repair': res = _with_yield(lambda: cmd_ilp_repair(a.board, a.out, [n for n in (a.nets or '').split(',') if n]), lambda r: not r.get('routed'))
@@ -5562,8 +7086,9 @@ def main():
     elif a.cmd == 'lock_window': res = cmd_lock_window(a.board, a.out, a.net, margin=a.margin, fx=a.fx, fy=a.fy, tx=a.tx, ty=a.ty)
     elif a.cmd == 'restore_locks': res = cmd_restore_locks(a.board, a.out, a.locks)
     elif a.cmd == 'lock_all': res = cmd_lock_all(a.board, a.out)
-    elif a.cmd == 'freeroute': res = cmd_freeroute(a.board, a.out, passes=a.passes)
-    elif a.cmd == 'krt_route': res = cmd_krt_route(a.board, a.out)
+    elif a.cmd == 'freeroute': res = cmd_freeroute(a.board, a.out, passes=a.passes, banned=_ban_arg(a))
+    elif a.cmd == 'krt_route': res = cmd_krt_route(a.board, a.out, banned=_ban_arg(a))
+    elif a.cmd == 'design_fingerprint': res = cmd_design_fingerprint(a.board)
     elif a.cmd == 'prune': res = cmd_prune(a.board, a.out)
     elif a.cmd == 'refill': res = cmd_refill(a.board, a.out or a.board)
     else: res = {'status': 'error', 'detail': 'unknown cmd'}

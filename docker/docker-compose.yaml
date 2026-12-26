@@ -3,7 +3,7 @@ services:
     build:
       context: ..
       dockerfile: docker/Dockerfile
-    image: ai-router-backend:1.11.5
+    image: ai-router-backend:1.12.5
     container_name: ai-router-backend
     restart: unless-stopped
     ports:
@@ -12,5 +12,21 @@ services:
       TRACEMAKER_URL: ""
       TZ: America/Toronto
     volumes:
+      # /data ownership needs no host step: the image entrypoint
+      # starts as root, chowns anything under /data that is not
+      # already owned by the backend's fixed uid 1001 (airuser),
+      # then drops to that uid and starts the server. A fresh
+      # host directory therefore works on first start.
       - ../data:/data
     cpus: 3.0
+    # (#311): bound the whole container (the HTTP server plus the
+    # job-worker children it spawns) so a memory runaway cannot
+    # take the host down with it. Override with AIR_MEM_LIMIT
+    # (e.g. AIR_MEM_LIMIT=32g docker compose up -d). The 24g
+    # default is sized from the measured peak RSS of a full
+    # job on the largest board ever submitted to production
+    # (22,030,303,232 bytes, ~20.5 GiB), at the default
+    # max_concurrent_jobs of 1 -- about 3.5 GiB of headroom;
+    # the limit must scale with max_concurrent_jobs -- see
+    # "Memory limit" in the README.
+    mem_limit: ${AIR_MEM_LIMIT:-24g}

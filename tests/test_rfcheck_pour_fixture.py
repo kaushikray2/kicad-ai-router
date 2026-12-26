@@ -13,7 +13,8 @@ import sys
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
 
-import pcbnew  # noqa: E402
+import pytest
+pcbnew = pytest.importorskip('pcbnew')
 
 STACKUP = '''(stackup
       (layer "F.SilkS" (type "Top Silk Screen"))

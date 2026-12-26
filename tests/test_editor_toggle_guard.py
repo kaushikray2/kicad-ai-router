@@ -223,6 +223,8 @@ def test_loader_never_executes_package_init():
     # Prints SKIP instead of OK only where wx is absent, where
     # the registration could not run anyway.
     import subprocess, textwrap
+    import pytest
+    pytest.importorskip('wx')  # the child needs it too
     child = textwrap.dedent("""
         import sys
         class _Block:

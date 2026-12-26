@@ -37,7 +37,10 @@ to it first -- exactly what a user does.
 """
 import json, os, shutil, subprocess, sys, tempfile, time
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..'))
-import wx
+try: import wx
+except ImportError:  # no desktop here; run as a script it needs wx
+    import pytest
+    wx = pytest.importorskip('wx')
 from ai_router import dialog as dlgmod
 from ai_router import markings_dialog, markings_model as mm
 
@@ -199,6 +202,11 @@ def smoke_real_leg_verdict(app):
     finally:
         dlg.Destroy()
     return shots
+
+
+def test_window_smoke():
+    import gui_smoke
+    gui_smoke.run(__file__)
 
 
 if __name__ == '__main__':

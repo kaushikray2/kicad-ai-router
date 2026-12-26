@@ -80,7 +80,8 @@ def test_mistyped_net_is_an_error_not_a_pass(tmp_path):
 
 
 def test_hvgeom_tessellates_arcs(tmp_path):
-    import pcbnew
+    import pytest
+    pcbnew = pytest.importorskip('pcbnew')
     from ai_router import worker
     b = pcbnew.BOARD()
     net = pcbnew.NETINFO_ITEM(b, 'A')

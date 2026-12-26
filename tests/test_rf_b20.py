@@ -91,7 +91,8 @@ def _nm(x):
 
 
 def test_gate11_exempts_own_ground_vias(tmp_path):
-    import pcbnew
+    import pytest
+    pcbnew = pytest.importorskip('pcbnew')
     from ai_router import worker
     b = pcbnew.BOARD(); b.SetCopperLayerCount(2)
     nets = {}

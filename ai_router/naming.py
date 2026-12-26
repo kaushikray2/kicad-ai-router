@@ -54,7 +54,7 @@ def project_stem(board_path):
     # The project name is the sibling .kicad_pro file's stem (KiCad's
     # project layout makes the .kicad_pro filename the project name;
     # BOARD.GetProject().GetProjectName() is not exposed in the
-    # KiCad 10.0.8 Python bindings). Prefer the .kicad_pro that
+    # KiCad 10.0.9 Python bindings). Prefer the .kicad_pro that
     # shares the board's stem; else, when the directory holds exactly
     # one .kicad_pro, that is the project; else the board stem.
     # Generated suffixes are stripped from whichever stem wins.
@@ -63,7 +63,7 @@ def project_stem(board_path):
     stem = os.path.splitext(os.path.basename(board_path))[0]
     if os.path.exists(os.path.join(d, stem + '.kicad_pro')):
         return strip_generated_suffixes(stem)
-    pros = glob.glob(os.path.join(d, '*.kicad_pro'))
+    pros = glob.glob(os.path.join(glob.escape(d), '*.kicad_pro'))
     if len(pros) == 1:
         return strip_generated_suffixes(os.path.splitext(os.path.basename(pros[0]))[0])
     return strip_generated_suffixes(stem)
@@ -85,7 +85,7 @@ def sidecar_paths(board_path):
     board_stem = stem
     pro = os.path.join(d, stem + '.kicad_pro')
     if not os.path.exists(pro):
-        pros = glob.glob(os.path.join(d, '*.kicad_pro'))
+        pros = glob.glob(os.path.join(glob.escape(d), '*.kicad_pro'))
         if len(pros) == 1:
             pro = pros[0]
             stem = os.path.splitext(os.path.basename(pro))[0]

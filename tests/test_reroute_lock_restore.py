@@ -63,14 +63,20 @@ def fake_engine(cmdline, **kw):
     class R: returncode = 0
     return R()
 
-wd = tempfile.mkdtemp()
-p = make_pipeline(wd)
-orig_run = _sp.run; _sp.run = fake_engine
-try:
-    res = p.tool_reroute_window('SIG')
-finally:
-    _sp.run = orig_run
-assert res.get('status') == 'lock_restore_failed', 'failed lock restore was not treated as a failed attempt: %r' % (res,)
-assert p.current.endswith('in.kicad_pcb'), 're-route with unrestored locks was ACCEPTED (current=%s)' % p.current
-assert any(r.get('status') == 'lock_restore_failed' for _k, r in p.records), 'no lock_restore_failed record: %r' % (p.records,)
-print('PASS test_reroute_lock_restore')
+
+def test_failed_lock_restore_discards_the_reroute():
+    wd = tempfile.mkdtemp()
+    p = make_pipeline(wd)
+    orig_run = _sp.run; _sp.run = fake_engine
+    try:
+        res = p.tool_reroute_window('SIG')
+    finally:
+        _sp.run = orig_run
+    assert res.get('status') == 'lock_restore_failed', 'failed lock restore was not treated as a failed attempt: %r' % (res,)
+    assert p.current.endswith('in.kicad_pcb'), 're-route with unrestored locks was ACCEPTED (current=%s)' % p.current
+    assert any(r.get('status') == 'lock_restore_failed' for _k, r in p.records), 'no lock_restore_failed record: %r' % (p.records,)
+
+
+if __name__ == '__main__':
+    test_failed_lock_restore_discards_the_reroute()
+    print('PASS test_reroute_lock_restore')

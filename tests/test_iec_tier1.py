@@ -76,7 +76,8 @@ def test_tier1_model_roundtrip():
 
 
 def _build(path, lv_extra):
-    import pcbnew
+    import pytest
+    pcbnew = pytest.importorskip('pcbnew')
     V = pcbnew.VECTOR2I
     NM = 1000000
     b = pcbnew.BOARD()

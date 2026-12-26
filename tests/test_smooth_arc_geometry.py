@@ -83,15 +83,15 @@ def _check(turn_deg):
 
 
 def test_smooth_arc_45_degrees():
-    if not _pcbnew_available(): print('skip'); return
+    if not _pcbnew_available(): import pytest; pytest.skip('pcbnew unavailable')
     _check(45)
 
 
 def test_smooth_arc_135_degrees():
-    if not _pcbnew_available(): print('skip'); return
+    if not _pcbnew_available(): import pytest; pytest.skip('pcbnew unavailable')
     _check(135)
 
 
 def test_smooth_arc_90_degrees():
-    if not _pcbnew_available(): print('skip'); return
+    if not _pcbnew_available(): import pytest; pytest.skip('pcbnew unavailable')
     _check(90)

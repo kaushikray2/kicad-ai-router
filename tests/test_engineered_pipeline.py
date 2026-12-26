@@ -64,8 +64,8 @@ def _fake_engine(tmp):
 
 def test_pipeline_sizes_marks_and_reports():
     if not _pcbnew_available():
-        print('skip: pcbnew unavailable')
-        return
+        import pytest
+        pytest.skip('pcbnew unavailable')
     from ai_router.pipeline import Pipeline
     with tempfile.TemporaryDirectory() as tmp:
         board = _make_board(tmp)
@@ -96,8 +96,8 @@ def test_pipeline_sizes_marks_and_reports():
 
 def test_pipeline_without_markings_is_untouched():
     if not _pcbnew_available():
-        print('skip: pcbnew unavailable')
-        return
+        import pytest
+        pytest.skip('pcbnew unavailable')
     from ai_router.pipeline import Pipeline
     with tempfile.TemporaryDirectory() as tmp:
         board = _make_board(tmp, with_markings=False)
@@ -113,8 +113,8 @@ def test_pipeline_without_markings_is_untouched():
 
 def test_pipeline_markings_without_stackup_still_prioritises():
     if not _pcbnew_available():
-        print('skip: pcbnew unavailable')
-        return
+        import pytest
+        pytest.skip('pcbnew unavailable')
     from ai_router.pipeline import Pipeline
     with tempfile.TemporaryDirectory() as tmp:
         board = _make_board(tmp, with_stackup=False)

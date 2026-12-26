@@ -58,7 +58,8 @@ def _nm(x):
 
 
 def _track_board(path, lock_second, lock_only=False):
-    import pcbnew
+    import pytest
+    pcbnew = pytest.importorskip('pcbnew')
     b = pcbnew.BOARD(); b.SetCopperLayerCount(2)
     net = pcbnew.NETINFO_ITEM(b, 'RF'); b.Add(net)
     legs = [(5, 30, 30, 30), (30, 30, 30, 55)]
@@ -77,6 +78,8 @@ def _track_board(path, lock_second, lock_only=False):
 
 
 def test_smooth_skips_locked_copper(tmp_path):
+    import pytest
+    pytest.importorskip('pcbnew')
     from ai_router import worker
     locked = str(tmp_path / 'locked.kicad_pcb')
     _track_board(locked, lock_second=True)
@@ -90,7 +93,8 @@ def test_smooth_skips_locked_copper(tmp_path):
 
 
 def test_power_widen_refuses_locked_copper(tmp_path):
-    import pcbnew
+    import pytest
+    pcbnew = pytest.importorskip('pcbnew')
     from ai_router import worker
     path = str(tmp_path / 'w.kicad_pcb')
     _track_board(path, lock_second=False, lock_only=True)

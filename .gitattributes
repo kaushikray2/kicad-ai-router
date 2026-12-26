@@ -1,0 +1,4 @@
+# (#290): the vendored front-end files are pinned by sha256 in
+# the test suites; line-ending conversion (core.autocrlf on
+# Windows) must never rewrite them.
+docker/web/vendor/** -text

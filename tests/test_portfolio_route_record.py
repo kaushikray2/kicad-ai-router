@@ -21,12 +21,14 @@
 _route_variant never asked the engine for its route JSON, so a
 TraceMaker portfolio win (with the main passes then skipped) left
 the job's route record -- exit_code, stopped_by, route_open_only,
-open_at_start -- all-None. The variant now captures --json and
+open_at_start, exit_reason -- all-None. The variant now captures --json and
 tool_portfolio seeds last_route from the winning variant's record.
 Run: python3 tests/test_portfolio_route_record.py"""
-import os, stat, sys, tempfile
+import os, sys, tempfile
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', 'ai_router'))
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import pipeline as pl
+from fake_exe import write_fake_exe
 import orchestrator as orc
 
 ALIASES = {'f.cu': 'F.Cu', 'b.cu': 'B.Cu', 'in1.cu': 'In1.Cu', 'gnd': 'In1.Cu',
@@ -49,8 +51,7 @@ sys.exit(3)
 
 def _pipe():
     d = tempfile.mkdtemp()
-    tm = os.path.join(d, 'faketm')
-    open(tm, 'w').write(FAKE_TM); os.chmod(tm, stat.S_IRWXU)
+    tm = write_fake_exe(os.path.join(d, 'faketm'), FAKE_TM)
     pipe = object.__new__(pl.Pipeline)
     pipe.workdir = d; pipe.pass_no = 0; pipe._oseq = 0; pipe.ledger = []
     pipe.board_path = os.path.join(d, 'input.kicad_pcb')
@@ -65,7 +66,7 @@ def _pipe():
             return {'copper_layers': list(LAYERS), 'layer_aliases': dict(ALIASES)}
         if '--out' in args:
             open(args[args.index('--out') + 1], 'w').write('board')
-        return {'status': 'ok', 'seconds': 0.1}
+        return {'status': 'routed', 'seconds': 0.1}
     pipe._worker = fake_worker
     pipe.tool_gate = lambda board: dict(GATE)
     return pipe
@@ -81,7 +82,7 @@ def test_tm_variant_win_seeds_route_record():
     assert lr['route_open_only'] is True and lr['open_at_start'] == 2, lr
     assert lr.get('source') == 'portfolio:tm_relax', lr
     info = orc._route_info(pipe)
-    assert info == {'exit_code': 3, 'stopped_by': 'work', 'route_open_only': True, 'open_at_start': 2}, info
+    assert info == {'exit_code': 3, 'stopped_by': 'work', 'route_open_only': True, 'open_at_start': 2, 'exit_reason': None}, info  # exit_reason key added by Phase 1 item 3 Step 2; this fake engine emits none, so it records absent (None)
     recs = [e for e in pipe.ledger if e['step'] == 'route']
     assert recs and recs[0]['data'].get('source') == 'portfolio:tm_relax', pipe.ledger
 
@@ -95,8 +96,7 @@ sys.exit(1)
 
 def _pipe_tm(body):
     d = tempfile.mkdtemp()
-    tm = os.path.join(d, 'faketm')
-    open(tm, 'w').write(body); os.chmod(tm, stat.S_IRWXU)
+    tm = write_fake_exe(os.path.join(d, 'faketm'), body)
     pipe = object.__new__(pl.Pipeline)
     pipe.workdir = d; pipe.pass_no = 0; pipe._oseq = 0; pipe.ledger = []
     pipe.board_path = os.path.join(d, 'input.kicad_pcb')
@@ -111,7 +111,7 @@ def _pipe_tm(body):
             return {'copper_layers': list(LAYERS), 'layer_aliases': dict(ALIASES)}
         if '--out' in args:
             open(args[args.index('--out') + 1], 'w').write('board')
-        return {'status': 'ok', 'seconds': 0.1}
+        return {'status': 'routed', 'seconds': 0.1}
     pipe._worker = fake_worker
     pipe.tool_gate = lambda board: dict(GATE)
     return pipe
@@ -143,7 +143,7 @@ def test_freerouting_win_stays_recordless():
     assert g is not None
     assert pipe.last_route is None
     assert orc._route_info(pipe) == {'exit_code': None, 'stopped_by': None,
-                                     'route_open_only': None, 'open_at_start': None}
+                                     'route_open_only': None, 'open_at_start': None, 'exit_reason': None}  # exit_reason: Phase 1 item 3 Step 2
 
 
 if __name__ == '__main__':

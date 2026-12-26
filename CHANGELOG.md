@@ -10,6 +10,446 @@ open-schematics) are named as published by their authors.
 
 Entries below are in a single descending order, newest first (the pre-version dated records from 2026-11-21 close the file).  The README-style sections that used to sit here (Install / Use / Modes / Honest limits) moved to the README appendix on 2026-11-25 (#149 D10).
 
+## Unreleased -- small pipeline fixes from the fourth review (2026-12-26)
+
+refs #321, pipeline area.
+
+- Portfolio race: a candidate that lost locked items or free vias the
+  base had is rejected; before, the gate only warned. On STM32-RF
+  (KiCad 10.0.9) a Freerouting candidate that drops 5 of 86 free vias
+  used to be accepted.
+- A Freerouting or KRT run that exits with an error fails its
+  candidate, even if it left a board behind.
+- time_limit_s now works for local runs.
+- With "strip existing" off, repairing a fault closes the net at least
+  as wide as the copper it removed, or leaves it alone.
+- The LLM repeat guard counts rolled_back, reverted_worse, a heal that
+  bridged nothing, and the reroute failures.
+- Suggestions work for nets named after a sheet, like /power/VDD.
+- Project files are found in folders with brackets, "Board [rev2]".
+- Run accepts a backend URL without a port, like https://router.lan, as
+  Add server already did; both now use the same check.
+- A package built on Windows ships LF files, and its index hashes match.
+
+## Unreleased -- small backend fixes from the fourth review (2026-12-26)
+
+refs #321, server area. Each has a test that fails on the old code.
+
+- An empty auth_token no longer opens first-run setup to anyone.
+- A password change needs a password different from the current one, so
+  a forced change can't keep the one the admin set.
+- Another page on the same host can't sign a user out.
+- Password hashes use scrypt p=5 at N=2^14, one of OWASP's equal
+  minimums. N=2^17 would need 128 MB per login. Existing accounts move
+  over at their next sign-in.
+- config.json and its backups are made private at startup, not only at
+  the next save.
+- Content-Length must be one plain number; bad JSON is a 400 on every
+  route; X-Forwarded-For counts only when it holds an IP address.
+- Two first requests at once can't create two account stores.
+- With several jobs at once, cancelling one can't signal another job's
+  processes after a process number was reused.
+- Settings page: "Attempt select" and "Advice regions" take true or
+  false; typing "false" used to turn them on. Jobs read a saved "false"
+  as off. The job list shows and filters error and interrupted.
+- HTTPS profile: Caddy pinned to 2.11.9, HSTS on for real host names.
+  auth.trust_proxy stays off by default: without a proxy in front it
+  would let a client choose its own address.
+
+## Unreleased -- tests that can fail, and answers that arrive (2026-12-26)
+
+- A client the backend refuses can always read the answer (refs #320).
+  The server closed the connection with the request unread, which
+  resets it; on Windows that showed "connection aborted" instead of
+  the 503, 403 or 413. It now reads and discards the rest for at most
+  one second.
+- A job's status.json is written by one thread at a time. The
+  submission could overwrite the worker's "running" with "queued", and
+  on Windows the clash failed the job. This, not the patched Popen the
+  issue suspected, made two tests flaky.
+- 14 test files that ran as plain scripts are now collected tests. Two
+  of them (test_fix_violations, test_pour_skeleton) recorded failures
+  that pytest never looked at; all their checks pass.
+- Tests that printed SKIP and passed now skip. In CI, a skip that is
+  not on a short list fails the run (tests/conftest.py).
+- CI also runs the suite on Windows. The 19 known Windows failures are
+  fixed, two of them by a skip with a reason (refs #305).
+
+## Unreleased -- desktop fixes for Windows and macOS (2026-12-26)
+
+- "Open result board" opens the board in the running KiCad's own PCB
+  editor. It used to need `pcbnew` on PATH, which standard Windows and
+  macOS installs don't have (refs #319).
+- Local runs use the KiCad install's own Python and kicad-cli instead
+  of whatever `python3` and `kicad-cli` are on PATH. On Windows
+  `python3` is often the Microsoft Store alias.
+- Tool output is read as UTF-8, not in the system code page.
+- The TraceMaker path has no default any more; it was a developer's
+  folder. A local run without it says so before doing any work.
+- The README states which platforms are supported.
+
+## Unreleased -- native kernel fails safely (2026-12-26)
+
+- Running out of memory in the native A* kernel no longer crashes the
+  worker or corrupts its memory: it frees its workspace and the Python
+  search answers instead (refs #318). After a very large window, that
+  workspace is also released once searches are small again.
+- A library that gives a wrong answer to a small known search is
+  refused when it loads.
+- Every run records whether the native kernel was used (native_kernel
+  in the ledger and in the job's status.json), and /health reports it.
+  Without it results are the same but repair steps are much slower and
+  can hit their time limits. The plugin package ships no native
+  library, so local desktop runs report "python".
+- The native grid stamper is on by default on glibc only: elsewhere the
+  C library can differ from Python on an exact tie.
+- Negative or very large search budgets, and invalid coordinates, now
+  behave as in the Python code.
+- The kernel tests show as skipped when they can't run, and fail if the
+  kernel didn't answer; before, they passed without a kernel.
+- Mapone AUTO is byte-identical (2bb6cbd0..., KiCad 10.0.9); same speed
+  and same answers on 18 large searches.
+
+## Unreleased -- DRC counts at KiCad's report limit (2026-12-26)
+
+- KiCad stops listing a violation type at 199 items (499 for clearance
+  and unconnected items), so a step that added faults behind the limit
+  read as "no worse" and was kept (refs #334). Owner's ruling
+  2026-12-26: a change whose verdict rests on a count at the limit is
+  rejected and the current board stays, in every repair step, the pass
+  and variant choice, the portfolio race, the checkpoint and the
+  violation fixer's own recount. The acceptance keys are unchanged.
+- Undersized vias and holes are counted from the board when KiCad stops
+  listing them (ai_router/drc_caps.py, worker size_census), so those
+  two types are decided on real numbers. With custom rules on these
+  sizes there is no exact count and the change is rejected.
+- Gate records name the types at the limit (capped) and the ones we
+  counted (exact_counts). copper_violations uses the exact counts, so
+  it can read higher than before on such a board (Singularity: 498 ->
+  500); violations_total is still KiCad's.
+- fix_violations skips a type that is at the limit on the base board:
+  the unlisted base faults would look router-added.
+- Measured: in 9,594 saved gate records Singularity is the only
+  development board at the limit in a counted type (its input has 212
+  undersized vias). Our counts equal KiCad's on the other 22 boards of
+  the flags b0 set and on Singularity split into halves. Replaying its saved
+  run gives the same keep/reject decision at every repair step.
+  Mapone AUTO is byte-identical (2bb6cbd0...), KiCad 10.0.9.
+
+## Unreleased -- job override allowlist (2026-12-26)
+
+- docker/job_policy.py (new, refs #335): the one list of settings a
+  submitted job may override -- the keys the plugin dialog sends plus
+  the documented time_limit_s. POST /api/runs refuses any other key
+  with a 400 naming it. Until now every plugin setting could be
+  overridden by an operator or by the plugin's shared token, among
+  them portfolio_workers, request_timeout_s, fix_violations and
+  pour_skeleton. run_job.py applies the same list to the record it
+  reads from disk.
+- LLM jobs need an admin's permission: new setting
+  routing.allow_llm_jobs, off by default, changed by admins only.
+  Without it a job whose mode is llm -- named in the job or taken
+  from the saved default -- gets a 403, and LLM cannot be saved as
+  the default mode. A backend whose saved default is already llm is
+  switched on at upgrade so that it keeps working; a backend whose
+  default is auto but which receives LLM jobs from the plugin needs
+  an admin to turn it on.
+- max_tool_calls is clamped to 1-1000, the dialog's own range; every
+  numeric override now has a range.
+- The plugin shows the backend's reason when a job is refused, not
+  only the HTTP status.
+- CONTRACT: scripts that post other override keys now get a 400. No
+  released plugin version sends any.
+
+## Unreleased -- Phase 1 item 3: phase-4-end engine adoption (2026-12-18)
+
+- docker/Dockerfile: the pinned TraceMaker engine moves from
+  phase-2-end (commit 598c4e51c2938eaf784a433afc2451a432652399)
+  to phase-4-end (commit
+  a013f365683a14db9162172552e0315bb930fece), and
+  TRACEMAKER_PINNED_SHA256 moves to the phase-4-end release
+  tarball's sha256,
+  3e28f5fa9b15924d93cd8a4b8dc16c3958cf3a8e250d5ca72e3d3a1c363c9c51.
+  Both generations report engine version 0.12.1; the archive
+  hash is the build identity, as before. Owner ruling
+  2026-12-18 (Phase 1 item 3 adoption): an accepted exception
+  to 'gate triples equal or better' -- on the 22-board wider
+  A/B under KiCad 10.0.8 copper is 1,976 -> 1,987 (nearly all
+  via_dangling), against vias 2,946 -> 2,880 (-2.2%) and peak
+  memory max 20.48 -> 17.29 GiB (-16%); the Step 1 set
+  improved 14/10/355 -> 10/9/355. Carried regressions:
+  ThePurpleOne 2/2 -> 3/3 and the juniper GND refill split
+  (stays with F6). Both opt-in flags (finish_rip_walls,
+  pair_negotiate) stay off by default; the capability probe
+  and its phase-2-end tests are unchanged (a user-supplied
+  engine may still be phase-2-end). The phase-4-end tarball
+  was packaged once from the measured binary (sha256
+  17bd40107b51d084dd4aa338d05133ff3097d77d5a3c9bba22d5b6e3214974b2)
+  and is kept in the lane records. It was published on
+  2026-12-26 (UTC) as a GitHub release on kaushikray2/TraceMaker
+  at the existing tag phase-4-end, with the third-party
+  licence texts as a separate file:
+  https://github.com/kaushikray2/TraceMaker/releases/download/phase-4-end/tracemaker-0.12.1-linux-x86_64.tar.gz
+  Deployments keep fetching the engine from their configured
+  TRACEMAKER_URL, so an upgrade must point it there. Record:
+  agent-runs/phase1-item3/RESULTS-ITEM3-ADOPT.md.
+- Hold round on the adoption (2026-12-18): the tarball was
+  rebuilt once to add the GPL-3.0 LICENSE text at its root
+  (the LICENSE file of the TraceMaker repo at the pinned
+  commit), which moved its sha256 to the value above before
+  anything was hosted; and the backend now warns when the
+  pinned engine build is not installed -- a startup
+  `TraceMaker WARNING` log line, `engine_pin_missing` on
+  /health, and a banner in both web UIs -- so a missed engine
+  upgrade (the configured URL still pointing at the previous
+  release's archive) no longer looks like a success. The
+  backend keeps running with the installed engine; the
+  warning is not a refusal.
+- Hold round 2 on the adoption (2026-12-19): the tarball was
+  rebuilt one final time to add NOTICE (byte-identical to the
+  TraceMaker repo at the pinned commit: the GPL section 7
+  additional permission for linking NVIDIA's CUDA runtime
+  and the third-party library credits) beside LICENSE, with
+  every tar member owned by root/0, which moved its sha256
+  to the value above, before anything was hosted. The four
+  file://-URL bootstrap tests that cannot run on native
+  Windows (they build file:// + a Windows path, which the
+  Linux-only server cannot parse -- a test-setup limit, not
+  a server fault) are now skipped there with that reason;
+  they still run on Linux.
+
+## Unreleased -- KiCad base image (2026-12-14)
+
+- docker/Dockerfile.kicad-base (new): the KiCad layer of the
+  backend image (Ubuntu 24.04, the KiCad 10.0 PPA, the pinned
+  10.0.9 packages, the backend apt/Python dependencies) is
+  now its own image, published to GHCR as
+  ghcr.io/kaushikray2/ai-router-kicad-base:<kicad-version>-<n>
+  by a manually triggered workflow
+  (.github/workflows/kicad-base.yml, workflow_dispatch only).
+  docker/Dockerfile builds FROM it, pinned by digest, so CI
+  and local builds never touch the PPA and a PPA supersede
+  can no longer break the build (#356). A deliberate KiCad
+  bump is its own PR: rebuild the base, move the digest,
+  repeat the #356 gate check (see the README section on the
+  KiCad base image). Every job run record now carries
+  kicad_base_image (the full tag + digest reference) next to
+  kicad_cli.
+- tests/test_item3_step2_wiring.py (#361): the two fake
+  engines in test_route_flags_gate_on_probe are built one
+  half at a time; building both up front shared one
+  probe-cache key on Windows (both stubs are sys.executable
+  there) and the second half read the stale probe answer.
+  Assertions unchanged; verified on Linux CI only (no native
+  Windows run claimed).
+
+## Unreleased -- Phase 1 item 3 Step 2 wiring (2026-12-14)
+
+- exit_reason: the engine's route.json exit_reason is now read into
+  the run record and the ledger for every engine pass, portfolio
+  variant and race leg (and the reroute-window records). A leg whose
+  engine emits none records it as absent (None) -- the phase-4-end
+  engine emits it ('complete', 'open_connections',
+  'unconnected_after_refill'); the phase-2-end engine does not emit
+  the key.
+- Two opt-in engine settings, both off by default everywhere
+  (plugin defaults and the backend's shipped default config):
+  finish_rip_walls -> --finish-rip-walls and pair_negotiate ->
+  --pair-negotiate, passed to the engine only when on, and shown in
+  the plugin dialog and both backend config UIs with experimental /
+  opt-in help text. With both off, the engine command line is
+  unchanged and the mapone / hbridge / co2mon AUTO deliveries are
+  byte-identical to the Step 1 arm-B (phase-4-end) deliveries under
+  KiCad 10.0.9. Record: agent-runs/phase1-item3/RESULTS-ITEM3-STEP2.md.
+
+## Unreleased -- KiCad 10.0.9 pin (2026-12-14)
+
+- docker/Dockerfile: the KiCad pin moves from 10.0.8~ubuntu24.04.1 to
+  10.0.9~ubuntu24.04.1 (kicad, kicad-footprints, kicad-symbols). The
+  KiCad 10.0 PPA superseded 10.0.8 on 2026-12-12, so the pinned
+  version no longer installs and every CI image build failed before
+  any test ran (#356). The version mentions in the ci.yml header
+  comment and in ai_router/naming.py move with the pin.
+- Gate check (the KiCad version is part of the judge): the delivered
+  mapone, hbridge, co2mon and vumeter boards were re-gated under the
+  old image (KiCad 10.0.8) and a new image built from this change
+  (KiCad 10.0.9), identical staged inputs and identical measuring
+  code -- the full gate record (gate triple, per-type census, via
+  count) is identical under both versions on all four boards, and
+  one mapone AUTO run end to end on the new image reproduces the
+  10.0.8 result byte-identically (gate 0/0/0, result sha256
+  b406ff0d76e4ab130e504230bca0e9328dc125319183fe741af0da3e0b308367).
+  Record: agent-runs/fix-356/RESULTS-356.md.
+
+## Unreleased -- backend web UI & accounts (branch backend-ui, 2026-11-29)
+
+The Docker backend grew a real operator UI with user accounts,
+built to one hard constraint: the plugin's HTTP API is
+byte-compatible throughout (the Phase 0 contract freeze is a
+test suite, tests/test_backend_api_contract.py plus the
+real-client compat tests, and backend_client.py is untouched).
+The backend stays Python-standard-library only; the UI's JS/CSS
+is vendored (Bootstrap 5.3.8, Bootstrap Icons 1.13.1 SVG-only,
+Alpine.js 3.17.5 CSP build, Chart.js 4.4.7 -- all MIT, hashes in
+docker/web/THIRD_PARTY_NOTICES.md), no CDN, no build step.
+
+- Phase 0: the contract freeze plus six server fixes (S1-S6):
+  cancel on a finished job -> 409 (was a silent 200); the job-log
+  endpoint seeks instead of reading the whole file; config
+  validation failures -> 400 {error, field} (was 500); the token
+  comparison is bytes-based so a non-ASCII login attempt is a
+  401, not a 500; the config read is mtime-cached; the compose
+  file pins the image tag.
+- Phase 1: accounts (docker/auth.py): scrypt password hashes,
+  users.json 0600 + atomic writes, server-side sessions (12 h
+  idle / 7 d absolute), CSRF on cookie-authenticated writes,
+  roles admin > operator > viewer enforced server-side per
+  route, login lockout (5 failures / 15 min per username and per
+  IP -> 429 + Retry-After), env-secret bootstrap
+  (AIR_ADMIN_USER + AIR_ADMIN_PASSWORD_FILE), a token-gated
+  first-run setup page, a `server.py user` recovery CLI, and an
+  audit log that never records secrets. The legacy shared-token
+  sign-in stays on until the first account exists, then defaults
+  off; admins can force it either way.
+- Phase 2: the new UI at / (the old page moved to /legacy for
+  one release), strict CSP on / and /static/*, /static hardened
+  with a realpath containment check, no-store on the app shell.
+  The three config-page tests were migrated from byte-shape to
+  intent-level assertions on the new UI.
+- Phase 3: job detail (gate summary, overrides, ledger,
+  downloads, chunked log streaming with follow, cached SVG board
+  preview), new-job submission, Security (users / sessions /
+  token / audit), Account, About. Deviations worth knowing:
+  admin-created users must change password at first sign-in;
+  clearing a saved "advanced" key in the UI does not delete it
+  server-side (edit config.json for that -- the UI says so);
+  GET /api/token is additive (masked, admin-class);
+  POST /api/runs with a non-object overrides value -> 400; the
+  audit viewer's paging cursor is a snapshot offset (entries
+  appended while paging can shift later pages).
+- Phase 4: a Playwright end-to-end suite (tests/e2e/, dev-only)
+  against a real server with seeded jobs -- setup, login/logout,
+  lockout, settings round-trip incl. both interlocks, role
+  restrictions, job list/detail, log streaming, download,
+  themes -- 13/13 scenarios, screenshots of every view in light
+  + dark under docs/ui-screenshots/. The browser caught two real
+  bugs the API tests could not:
+  * The vendored standard Alpine.js build compiles expressions
+    with new Function, which the UI's own CSP (script-src 'self',
+    no 'unsafe-eval') blocks -- the app was dead in any
+    CSP-enforcing browser. Fixed by shipping Alpine's official
+    CSP build (same version) and moving the six expressions its
+    parser cannot handle (?? chains, the overrides count) into
+    app.js methods.
+  * A request whose body the handler never read (an early
+    role/CSRF rejection, /auth/logout) left the bytes in the
+    stream; on a pooled HTTP/1.1 connection the next request was
+    parsed mid-body and failed with a bogus 400/501 (a viewer's
+    second POST returned 501; a post-logout reload could hang).
+    The server now closes the connection on any response to a
+    request whose declared body was never consumed
+    (tests/test_backend_keepalive.py). Every success path reads
+    its body and keeps pooling.
+  Also an optional Caddy HTTPS profile
+  (docker/docker-compose.https.yaml): TLS termination in front
+  of the backend with auth.trust_proxy / auth.cookie_secure --
+  verified live with Caddy's internal CA, including the Secure
+  session cookie over HTTPS.
+
+Suites: pytest 287 -> 367, standalone files 73 -> 82 (base
+3b3823f). No version bump; rides the next release.
+
+## Unreleased -- routing, diagnostics and backend work since v1.12.5 (2026-11-26 to 2026-12-14)
+
+Work merged after v1.12.5 that the dated sections above do not
+cover, grouped here on 2026-12-26 (refs #327, D17). Detail is in
+the issues and in docs/programme-plan.md.
+
+- **Reproducibility.** The default tm_relax pass is bounded by work,
+  not wall-clock time (#52), and a wall-clock timeout that decides an
+  outcome labels the run non-deterministic (#269, #293, #294, #315).
+  Portfolio engines race in heats with a fixed selection order (#66).
+- **Time limits.** Best-so-far results and one shared deadline for the
+  whole run (#61), with escalation and labelling fixes (#241, #302).
+- **ilp_repair retired from AUTO** (#262): after its failure modes were
+  fixed it closed 0 extra connections, so the kill criterion fired. It
+  stays available to LLM mode.
+- **Speed.** A native C++ A* kernel and grid rasteriser that return the
+  same paths as the Python code (#248, #255, #259).
+- **Violation fixer.** Each fix is judged by its own DRC recount instead
+  of one batch of up to 32 (#165), with the project's rules and a stage
+  time budget (#316); a failed recount no longer discards verified
+  fixes.
+- **Diagnostics.** Rules-file check (#245), pads a pour cannot reach
+  (#246) and split reports that name pins (#247), with follow-up fixes
+  (#249 to #254, #256).
+- **Crash fixes.** cmd_summary on fragments that touch a pour -- the
+  cause of six failures in the Phase 1 exam (#301); nets with duplicate
+  pad numbers (#263) and with pads in the same spot on both sides (#267).
+- **Engine comparison.** Candidates that move parts or add pours are
+  rejected, and the external engines are told the layer law (#45, #46).
+- **Bench harness** with cached inputs and a held-out guard (#62, #223
+  to #226).
+- **Backend security and availability.** Plugin token limited to the
+  plugin's own routes (#310); body limits and bounded verification
+  (#311); account hardening (#312); job queue cap, preview limits and
+  /data ownership (#313); cancel stops the whole process tree (#314);
+  fixes to the new accounts and web UI (#272 to #300).
+
+## v1.12.5 -- 2026-11-26
+
+- Gate-verdict cache: a board whose bytes, settings and project files
+  have not changed is not measured again (#190, #207, #208).
+- Add server: picking a custom server no longer puts its name in the
+  URL field on Windows (#209), and switching servers no longer leaks a
+  custom token to the presets or drops token edits (#211).
+
+## v1.12.4 -- 2026-11-26
+
+- Critical: Variant B never ran in v1.12.3 (a regression from #189);
+  it now runs on its own pipeline and settings copy (#191).
+- A failed engine run can no longer become the delivered board (#193).
+- fix_violations no longer deletes free stitching vias (#195).
+- Existing installs move from the old 20M work budget to 40M (#196).
+- Upgrades: TRACEMAKER_URL is used when the pinned engine is missing,
+  instead of the stored URL (#192).
+- Also: LLM mode never runs as Reproducible, at the pipeline level too
+  (#194); escaped provenance on the config page (#197); rules-file
+  lookup and layer-aware skeleton checks (#198).
+- New: Add server / Remove server for custom backends (#199).
+
+## v1.12.3 -- 2026-11-26
+
+- The Reproducible run's tm_relax pass was always refused; it is now
+  budgeted by rounds (#184), and an engine's error message is no longer
+  dropped, which had hidden that (#188).
+- LLM mode could run as Reproducible (#185); a stale pour skeleton could
+  be reused after a via move (#186); a fix_violations rollback lost via
+  details (#187); settings were changed in the caller's copy (#189).
+
+## v1.12.2 -- 2026-11-26
+
+- Adopts the TraceMaker phase-2-end engine, pinned by commit and hash,
+  with structured results in the run record (#170).
+- New run actions: Reproducible run and Finish this board (#171).
+- New fix_violations stage repairs router-added DRC faults (#155 to
+  #166).
+- Default work budget raised from 20M to 40M (#180); audit fixes #173
+  to #179 and #181 to #183.
+
+## v1.12.1 -- 2026-11-25
+
+- The dialog fits small displays: settings scroll, and the buttons and
+  log stay visible (#169).
+- Copyright headers across the repository.
+
+## v1.12.0 -- 2026-11-25
+
+- Dialog redesign: layer controls built from the open board, smart
+  defaults and a status lamp (#168).
+- Results are named by project, date and time, and never overwrite an
+  earlier one (#167).
+
 ## License change -- 2026-11-24
 
 The project is relicensed from MIT to **GPL-3.0-or-later** (SPDX: GPL-3.0-or-later), matching KiCad's own licensing. The change applies from this commit forward; releases through v1.10.2 were distributed under MIT, and copies already out there keep those terms. Sample boards in `docker/selftest/` remain under their original licenses.

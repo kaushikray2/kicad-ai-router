@@ -1,3 +1,5 @@
+> **Pivot (2026-11-29).** This file is the pre-pivot record. The programme of record from tag `pivot-2026-11-29` is [docs/programme-plan.md](docs/programme-plan.md), which supersedes the open sequence below (P2.2-P2.17 and the Phase 3 candidates). The Done history below stays as the record. Feature preservation inventory: [docs/pivot-inventory.md](docs/pivot-inventory.md).
+
 # Phase 2 plan — finisher upgrades
 
 Status tracker for the Phase 2 programme. **This file is updated with
@@ -782,26 +784,238 @@ the 1.12.3 zip retired; the shipped zip registers exactly
 one AIRouterPlugin under KiCad pcbnew.LoadPlugins.
 
 
+### Off-plan -- external audit round 7 fix pass (2026-11-26)
+
+Five claims audited against v1.12.4 (d653e6e) and the held
+P2.7a branch; all five verified real. Four fixed, one filed
+for the owner's ruling:
+
+- #209 (HIGH, code-verified; the wxMSW leg is unverified by
+  us -- the bench is wxGTK): picking a custom server left
+  its NAME in the Backend URL field on Windows -- the
+  native combo overwrites the field with the selected label
+  after the handler returns. The pick now defers its field
+  writes (wx.CallAfter) and does not Skip for a custom
+  entry; validate_new_server also rejects duplicate names.
+- #211 (MEDIUM): switching servers leaked the custom token
+  to presets (persisted as cfg['backend_token'], sent to
+  the preset, 401) and dropped unsaved token edits
+  (sync_server_token ran only in collect_cfg);
+  _refresh_remove_btn lacked the _running guard. The dialog
+  now tracks the represented entry (_sel_entry), folds an
+  outgoing custom's token in at pick/add time, and stashes
+  and restores the non-custom token (_preset_token), so a
+  preset never inherits a custom server's token.
+- #207 (HIGH; latent on main, live on combination): the
+  P2.7a gate-verdict cache key omitted the .kicad_pro /
+  .kicad_dru sidecars the DRC verdict depends on --
+  reproduced behaviourally (a sidecar-only clearance edit,
+  0.25 -> 3.0, was served the stale 138-violation verdict;
+  a fresh DRC read 445). Not reachable in a main-line run
+  as shipped -- nothing mutates the sidecar snapshot
+  mid-run; it fires when the engineered-nets in-place
+  .kicad_pro patch combines with the cache. Fixed on the
+  branch before merge: the key now fingerprints the
+  sidecars _sidecars() places beside the measured board.
+- #208 (LOW): the cache keyed the base board as 'self' but
+  byte-identical files under the reference tuple, so a
+  finalize-pattern twin was re-measured. Byte-identical
+  boards now share the base's entry (their deltas are the
+  base's own -- 0 -- under either reference state).
+- #212 (LOW, OPEN for the owner's ruling): run_auto orphans
+  the caller-constructed Pipeline (workdir + strip + the
+  1.1 s sleep) on every Variant B run -- the #191
+  construction. The reuse fix is foreclosed by #191's own
+  isolation test; the ticket carries a design sketch
+  (accept the cost / caller-contract change / lazy
+  Pipeline).
+
+#190 (P2.7a) landed with this pass: the held local merge
+was dropped, the cache corrected on the branch, and the
+merge redone. No version bump; production backends stay
+on 1.10.2.
+
+
+### Off-plan -- external audit round 8 fix pass, main (2026-11-26)
+
+One residual claim against the round 7 #211 fix, verified
+real by code trace and a driven handler sequence:
+
+- #213 (MEDIUM): editing the Backend URL after picking a
+  custom server detached _sel_entry while the token field
+  still held that server's token; the next custom pick's
+  stash branch then recorded the custom token as
+  _preset_token, and a later preset pick injected it (and
+  collect_cfg persisted it). The dialog now tracks whether
+  the token field's content is custom-derived
+  (_tok_from_custom: set when a custom pick applies,
+  cleared when a preset pick applies, on remove, and when
+  the user types a token while no custom entry is
+  represented) and stashes only genuinely non-custom
+  content; the add-server stash carries the same guard.
+  Regression tests drive the full pick -> edit -> pick ->
+  preset sequence (fail-before / pass-after); the xvfb
+  add-server smoke stays green.
+
+The round also filed #214 (the engineered-nets LLM-mode
+half-state, record-only -- the remedy is the #60+#141
+ruling) and the branch-side fixes #215-#219 on the
+engineered-nets-gui branch, and appended a second
+discrepancy to #200 (record-only; still parked). No
+version bump; production backends stay on 1.10.2.
+
+
+### Off-plan -- v1.12.5 release: P2.7a gate-verdict cache + Add server picker fixes (2026-11-26)
+
+Patch release carrying P2.7a (#190, landed on main in
+352c125) and the external audit round 7 fixes to Add
+server (#209, #211, recorded above): #190 (tool_gate
+verdict cache keyed on the board bytes plus the config
+fingerprint and reference states -- repeated gates on
+unchanged boards are served from the cache and recorded
+as such in the ledger; merged-tree mapone AUTO: 12 gate
+calls, 2 DRC measurements, gate wall 14.8 s of a 98.0 s
+run, final 0/0/0), #207 (the cache key now fingerprints
+the beside-board .kicad_pro / .kicad_dru sidecars the
+DRC verdict depends on), #208 (byte-identical boards
+share the base's cache entry), #209 (server pick defers
+its field writes via wx.CallAfter and does not Skip for
+a custom entry -- on Windows the native combo overwrote
+the URL with the server NAME; duplicate server names
+also rejected), #211 (switching servers no longer leaks
+a custom server's token to presets or drops unsaved
+token edits). #212 (run_auto's orphaned caller Pipeline)
+stays open for the owner's ruling. VERSION and
+BACKEND_VERSION to 1.12.5 (code only; production
+backends stay on 1.10.2, no redeploy). pcm-repo
+regenerated: ai-router-1.12.5.zip (128005 bytes, sha256
+5c638c4292edca14a0115587587923bd161c8f086ae80a6b92e46f2d58b4b759),
+the 1.12.4 zip retired; the shipped zip registers
+exactly one AIRouterPlugin under KiCad
+pcbnew.LoadPlugins.
+
+### Off-plan -- external audit round 10 fix pass, main (2026-11-26)
+The auditor attested rounds 5-8 and the P2.7a cache clean
+and found five defects in the just-landed #62 bench
+harness and one #186 residual; all verified real against
+bdfbfa1 and fixed in their own chains. #223 [HIGH]: the
+nothing-worse gate passed crashed candidate boards --
+run_board recorded status=done with no caused/gate when
+the pipeline produced no final board, and nothing_worse
+read a missing caused as {} and skipped None gate values;
+a fully crashed candidate passed compare --gate (exit 0)
+and ramp advanced past crashed tiers, while aggregates
+summed only over gated records so crashes lowered the
+totals. Now: no final board = error record; status !=
+done, missing caused, or any None gate value is an
+immediate regression on either side; aggregates count
+missing/error records explicitly and the markdown shows
+them (CLI proof: synthetic crashed candidate -> gate
+FAIL, exit 3). #224: the resume guard matched prepared
+input + cfg fingerprint only -- the fingerprint hashes
+the tracemaker_path STRING, so an in-place engine rebuild
+or a plugin update mixed stale records under a new
+manifest identity; records now persist engine_sha256 +
+git_sha and the guard checks both. #225 (bundle): the
+README/test cfg key tm_work was not a real key ('work'
+is) and silently changed only the fingerprint -- docs
+and test fixed, effective_cfg warns loudly on unknown
+override keys; effective_cfg takes machine tool paths
+(tracemaker_path, kicad_cli) from config.load() instead
+of the stale DEFAULTS path; kicad_drc uses the configured
+kicad_cli; worker_op unlinks a stale .result.json before
+invoking the worker (return code deliberately not gated:
+the worker writes its result before exit and pcbnew can
+segfault at exit after successful work). #226:
+inventory._siblings delegated to naming.sidecar_paths
+(#182/#198) -- renamed boards no longer lose their
+project .kicad_pro/.kicad_dru in prep. #227: worker
+_SKEL_CACHE via_sig now carries (TopLayer(), BottomLayer())
+-- the skeleton consumes vias via IsOnLayer, so a
+span-only via rework (through -> blind) changed the tree
+while the #186 signature stood still; the #186 test
+gains a span-only leg. The two branch-side round 10
+items (#228, #229) are recorded on the engineered-nets-gui
+branch's plan.md. Suites: pytest 158 + new bench tests,
+standalone per the fix pass report. No version bump
+(harness/tooling + one worker cache-key fix; rides the
+next release).
+
+### Off-plan -- backend web UI & accounts (branch `backend-ui`, 2026-11-29)
+
+Owner-adopted plan executed in four phases on one branch; not
+part of the numbered roadmap. The Docker backend's operator page
+became a real web UI with user accounts, under a byte-compatible
+API guarantee for the plugin (Phase 0 froze the HTTP contract as
+tests; backend_client.py untouched). P0: contract freeze + six
+server fixes S1-S6 (cancel-on-finished 409, log-tail seek, config
+validation 400 {error, field}, bytes token compare, config mtime
+cache, compose tag pin). P1: docker/auth.py -- scrypt users,
+server-side sessions, CSRF, server-side role matrix
+(admin/operator/viewer), login lockout, env-secret bootstrap,
+token-gated first-run setup, recovery CLI, audit log; legacy
+token sign-in defaults off once a user exists. P2: vendored
+Bootstrap/Alpine/Chart.js UI at /, old page at /legacy, strict
+CSP, the three config-page tests migrated to intent-level
+assertions. P3: job detail + log streaming + SVG preview,
+new-job, Security/Account/About views. P4: Playwright e2e
+(tests/e2e/, 13/13 scenarios, docs/ui-screenshots/ in light +
+dark), which caught two real bugs the API suites could not: the
+standard Alpine.js build needs eval and was dead under the UI's
+own CSP (switched to Alpine's CSP build + parser-safe
+templates), and unread request bodies poisoned pooled keep-alive
+connections (server now closes those connections;
+tests/test_backend_keepalive.py). Optional Caddy HTTPS profile
+(docker/docker-compose.https.yaml) verified live with Caddy's
+internal CA. Suites: pytest 287 -> 367, standalone files 73 ->
+82 (base 3b3823f). No version bump; PR opened for owner review,
+not merged.
+
 ## In progress
 
-- Nothing in flight. v1.12.4 (external audit round 6
-  fixes #191-#198 + Add server #199) is released and
-  recorded in Done above; production backends stay on
-  1.10.2 until the owner calls a deploy.
-  Next in sequence: **P2.7a** (below) -- #190 is complete
-  on branch p27a-perf and rides the next release. Open
-  owner items: the #164/#165/#166 design rulings; #172
-  (route-batch) stays open with its assessment.
-
+- Phase 2E is under way. **#62 (bench harness) and #66
+  (portfolio racing) have landed** on `main` (see the Phase 2E
+  section); next in the block is item 3, the fair engine A/B
+  (#45/#46/#52).
+  v1.12.5 (P2.7a #190 + round 7 fixes #207-#211) is
+  released and recorded in Done above; production
+  backends stay on 1.10.2 until the owner calls a
+  deploy. Open owner
+  items: the #164/#165/#166 design rulings; #212
+  (run_auto's orphaned Pipeline) with its design
+  sketch; #172 (route-batch) stays open with its
+  assessment.
 
 ## Remaining (in sequence)
 
 ### P2.7a — Performance quick wins (4–8 h)
-Remove verified double-gating (the base is gated twice per run; the
-final is gated by finalize and again by both callers; the portfolio
-winner is re-gated — ~2 gate cycles saved per run, ~4 on escalation);
-a persistent worker process or batched gate calls; profile one AUTO run
-end to end and attack the top fixed cost.
+**Landed on main (#190).** The
+profile was worse than the estimate: a mapone AUTO run made 12 gate
+calls for 2 distinct board states — 85.1 s of gate wall in a 174.6 s
+run (base twice, portfolio winner 8x on identical bytes, final
+twice). `tool_gate` now caches verdicts keyed on the board's exact
+sha256 + a config fingerprint + the base-reference and lock-census
+state a verdict depends on; identical bytes under identical state
+are served (ledger records carry `cached: true`), any mutation
+misses. Same mapone run after: 2 DRC measurements, gate wall
+14.7 s, total 91.6 s (-47%), every verdict identical and the
+delivered board byte-identical. Nomad (both escalation variants):
+38 gate calls, 8 measurements, 30 served. Per-gate cost is ~90%
+kicad-cli DRC against ~0.7 s of worker startup, so the
+persistent-worker arm was measured and declined — the cache
+removes the redundant measurements outright. Self-test boards
+after: hbridge 0/0/0, mapone 0/0/0; Nomad 1/1/13 locally (older
+pinned engine; the one miss is a 3V3 pour connection — the
+fixture's documented AUTO wander class, cf. the v1.12.3
+acceptance run's 3/1/13 on the phase-2-end backend). Suites:
+pytest 107, standalone 47/47.
+
+Landed via the round 7 pass (below): the cache was corrected
+on the branch first (#207 sidecar fingerprint, #208
+byte-identical keying), then merged. Merged tree: pytest
+150, standalone 57/57. Merged-tree mapone AUTO profile:
+12 gate calls, 2 DRC measurements, gate wall 14.8 s of a
+98.0 s run, final envelope 0/0/0.
 
 ### Phase 2E — engine & measurement block
 Six features adapted from the WeaveEngine review (2026-11-24; ideas
@@ -820,6 +1034,24 @@ definition comes from it.
    on raw counts. Committing the harness this way also discharges
    #54's remainder. First because every later verdict in this block,
    and the final exam, rides on it.
+   **LANDED 2026-11-26** on `main` (merged from branch `phase2e-bench-harness`, merge 29ebf85):
+   `bench_harness/` in the repo -- inventory with the
+   train/held-out split and a hard exam guard (held-out boards
+   refused outside `--exam`), prepared-input cache keyed by
+   source-file hash with byte-stability verified on every hit
+   (strip via the pipeline's own worker), single-stack runs
+   recording the gate triple + wall + ledger + a manifest
+   (git SHA, version, engine sha256, config fingerprint),
+   KiCad-DRC caused deltas per board per kind, A/B compare
+   tables, the nothing-worse gate, and a tiered ramp that
+   stops at the first regressing tier. Proof (train + fixture
+   boards only): selftest fixtures reproduced (hbridge 0/0/0,
+   mapone 0/0/0, Nomad 0/0/13), three dataset-v3 train boards
+   (one per stratum) ran end-to-end, a stack-vs-itself A/B
+   returned identical triples with the gate passing, and a
+   held-out selection was refused. This discharges #54's
+   remainder (comment posted there; #54 itself stays open
+   for the owner's closure call).
 2. **#66 — portfolio racing, fixed-order selection.** Race
    whole engine passes at varied parameter sets, in heats; selection
    keeps the first COMPLETE variant in a fixed priority order, never
@@ -828,15 +1060,137 @@ definition comes from it.
    contract. Discharges #52's reproducibility defect in the portfolio
    stage. Before the A/B, so the A/B measures engines rather than a
    timing race.
-3. **Fair engine A/B — #45, #46, #52.** The queued slot, now here:
-   KRT design-invariance gate + `--keep-placement`; Freerouting
-   `-mt 1` and power-type DSN layer export; tm_relax bounded by
-   rounds, on #66's deterministic selection. Report faults /
-   wirelength / vias alongside unconnected.
+   **LANDED 2026-11-27** on `main` (merged from branch
+   `phase2e-portfolio-racing`, off bdfbfa1; merge cbfbe24):
+   `Pipeline.tool_portfolio` now races the
+   configured candidate list in heats of `portfolio_workers`
+   (new config key, default 4). Selection is a pure function of
+   the finished leg outcomes: the first COMPLETE candidate
+   (gate unconnected 0 and fault count 0) in the configured
+   order wins; if none completes, the pre-#66 best-`_accept_key`
+   fallback decides, ties to the earlier candidate -- a
+   deliberate semantics change per this item's text (previously
+   the best key always won). Parallel legs run as child
+   processes (`ai_router/race_leg.py`) on the shared stripped
+   base, each in its own workdir; a decided heat
+   group-terminates still-running legs (recorded `out-raced`),
+   later heats never start (`not-run`); workers=1 runs the same
+   scheduler in-process with early stop. No wall-clock input
+   to selection -- the only timer is a per-leg watchdog
+   backstop -- so deterministic mode stays deterministic. The
+   ledger's portfolio record gains a per-leg `termination`
+   (finished/failed/no_board/out-raced/not-run) and a `racing`
+   block. Suites: pytest 170 (158 + 12 new), standalone 59/59.
+   Proof on the #62 harness (train + fixtures; every per-board
+   record verified status=done with a real gate triple -- the
+   pre-#223 compare in this branch treated as advisory only):
+   single-set baseline vs raced trio vs sequential trio. The
+   stage winner key was never worse than the baseline's only
+   leg on any board; STM32-RF's winner improved (tm_global
+   (40,4) over tm_relax (42,6); delivered 0/0/37 vs 0/0/38, at
+   the cost of +1 caused starved_thermal, identical in the
+   sequential trio -- a property of the candidate set, not of
+   racing); fixtures reproduced (hbridge/mapone/blind-vias
+   0/0/0, juniper 1/0/33, Nomad 0/0/13 in two of three runs).
+   Leg keys reproduced component-for-component across
+   sequential and raced runs on STM32-RF and juniper, and
+   Nomad's raced winner board was byte-identical (sha256) to
+   the sequential run's; Nomad's legs and post-portfolio passes
+   vary run-to-run in default mode (the #52 property -- one
+   raced run delivered 1/0/13 from a byte-identical seed),
+   which is item 3's A/B to measure, not racing's to fix.
+   Delivered walls showed no racing win: the raced stack ran
+   under load 10-25 from parallel work on the box while the
+   baseline ran near-idle; the leg-second arithmetic (stage
+   wall = slowest leg, not the sum of legs) is the mechanism
+   evidence, and the fair wall verdict belongs to item 3.
+   The default `engine_portfolio` is unchanged ('tm_relax');
+   the owner ruled 2026-11-27 that it stays 'tm_relax' only
+   (the trio remains opt-in via config).
+3. **Fair engine A/B — #45, #46, #52. DONE (2026-11-27;
+   #45/#46/#52 closed with evidence).** Landed: KRT
+   `--keep-placement --board-rules` + banned-layer keepouts and
+   a design-invariance gate on every portfolio candidate
+   (footprints/pads/zones/outline; 1 um position tolerance for
+   Specctra round-trip noise, zones exact); Freerouting `-mt 1`
+   with banned layers exported as DSN power type and verified
+   per leg; tm_relax bounded by rounds (50 x 20M floor, `--time`
+   kept as backstop -- probes showed `--work` never bounded
+   relax and a hidden ~120 s engine cap binds without `--time`),
+   rounds/seconds/time_limited recorded per leg. Bench (harness
+   runs ab4/ab5 + ab5-nomad-fr-ml350; tables in
+   agent-runs/phase2e-ab/RESULTS-AB4.md): the trio's winner key
+   was never worse than relax-only (juniper strictly better;
+   Nomad's escape win did not survive the playbook -- every
+   Nomad arm delivered (0,0,13)); racing changed no outcome on
+   any board and bought ~0-9% wall only where no leg completes,
+   losing where one completes fast, so the shipped default
+   stays 'tm_relax' (the #66 owner ruling stands). KRT was
+   rejected by the invariance gate on 5/5 boards (pours added
+   or rewritten); Freerouting, fairly gated, completes small
+   boards at 4-40x the TM legs' copper faults and was never
+   selected. #52 repeats: candidate byte-identical 5/5 on one
+   machine, deliveries (0,0,13) x3; cross-machine (ML350) the
+   engine tournament picked a different winner
+   (time_limited=False throughout) and Nomad delivered
+   (2,1,13) -- the residual variance is engine scheduling
+   sensitivity (TraceMaker #16/#17), not the plugin bound.
+   Flagged for the owner on #52: deterministic mode's
+   engine-internal ~120 s tournament cap on Nomad-class boards
+   (changing it trades against #184).
 4. **#64 — severance penalty in finisher candidate scoring**
    and **#65 — regret-order sequencing for multi-net repair.** Implemented against the finisher and judged
    on this block's A/B battery, per their acceptance criteria: keep
    each only if the A/B says it earns its cost.
+   **DONE 2026-11-29 -- both KILL, unmerged.** The A/B ran
+   on the #62 harness (ML350; 33 verdict runs across
+   bitaxe, Nomad, SPIN and pocket-reform, plus 17
+   controls; full record in
+   agent-runs/phase2e-item4/RESULTS-AB6.md). #64
+   severance: ilp 'failed' totals identical to control
+   (9 = 9), repair activity not fewer (42 vs 41),
+   delivered outcomes identical on all four boards at
+   +6-28% wall -- the keep condition fails on its
+   primary metric. #65 regret-order: no board improved
+   completion, rounds-to-clean was already 1 in every
+   run, ilp 'failed' totals moved the wrong way (11 vs
+   9), and the both-mechanisms arm matched regret alone.
+   Both issues CLOSED as KILL; branch `phase2e-item4`
+   stays unmerged at ec8a75b as the record, the
+   mechanisms behind their default-off flags.
+   Takeaway: ilp_repair landed 0 routes across all 33
+   runs -- any future revisit starts by diagnosing why
+   ilp_repair itself doesn't land routes on these
+   boards, not by adding scoring or ordering heuristics
+   around it.
+   **MERGED 2026-11-29** to main (merge 8bbc7a1);
+   #262/#263 closed at merge: the diagnosis the
+   takeaway above asked for. `cmd_ilp_repair` now
+   records a per-attempt failure taxonomy in its diag
+   record (generation / pricing / selection / leg
+   outcome, per net per round), proven outcome-neutral
+   by a control pair (identical results modulo the new
+   `diag` key; geometrically identical delivered
+   boards). Census (12 instrumented calls replaying
+   ab6 gate states; fresh AUTO barely engages the
+   stage): generation plans never fail (70/70); of 28
+   executed legs, 3 routed, 12 failed and 13 died
+   in-process -- leg execution is the biggest sink
+   (46% inside the clearance-bump ladder), from the
+   in-process LoadBoard+refill degradation that
+   `finish_leg` already isolates into child processes;
+   the cutset pricing leak is second (16 of 61
+   net-instances: the cutset's only candidate dies
+   when pricing re-plans hard against exactly its
+   victim set); selection is exonerated (9/9
+   not-selected were all-conflicted). #263: the
+   `_plan_attempts` / `_plan_path` unpack-None crash
+   on duplicate pad names is guard-fixed; the
+   identity-keying root repair stays proposal P-E on
+   #262, alongside P-C (self-verifying cutset) and
+   P-D (leg hardening). Suites on the branch: pytest
+   287 / standalone 73; re-verified on the merged
+   main: pytest 287 / standalone 73.
 5. **#61 — best-so-far output + shared time-limit semantics.** Atomic artifact writes; a checkpoint hook rewrites
    the output whenever a pass beats the best-so-far acceptance key;
    one wall-clock deadline shared by every worker in a backend run,
@@ -844,12 +1198,158 @@ definition comes from it.
    produced under a deadline are labelled non-deterministic.
    Independent of the A/B; placed last in the block, and
    pull-forwardable if a lost long run hurts first.
+   **IMPLEMENTED 2026-11-27** on branch `phase2e-item5` (off
+   main 7326fcc; NOT yet merged -- lane sequencing lands item
+   4 first, and #61 closes at merge time): the checkpoint hook
+   (tool_gate of the current board + portfolio adoption)
+   prices candidates with the run key -- `_final_key` /
+   `_unc_key` now defined in pipeline.py, imported by the
+   orchestrator -- and rewrites the job's `result.kicad_pcb`
+   on every strict improvement, atomically (write beside +
+   rename; the result sidecars, the ledger copy and the
+   pipeline's own ledger writes are atomic the same way). One
+   absolute deadline: routing `time_limit_s` becomes
+   `deadline_epoch` once at job start (`AIR_DEADLINE_EPOCH`
+   for subprocess workers and race legs); tools refuse to
+   START new work after it (portfolio legs resolve
+   not-run/deadline, race heats stop starting), in-flight
+   engine passes are capped through their own `--time`, and
+   a result the deadline truncated is labelled
+   (`deadline_hit` / `nondeterministic` in the job status +
+   a ledger `deadline` record). Deadline-free runs are the
+   old behaviour exactly. Proof: tests/test_best_so_far.py
+   (10 tests, fail-before on 7326fcc); suites pytest 205 /
+   standalone 63 (baselines 195 / 62); live fixture proofs --
+   hbridge checkpoint run (artifact gate == delivered gate),
+   mapone under a 20 s deadline (finished in 29.6 s,
+   deadline_hit set, valid unc-5 artifact), a real run_job
+   mapone job SIGTERMed at 74 s (the portfolio winner, unc 0,
+   survived as result.kicad_pcb, byte-identical to its
+   checkpoint sha; the stripped base measures 89
+   unconnected), and a scratch-backend self-test cycle (both
+   fixture jobs done at 0 unconnected, baselines recorded,
+   verdicts PASS). Deadline semantics documented in the
+   README's backend section. Production backends untouched
+   (deployment is the owner's separate decision).
+   **MERGED 2026-11-29** to main (merge 8a045b3); #61
+   CLOSED at merge, with the acceptance evidence on the
+   issue (the SIGTERM-surviving checkpoint artifact,
+   sha256 5fbf862a71ee..., independent DRC 0 unconnected
+   vs a stripped base of 89). The audit round 11
+   follow-ups on the branch (#241 post-deadline Variant
+   A escalation, #242 deadline reporting) were fixed
+   and closed before the merge. Suites on the merged
+   tree: pytest 212 / standalone 63.
+
+**Diagnostic hardening (read-only; zero effect on routing
+decisions — protects benchmark integrity on #62 / #45 / #46 /
+#52):**
+
+- **`.kicad_dru` preflight integrity check.** Before copying
+  `.kicad_dru` into the workdir, scan for unbalanced
+  S-expressions, stray top-level tokens, or `;` comments
+  (KiCad's `.kicad_dru` parser only accepts `#` comments and
+  silently drops rules on `;`), logging a warning and a
+  ledger entry.
+- **Pour-reachability / thermal-gap starvation
+  diagnostics.** Extend #116 (`starved_thermal`) to verify
+  every pad inside a zone outline connects to an island
+  containing >= 2 pads of that net, reporting exact REF.PAD,
+  effective `thermal_gap_mm` and `zone_clearance_mm` when a
+  wide clearance (e.g. `AI-HV-*`) pinches off a pad.
+- **Pin-named & copper-anchored split reports.** Resolve
+  open ratsnest endpoints in `cmd_gate` (capped list) to
+  `REF.PAD (PIN_NAME)` or "copper of REF.PAD at (x, y)",
+  flagging same-XY cross-layer overlaps without a via;
+  surface in LLM tool payloads and ReportDialog.
+
+   **MERGED 2026-11-29** to main (merge 73df13e);
+   #245/#246/#247 closed at merge: the `.kicad_dru`
+   preflight scanner runs in
+   `Pipeline.__init__` at the workdir copy (warn +
+   ledger only; the copy always proceeds);
+   `cmd_summary` gains the `_pour_stranded` census
+   (gate record keys `pour_stranded` /
+   `pour_stranded_total` -- #116's count extended with
+   REF.PAD, `thermal_gap_mm` and `zone_clearance_mm`
+   per stranded pad) and resolved split endpoints
+   (`split_endpoints` / `split_overlaps` per split
+   net; the gate record's `split_reports` rides the
+   LLM gate payload verbatim and prints on the
+   dialog's final-gate log -- the modeless ReportDialog
+   does not exist on main; it is Section C work).
+   Zero-effect proof: full AUTO runs of the hbridge and
+   mapone fixtures (ML350, ai-router-backend:1.12.5
+   image, plugin tree swapped via AIR_PLUGIN_PATH)
+   delivered byte-identical boards and identical gate
+   records vs main 35fb3a4, and gate output on a routed
+   Nomad board is identical apart from the new keys.
+   The optional full Nomad AUTO pair also finished:
+   both trees delivered the identical gate record
+   (0 unconnected, 60 violations, 13 copper, 169 vias,
+   1627.9 mm wirelength); board bytes differ only in
+   stitch-via placement/ordering (the known playbook
+   byte variance, #52 residual (i)). Suites on the
+   branch: pytest 249 / standalone 68; re-verified on
+   the merged main: pytest 249 / standalone 68.
 
 ### P2.7b — C/C++ A* kernel (6–10 h)
 A small ctypes 3D grid A* so the P2.2 / P2.3 searches are not
 interpreter-capped (expected 50–100× on the inner loop). Identical
 paths out for identical grids in, proven against the Python
 implementation on the fixture battery before use.
+
+**Status: MERGED 2026-11-29** to main (merge 0c3a982); #248
+closed at merge. `native/astar_kernel.cpp` (one search routine,
+C++17, built -ffp-contract=off / no fast-math so costs stay
+bit-identical to CPython doubles) + ctypes binding
+`ai_router/astar_kernel.py`; `Grid.astar` tries the kernel first
+and falls back to the Python search unchanged on any problem
+(kill switch `AIR_ASTAR_KERNEL=0`; `AIR_ASTAR_KERNEL_SO` pins a
+specific .so). The backend image builds the .so into the package
+(Dockerfile); the PCM zip ships only the pure-Python binding, so
+plugin-side runs use the Python search until a native-distribution
+decision is made. Identity proof: 89/89 harvested real finisher
+grids (hbridge / mapone / Nomad heal attempts, incl. no-path and
+max_pops cases) + the synthetic battery in
+`tests/test_astar_kernel.py` — exact (path, cost) equality
+everywhere; hbridge + mapone AUTO runs on the ML350 byte-identical
+kernel-on vs kernel-off. Measured speedup (zorinbox, shared box):
+20–31× on substantial real searches, ~22× aggregate — below the
+50–100× estimate above; the residual kernel cost is per-call
+full-grid state (dist/prev arrays), not the inner loop itself.
+Scope note: `cutset_astar` (the Pareto-label MCR search) is NOT
+kernelled here — it is the P2.2 substrate and a separate, larger
+kernel job if P2.2 wants one.
+Suites on the branch: pytest 251 / standalone 69;
+re-verified on the merged main: pytest 251 /
+standalone 69.
+
+Follow-on (#259): generation-stamped kernel workspace +
+goal layer mask -- **MERGED 2026-11-29** to main (merge
+1b2dad2); #259 closed at merge. The per-call full-grid
+state named above is gone: a thread_local grow-only
+workspace with generation-stamped dist/prev
+(block-granularity stamps -- the per-cell form measured
+11-21% slower on real searches) and a uint64 goal layer
+mask for single-XY goal sets (stamped-array fallback
+otherwise); ABI, kill switch and the fail-soft contract
+unchanged. Identity re-proven exact: 89/89 harvested
+grids + 34/34 synthetic cases + hbridge/mapone AUTO
+byte-identical. Measured honestly (zorinbox A/B, old vs
+new kernel): full searches at parity (0.88-1.07x) -- the
+80-150x expectation for this step did not materialise;
+the win is in capped searches (max_pops=200: 0.21x,
+about 4.7x faster; max_pops=2000: 0.69x), the via-hunt
+shape that runs thousands of times per finish. Phase 2
+of the same lane: Grid.build measured at 26.4% of
+finish/heal wall, so the rasteriser was kernelled too
+(`air_stamp_grid`, Grid.build only -- build_owners had
+no calls in the measured workloads); 99/99 harvested
+builds byte-identical, Nomad heal wall 124.2 s to
+94.0 s (-24%). Suites on the branch: pytest 271 /
+standalone 71; re-verified on the merged main:
+pytest 279 / standalone 71.
 
 ### P2.2 — MCR victim selection, top-K (15–25 h)
 `_plan_attempts` emits a single cut-set when singles are empty (attempt
@@ -1373,9 +1873,152 @@ isolation only — no coupling simulation, no dB claims.
   completes the engineered-nets block (#67-#71 + #42) as first
   drafts; the branch merges only after the final exam.
 
+#### Pre-merge closure before the Final Exam (#131)
+
+Owner's closure list for the engineered-nets block, recorded
+2026-11-27. These items land on the branch before the merge
+gate above is evaluated; the exam rules themselves are
+unchanged.
+
+- **P2.8 (#67) — `tol_pct` wiring + pour-gate fixture.**
+  Validate `0 < tol_pct <= 50` in
+  `markings._check_impedance_entry` (default 10% per
+  IPC-2141A / IPC-6012E) and surface it under ImpedanceForm
+  Advanced. GATE-10 stays the geometric neck-down/step
+  check; add per-layer stackup Z0(w_routed, layer) grading
+  against `z0_ohm * (1 ± tol_pct/100)`. Live-exercise the
+  pour-dependent rfcheck gates — GATE-1 (corridor
+  severance), GATE-8 (thermal-relief RF ground pads),
+  GATE-12 (power-vs-GND reference pour) — on a 4-layer
+  GND-pour acceptance fixture.
+- **P2.9 (#68) — UNKNOWN loads, `root.pin`, rail naming +
+  chained-chain fixture.** Saveable UNKNOWN loads
+  (`"unknown": true` in `loads.<ref>`, mutually exclusive
+  with `peak_a`/`kb`) route into powertree's existing
+  `unknown_loads` → `complete=False` resistances-only path.
+  Enforce `root.pin` in `powerplan._plan_rail` (emit
+  `declared_root_pin_not_on_net` when unmatched). Include
+  `'marked_nets'` in `tool_power()`'s early returns
+  (`netlist_unavailable`, `tree_failed`, `needs_stackup`) so
+  recorded-only rows name their rails instead of
+  "Power — rail". Live-exercise a chained buck regulator +
+  conduit (`r_mohm`/`rating_a`) + protective fuse floor
+  (#136) on a 3-rail board.
+- **P2.10 (#69) — meander upgrade + live fixture.** Upgrade
+  `worker.cmd_meander` before live acceptance: edge-to-edge
+  leg spacing `S >= max(3W, 3H_diel, 2*clr + 0.2)` against
+  ladder self-coupling speedup; lobe height cap <= 3.0 mm;
+  45° chamfers replacing 90° corners with closed-form
+  `(2 - sqrt(2))c` length compensation; probe unlocked
+  straight segments in descending length order on both sides
+  (+1/-1) against same-layer obstacles and Edge.Cuts. Then a
+  live meander acceptance fixture proving skew tunes into
+  tolerance at 0 added DRC faults, reporting PASS with the
+  post-meander delta (the #217 reporting fix is already
+  shipped; the fixture is the remaining work).
+- **P2.11 (#70) — #200 unparked + IEC creepage follow-up.**
+  #200 is unparked by the owner's 2026-11-27 ruling: fix it
+  with one shared `_hv_worst_pair_req_mm(...,
+  terminations=True)` helper across `_eng_patch_pro_hv` and
+  `_domain_setup`, including the implicit 0 V rest-of-board
+  domain (uncoated, max_alt) and symmetric
+  `max(req(d), req(other))`. Follow-up (pre-exam or right
+  after merge): IEC 62368-1 / IEC 60664-1 creepage — Tier 1:
+  optional `rms_v`, `insulation`
+  (functional|basic|supplementary|reinforced),
+  `material_group` (I|II|IIIa|IIIb), and explicit
+  `min_clearance_mm` / `min_creepage_mm` overrides feeding
+  `hvdomains.creepage_path` + netclasses; Tier 2: a built-in
+  estimator cross-verified from >= 3 independent published
+  vendor engineering references (TI, ADI, Würth) with linear
+  interpolation and 2x reinforced scaling, plus a warning
+  when an HV footprint's own pin pitch < required_mm.
+  Kill/pivot: stay at Tier 1 if any PD/CTI cell is ambiguous
+  across sources.
+- **Block-wide (#60 + #141 / #214) — Option (b) adopted.**
+  By the owner's 2026-11-27 ruling, markings in LLM mode
+  take Option (b): expose `pipe._eng_first_nets` in
+  `tool_board_summary()` / Pass 1 `tool_route`, and run the
+  exact deterministic `run_auto` epilogue
+  (`tool_fix_violations` → `_run_engineered_stages` →
+  `finalize` → `tool_gate` → `engineered_report` +
+  `placement_audit`) after the LLM tool loop exits. Option
+  (c) (TraceMaker session interface) stays deferred to
+  Phase 3.
+- **Already closed on the branch (recorded, not open
+  work):** `_pan_board_to` restricted to vias / segments
+  <= 4 mm (#220, fa4e2f6); `_list_sel` preserved across
+  `MarkingsEditorDialog.refresh_list()` (#221, 4628966),
+  including the net-view source-net follow-up (#228,
+  f0f0eb1).
+
 ### P2.5 — Push-and-shove spike (15–20 h, hard stop, gated behind P2.3)
 Runs only if P2.3 leaves a shove-shaped residual class behind. Default
 verdict NO unless it produces a closure nothing else has.
+
+### Parallel / Pre-Exam Polish
+
+Non-blocking items that may land alongside the sequence
+above (before the final exam unless noted); none of them
+changes an exam rule or an exit/kill gate.
+
+- **Two-tier target-keyed LLM RepeatGuard**
+  (`orchestrator.py` `run_llm`). Clean-room guard refusing
+  identical failing/no-progress calls after
+  `REPEAT_LIMIT = 2` AND consecutive failures on the same
+  target entity (`net`/`nets`/`ref`/`refs`, ignoring
+  parameter dithering) after `STREAK_LIMIT = 4`, returning an
+  explicit strategy-switch hint and resetting on progress.
+  Exit: unit tests verify stuck loops terminate in <= 6
+  calls.
+- **Deterministic Suggest-candidates detector**
+  (`markings_model.py` / `markings_dialog.py`). Read-only,
+  confidence-scored modal checklist (never auto-writes
+  sidecars, never invents currents/HV voltages) detecting
+  `_P`/`_N` diff pairs with >= 2 shared endpoints, powertree
+  rails + `"unknown": true` loads, crystal + pF load caps,
+  RF antenna-to-radio 2-hop chains + candidate pi refs,
+  indexed bus length groups (>= 3 bits), and conservative
+  HV name/isolation candidates (blank `peak_v`). Exit:
+  >= 90% precision on 5 real boards.
+- **Status (2026-11-27, branch preexam-polish):** both items
+  above LANDED on this branch. RepeatGuard: `orchestrator.RepeatGuard`
+  wired into `run_llm` (repeat tier REPEAT_LIMIT = 2, streak tier
+  STREAK_LIMIT = 4, strategy-switch hint, progress resets both
+  tiers); exit met -- unit tests show an identical stuck loop
+  stops executing after 2 calls and a parameter-dithered
+  same-target loop after 4 (inside the <= 6 bound). Suggest
+  detector: landed as `ai_router/suggest.py` (pure detectors +
+  pcbnew loader, shipped in the PCM zip); the modal-checklist
+  wiring into `markings_dialog.py` follows the engineered-nets
+  merge, since those files live on that line. Exit met -- 9
+  candidates over 5 real boards (hbridge, mapone, Nomad fixture,
+  STM32-RF, juniper twig; fixtures/train only), 9 true positives,
+  100% precision, after two measurement-driven fixes (crystal
+  GND-pad pollution; RF feed-choke / radio-on-the-antenna-net).
+  The differential-pair, bus-group and HV detectors produced no
+  candidates on those boards -- unit-tested only, no precision
+  evidence yet. Full record: zorinbox
+  agent-runs/preexam-polish/measure/RESULTS-SUGGEST.md.
+- **Status (2026-11-29):** both items above MERGED to
+  main (merge 2408bb6), after the audit round 11
+  follow-ups on the branch (#239 RepeatGuard
+  failure-detection, per-tool target keys and per-call
+  progress reset; #240 detector coverage gaps) and the
+  #243 0V ground-alias guard. Suites on the merged
+  tree: pytest 236 / standalone 65. The Suggest
+  detector's dialog wiring still follows the
+  engineered-nets merge, as recorded above.
+- **Two-phase silkscreen- & inner-pour-safe GND stitching**
+  (`worker.cmd_stitch`; optional pre-exam or Phase 3).
+  Exclude foreign inner-layer pours and `F.SilkS`/`B.SilkS`
+  text/outlines on grid stitching passes, followed by
+  targeted island-saving vias (0.1 mm pour ring). Note:
+  affects AUTO deliverables — only land ahead of #131 if
+  validated on dev boards first; otherwise defer to Phase 3.
+- **GUI & lifecycle polish.** Modeless ReportDialog on
+  Windows for live canvas panning (consider); resolve #212
+  (`run_auto` orphaned caller `Pipeline`).
 
 ### Final exam
 The 49 held-out dataset-v3 boards have never been run. At the end of
@@ -1452,6 +2095,33 @@ earlier would mean sizing workstreams against numbers nobody has.
   auditgeom/audit_zones worker commands, pipeline preprocess with
   ledger provenance, RF-class first_nets advice.  The same
   materialisation layer serves #70/#71.
+
+- **Automated component placement** (`autoplacement_plan.md`,
+  Stages 0–4 / Phases A0–A5). Share a
+  KiCad-version-independent JSON geometry IR (`place_ir.py`)
+  with the KiCad 11 IPC migration above, so board extraction
+  is written once for both routing and placement. Core
+  architecture: 3-layer collision model (`F.CrtYd`,
+  `B.CrtYd`, `through_board` PTH/NPTH drills + heights),
+  `PCB_GROUP` rigid macros, KiCad 9/10 native placement rule
+  areas (sheet/class/group), `held_by_locked_copper`
+  auto-anchoring, 10 nF–1 µF decoupling & structural
+  switcher hot-loop rules (`SW`/`BST`/`FB`,
+  smallest-cap-first, outward `away` inductor orientation,
+  4 mm `FB` keep-away), net-selective IC escape moats +
+  1.2 mm fine-pitch pad exit corridors, weighted
+  schematic-graph passive clustering (`isHelper` guard),
+  Python reference SA → C++17 `libair_place` (with optional
+  >= 400-part electrostatic seed), and Stage 4 closed-loop
+  TraceMaker routing-probe selection. Benchmarked on a
+  leak-free 3-arm re-placement protocol (Human vs.
+  Unclustered HPWL vs. Full Auto-Placer).
+- **Optional multimodal `look` tool** for vision-capable LLM
+  endpoints. Read-only cropped SVG/PNG region view paired
+  strictly with exact numeric open-connection/DRC lists
+  (<= 4 images/run; the LLM never emits geometry). Kill
+  criterion: skip unless benchmarks show measurable triage
+  reduction over pin-named text reports.
 
 ### How it gets written
 

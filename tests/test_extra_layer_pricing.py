@@ -29,11 +29,9 @@ import os, sys
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', 'ai_router'))
 
 def test_extra_layer_travels_at_unit_cost():
-    try:
-        import pcbnew
-        import worker as w
-    except Exception:
-        print('SKIP extra-layer pricing test: no pcbnew'); return
+    import pytest
+    pcbnew = pytest.importorskip('pcbnew')
+    import worker as w  # outside the guard: a broken worker must fail, not skip
     b = pcbnew.BOARD(); b.SetCopperLayerCount(4)
     saved = (w.BANNED_LAYER_IDS, dict(w.LAYER_COST_BY_ID), list(w.LAYER_COST_UNRESOLVED), list(w.NO_TRACKS_ON_UNRESOLVED))
     try:

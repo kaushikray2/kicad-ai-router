@@ -36,26 +36,30 @@ import os, shutil, subprocess, threading, time
 import wx
 try:
     from . import config as cfgmod
-    from .pipeline import Pipeline
+    from .pipeline import Pipeline, with_deadline
     from . import orchestrator
     from . import backend_client
     from . import naming
+    from . import kicad_tools
     from . import ui_model
     from . import board_facts
     from . import board_index
     from . import markings_model as eng_model
     from . import markings_dialog
+    from . import engine_run
 except ImportError:
     import config as cfgmod
-    from pipeline import Pipeline
+    from pipeline import Pipeline, with_deadline
     import orchestrator
     import backend_client
     import naming
+    import kicad_tools
     import ui_model
     import board_facts
     import board_index
     import markings_model as eng_model
     import markings_dialog
+    import engine_run
 
 class Cancelled(Exception):
     pass
@@ -139,6 +143,9 @@ class RouterDialog(wx.Dialog):
         self.cfg = cfgmod.load()
         self.custom_servers = ui_model.sanitize_servers(self.cfg.get('backend_servers'))
         self._combo_entries = []
+        self._sel_entry = None    # #211: the custom entry the URL/token fields currently represent
+        self._preset_token = ''   # #211: the token of a non-custom selection (never a custom server's)
+        self._tok_from_custom = False  # #213: True while the token field's content is a custom server's token (incl. after a URL edit detached it from its entry) -- such content must never be stashed as the preset token
         self.cancel_event = threading.Event()
         self.worker_thread = None
         self.result = None
@@ -329,8 +336,18 @@ class RouterDialog(wx.Dialog):
         self.det_ctrl.SetToolTip(self._det_tip)
         self.det_ctrl.Bind(wx.EVT_CHECKBOX, self._on_settings_changed)
         box.Add(self.det_ctrl, 0, wx.LEFT | wx.BOTTOM, 4)
+        self.rip_walls_ctrl = wx.CheckBox(panel, label='Rip walls (experimental, opt-in) — let the engine free pins its own copper walls in')
+        self.rip_walls_ctrl.SetToolTip('Engine --finish-rip-walls: with the engine finish ladder, after the rungs, pins the best board walls in with its own routed copper are freed by ripping the wall the proof names; the opened connections are routed again and a round is kept only when open + walled improves. Experimental and unmeasured in the shipped benchmarks — off by default.')
+        self.rip_walls_ctrl.Bind(wx.EVT_CHECKBOX, self._on_settings_changed)
+        box.Add(self.rip_walls_ctrl, 0, wx.LEFT | wx.TOP, 4)
+        self.pair_neg_ctrl = wx.CheckBox(panel, label='Pair negotiation (experimental, opt-in) — coupled pairs may displace routed connections')
+        self.pair_neg_ctrl.SetToolTip('Engine --pair-negotiate: when a coupled pair finds no coupled path, it tries once more letting the pair displace routed connections, kept only if every displaced connection routes again. Experimental and unmeasured in the shipped benchmarks — off by default.')
+        self.pair_neg_ctrl.Bind(wx.EVT_CHECKBOX, self._on_settings_changed)
+        box.Add(self.pair_neg_ctrl, 0, wx.LEFT | wx.BOTTOM, 4)
+        self.flag_note = wx.StaticText(panel, label='')
+        box.Add(self.flag_note, 0, wx.LEFT | wx.BOTTOM, 4)
         self._config_controls += [self.mode_auto_rb, self.mode_llm_rb, self.passes_ctrl, self.strip_ctrl,
-                                  self.finish_ctrl, self.det_ctrl]
+                                  self.finish_ctrl, self.det_ctrl, self.rip_walls_ctrl, self.pair_neg_ctrl]
         return box
 
     # ---------------------------------------------------------- Layers group
@@ -528,6 +545,8 @@ class RouterDialog(wx.Dialog):
         self.strip_ctrl.SetValue(bool(cfg.get('strip_existing', True)))
         self.finish_ctrl.SetValue(bool(cfg.get('route_open_only', False)))
         self.det_ctrl.SetValue(bool(cfg.get('deterministic', False)))
+        self.rip_walls_ctrl.SetValue(bool(cfg.get('finish_rip_walls', False)))
+        self.pair_neg_ctrl.SetValue(bool(cfg.get('pair_negotiate', False)))
         self._apply_finish_state()
         self._apply_det_state()
         if cfg.get('use_backend'):
@@ -537,6 +556,9 @@ class RouterDialog(wx.Dialog):
         self._on_where()
         self.backend_url_ctrl.SetValue(cfg.get('backend_url', 'http://127.0.0.1:8731'))
         self.backend_tok_ctrl.SetValue(cfg.get('backend_token', ''))
+        self._sel_entry = ui_model.find_server(self.custom_servers, cfg.get('backend_url', ''))  # #211
+        self._preset_token = cfg.get('backend_token', '') if self._sel_entry is None else ''
+        self._tok_from_custom = self._sel_entry is not None  # #213
         self._refresh_remove_btn()
         self.adv_finish_signal.SetValue(int(cfg.get('finish_signal_cap', 8)))
         self.adv_finish_pour.SetValue(int(cfg.get('finish_pour_cap', 4)))
@@ -680,7 +702,7 @@ class RouterDialog(wx.Dialog):
         self.backend_url_ctrl = wx.ComboBox(panel)
         self._refresh_server_combo()
         self.backend_url_ctrl.Bind(wx.EVT_COMBOBOX, self._on_server_pick)
-        self.backend_url_ctrl.Bind(wx.EVT_TEXT, lambda e: self._refresh_remove_btn())
+        self.backend_url_ctrl.Bind(wx.EVT_TEXT, self._on_url_text)
         self.test_btn = wx.Button(panel, label='Test connection')
         self.test_btn.Bind(wx.EVT_BUTTON, self.on_test)
         brow.Add(self.backend_url_ctrl, 1, wx.ALIGN_CENTER_VERTICAL)
@@ -691,6 +713,7 @@ class RouterDialog(wx.Dialog):
         trow = wx.BoxSizer(wx.HORIZONTAL)
         trow.Add(wx.StaticText(panel, label='Backend token'), 0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 6)
         self.backend_tok_ctrl = wx.TextCtrl(panel, value='', style=wx.TE_PASSWORD)
+        self.backend_tok_ctrl.Bind(wx.EVT_TEXT, self._on_tok_text)
         self.backend_tok_ctrl.SetToolTip('The backend’s auth token (its config.json, key auth_token). Stored in your plugin config.')
         self.page_btn = wx.Button(panel, label='Backend config page')
         self.page_btn.Bind(wx.EVT_BUTTON, self.on_page)
@@ -749,6 +772,7 @@ class RouterDialog(wx.Dialog):
             c.Enable(backend)
         for c in (self.endpoint_ctrl, self.model_ctrl, self.key_ctrl, self.tm_ctrl, self.tm_browse_btn):
             c.Enable(not backend)
+        self._refresh_flag_support()
         self._refresh_remove_btn()
         self._on_settings_changed()
 
@@ -769,29 +793,99 @@ class RouterDialog(wx.Dialog):
         # selection is by URL, however the URL got into the field.
         return ui_model.find_server(self.custom_servers, self.backend_url_ctrl.GetValue())
 
+    def _on_url_text(self, _evt=None):
+        # #211: keep _sel_entry honest as the URL field changes --
+        # typing a custom server's URL makes that entry the one
+        # the fields represent; anything else represents none.
+        self._sel_entry = ui_model.find_server(self.custom_servers, self.backend_url_ctrl.GetValue().strip())
+        self._refresh_remove_btn()
+
+    def _on_tok_text(self, _evt=None):
+        # #213: a token typed while the fields represent no custom
+        # entry is the non-custom selection's own token -- only such
+        # content may later be stashed as _preset_token.  (A custom
+        # server's token left in the field by a pick, then detached
+        # from its entry by a URL edit, stays flagged custom.)
+        if self._sel_entry is None:
+            self._tok_from_custom = False
+
     def _refresh_remove_btn(self):
         btn = getattr(self, 'remove_server_btn', None)
         if btn is not None:
-            btn.Enable(self.run_backend_rb.GetValue() and self._selected_custom_server() is not None)
+            btn.Enable(not self._running and self.run_backend_rb.GetValue() and self._selected_custom_server() is not None)
 
     def _on_server_pick(self, evt):
         idx = evt.GetSelection()
         entry = self._combo_entries[idx] if 0 <= idx < len(self._combo_entries) else None
+        # #211: fold the token field back into the entry the fields
+        # represented until now BEFORE the pick overwrites it --
+        # sync_server_token otherwise runs only in collect_cfg, so
+        # an unsaved token edit was silently dropped here. When a
+        # custom pick leaves a non-custom selection behind, stash
+        # its token so a later preset pick restores it instead of
+        # inheriting the custom server's token.
+        if self._sel_entry is not None:
+            self.custom_servers = ui_model.sync_server_token(self.custom_servers, self._sel_entry['url'],
+                                                             self.backend_tok_ctrl.GetValue())
+        elif entry is not None and not self._tok_from_custom:
+            # #213: stash only a genuinely non-custom token -- the
+            # field may still hold a detached custom server's token.
+            self._preset_token = self.backend_tok_ctrl.GetValue()
         if entry is not None:
-            self.backend_url_ctrl.SetValue(entry['url'])
-            self.backend_tok_ctrl.SetValue(entry.get('token', ''))
+            # #209: on wxMSW the native combo copies the selected
+            # label (here the server NAME) into the text field
+            # after EVT_COMBOBOX returns, clobbering a synchronous
+            # SetValue -- defer the field writes past it, and do
+            # not Skip, so nothing overwrites them afterwards.
+            wx.CallAfter(self._apply_server_pick, entry)
+        else:
+            # Preset pick: the label IS the URL, so the native
+            # copy on Skip is the desired value; the token restore
+            # rides the same deferral (#211).
+            wx.CallAfter(self._apply_preset_pick)
+            evt.Skip()
+
+    def _apply_server_pick(self, entry):
+        # Deferred half of _on_server_pick (#209): runs after the
+        # native combo has settled its own text update.
+        if entry is None:
+            return
+        self.backend_url_ctrl.SetValue(entry['url'])
+        self.backend_tok_ctrl.SetValue(entry.get('token', ''))
+        self._sel_entry = entry
+        self._tok_from_custom = True  # #213
         self._refresh_remove_btn()
         self._on_settings_changed()
-        evt.Skip()
+
+    def _apply_preset_pick(self):
+        # Deferred half of a preset _on_server_pick (#211): the
+        # token field shows the non-custom selection's own token,
+        # never the custom server's token that may have sat in
+        # the field from the previous selection.
+        self.backend_tok_ctrl.SetValue(self._preset_token)
+        self._sel_entry = None
+        self._tok_from_custom = False  # #213
+        self._refresh_remove_btn()
+        self._on_settings_changed()
 
     def _on_add_server(self, _evt):
         dlg = AddServerDialog(self, BACKEND_PRESETS, self.custom_servers)
         try:
             if dlg.ShowModal() == wx.ID_OK and dlg.entry is not None:
+                # #211: same fold-in as a pick -- an unsaved token
+                # edit belongs to the entry being left; a
+                # non-custom token is stashed, not carried over.
+                if self._sel_entry is not None:
+                    self.custom_servers = ui_model.sync_server_token(self.custom_servers, self._sel_entry['url'],
+                                                                     self.backend_tok_ctrl.GetValue())
+                elif not self._tok_from_custom:
+                    self._preset_token = self.backend_tok_ctrl.GetValue()
                 self.custom_servers = ui_model.add_server(self.custom_servers, dlg.entry)
                 self._refresh_server_combo()
                 self.backend_url_ctrl.SetValue(dlg.entry['url'])
                 self.backend_tok_ctrl.SetValue(dlg.entry.get('token', ''))
+                self._sel_entry = ui_model.find_server(self.custom_servers, dlg.entry['url'])
+                self._tok_from_custom = True  # #213
                 self._refresh_remove_btn()
                 self.collect_cfg()  # persist now, the on_page precedent
                 self.test_label.SetLabel('Added backend server %s.' % dlg.entry['name'])
@@ -808,14 +902,45 @@ class RouterDialog(wx.Dialog):
         self.custom_servers = ui_model.remove_server(self.custom_servers, entry['url'])
         self._refresh_server_combo()
         self.backend_url_ctrl.SetValue(BACKEND_PRESETS[0])
-        if self.backend_tok_ctrl.GetValue() == entry.get('token', ''):
-            self.backend_tok_ctrl.SetValue('')
+        # #211: the selection falls back to a preset -- the field
+        # takes the stashed non-custom token, never the removed
+        # server's (an unsaved edit of it must not leak either).
+        self.backend_tok_ctrl.SetValue(self._preset_token)
+        self._sel_entry = None
+        self._tok_from_custom = False  # #213
         self._refresh_remove_btn()
         self.collect_cfg()  # persist now, the on_page precedent
 
     def _refresh_tm_note(self):
         p = self.tm_ctrl.GetValue().strip()
-        self.tm_note.SetLabel('' if (p and os.path.exists(p)) else 'Not found — local runs will fail until this path exists.')
+        self.tm_note.SetLabel('' if os.path.isfile(p) else 'Not found — local runs need this program.' if p else 'Not set — local runs need the TraceMaker program.')
+        self._refresh_flag_support()
+
+    def _refresh_flag_support(self):
+        # Phase 1 item 3 Step 2 (hold round): running locally, the
+        # two opt-in flags belong to the configured engine -- probe
+        # it (engine_run.engine_flag_support; both generations
+        # report 0.12.1, so the version string cannot tell them
+        # apart, and the phase-2-end engine rejects an unknown
+        # flag with exit 2). An engine that lacks a flag disables
+        # its box, with the reason in flag_note. An unprobeable
+        # engine (path missing, --help unusable) leaves both boxes
+        # enabled -- the run-time gate in route_flags is the
+        # backstop. In backend mode the local engine is not what
+        # runs, so nothing is disabled here; the backend's own
+        # config surfaces and gate handle it.
+        if not hasattr(self, 'rip_walls_ctrl') or not hasattr(self, 'flag_note'):
+            return
+        sup = None
+        if not self.run_backend_rb.GetValue():
+            sup = engine_run.engine_flag_support(self.tm_ctrl.GetValue().strip())
+        off = []
+        for flag, ctrl in (('--finish-rip-walls', self.rip_walls_ctrl), ('--pair-negotiate', self.pair_neg_ctrl)):
+            bad = sup is not None and flag not in sup
+            ctrl.Enable(not bad)
+            if bad:
+                off.append(flag)
+        self.flag_note.SetLabel('Needs engine phase-4-end or later — the configured engine does not support %s.' % (' or '.join(off)) if off else '')
 
     def on_tm_browse(self, _evt):
         dlg = wx.FileDialog(self, 'Choose the TraceMaker binary', style=wx.FD_OPEN | wx.FD_FILE_MUST_EXIST)
@@ -828,7 +953,7 @@ class RouterDialog(wx.Dialog):
     def on_test(self, _evt):
         url = self.backend_url_ctrl.GetValue().strip().rstrip('/')
         if not ui_model.valid_http_url(url):
-            self.test_label.SetLabel('Enter a backend URL like http://host:port first.')
+            self.test_label.SetLabel('Enter a backend URL like http://host:port or https://host first.')
             return
         self.test_btn.Disable(); self.test_label.SetLabel('Testing…')
         def probe():
@@ -1080,6 +1205,8 @@ class RouterDialog(wx.Dialog):
         cfg['strip_existing'] = self.strip_ctrl.GetValue()
         cfg['route_open_only'] = self.finish_ctrl.GetValue()
         cfg['deterministic'] = self.det_ctrl.GetValue()
+        cfg['finish_rip_walls'] = self.rip_walls_ctrl.GetValue()
+        cfg['pair_negotiate'] = self.pair_neg_ctrl.GetValue()
         cfg['use_backend'] = self.run_backend_rb.GetValue()
         cfg['backend_url'] = self.backend_url_ctrl.GetValue().strip()
         cfg['backend_token'] = self.backend_tok_ctrl.GetValue()
@@ -1167,7 +1294,13 @@ class RouterDialog(wx.Dialog):
             wx.MessageBox('Board file not found: %s' % board, 'AI Router', wx.OK | wx.ICON_ERROR)
             return
         if self.run_backend_rb.GetValue() and not ui_model.valid_http_url(self.backend_url_ctrl.GetValue().strip()):
-            wx.MessageBox('Backend URL must look like http://host:port — got: %s' % self.backend_url_ctrl.GetValue().strip(),
+            wx.MessageBox('Backend URL must look like http://host:port or https://host — got: %s' % self.backend_url_ctrl.GetValue().strip(),
+                          'AI Router', wx.OK | wx.ICON_ERROR)
+            return
+        tm = self.tm_ctrl.GetValue().strip()
+        if not self.run_backend_rb.GetValue() and not os.path.isfile(tm):
+            wx.MessageBox(('TraceMaker was not found: %s' % tm if tm else 'TraceMaker is not set up.') +
+                          '\n\nLocal runs need the TraceMaker program. Choose it under "This computer", or run on a backend.',
                           'AI Router', wx.OK | wx.ICON_ERROR)
             return
         cfg = self.collect_cfg()
@@ -1184,14 +1317,16 @@ class RouterDialog(wx.Dialog):
                 if cfg.get('use_backend'):
                     self.result = self._run_backend(cfg, board)
                 elif cfg['mode'] == 'llm':
-                    pipe = Pipeline(cfg, board, self.log)
-                    self.result = orchestrator.run_llm(cfg, pipe, self.log)
+                    run_cfg = with_deadline(cfg)
+                    pipe = Pipeline(run_cfg, board, self.log)
+                    self.result = orchestrator.run_llm(run_cfg, pipe, self.log)
                     dest = self._deliver_local(self.result, board)
                     if dest:
                         self.result['final_board'] = dest
                 else:
-                    pipe = Pipeline(cfg, board, self.log)
-                    self.result = orchestrator.run_auto(cfg, pipe, self.log)
+                    run_cfg = with_deadline(cfg)
+                    pipe = Pipeline(run_cfg, board, self.log)
+                    self.result = orchestrator.run_auto(run_cfg, pipe, self.log)
                     dest = self._deliver_local(self.result, board)
                     if dest:
                         self.result['final_board'] = dest
@@ -1200,6 +1335,13 @@ class RouterDialog(wx.Dialog):
                 self.log('=== DONE === final board: %s' % final)
                 self.log('Final gate: unconnected=%s pour=%s split_nets=%s violations=%s' % (
                     g.get('unconnected_total'), g.get('pour_items'), g.get('split_nets'), g.get('violations_total')))
+                # Section B (#247/#246): the dialog's gate surface is
+                # this log -- show the resolved split endpoints and
+                # any pour-stranded pads behind the counts above.
+                for _sr in (g.get('split_reports') or [])[:3]:
+                    self.log('Split %s: %s' % (_sr['net'], ' | '.join(e['text'] for e in _sr['endpoints'][:6])))
+                if g.get('pour_stranded'):
+                    self.log('Pour-stranded pads (#246): %s' % ', '.join('%s.%s [%s]' % (e['ref'], e['pad'], e['net']) for e in g['pour_stranded'][:5]))
                 # DONE means the run completed, never that the board
                 # is clean -- the gate numbers ride in the same line.
                 summary = None
@@ -1244,7 +1386,10 @@ class RouterDialog(wx.Dialog):
     def on_open(self, _evt):
         final = (self.result or {}).get('final_board')
         if final and os.path.exists(final):
-            subprocess.Popen(['pcbnew', final])
+            try:
+                kicad_tools.open_board(final)
+            except OSError as e:
+                wx.MessageBox('Could not open the board (%s).\n\nOpen it from KiCad: %s' % (e, final), 'AI Router', wx.OK | wx.ICON_ERROR)
 
     def on_page(self, _evt):
         import webbrowser

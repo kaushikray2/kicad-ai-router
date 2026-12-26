@@ -89,7 +89,8 @@ def test_domain_setup_single_materialise_domain_emits_rects(tmp_path):
     # materialise domain on the board.  Pre-fix, _domain_setup
     # returned None and wrote no domains.json; the finisher legs
     # got zero keepouts while the run looked covered.
-    import pcbnew
+    import pytest
+    pcbnew = pytest.importorskip('pcbnew')
     V = pcbnew.VECTOR2I
     NM = 1000000
     b = pcbnew.BOARD()

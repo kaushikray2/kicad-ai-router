@@ -3,3 +3,4 @@ __pycache__/
 *.bak-*
 *.pyc
 pcm/
+ai_router/_astar_kernel.so
