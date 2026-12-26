@@ -28,7 +28,7 @@
 # backend config so session cookies are Secure behind the proxy.
 services:
   caddy:
-    image: caddy:2
+    image: caddy:2.11.9  # pinned (#321); move it deliberately
     container_name: ai-router-caddy
     restart: unless-stopped
     depends_on:

@@ -193,6 +193,25 @@ def _group_alive(pgid):
     return True
 
 
+def _group_is_ours(pgid, path):
+    # (#321): a group that ended normally stays in the file, and with
+    # several jobs at once its number can belong to another job by the
+    # time this one is cancelled. Every process a job starts carries
+    # the job's own registry path in its environment, so look for it.
+    # Where /proc can't be read there is nothing to check: assume ours.
+    if not path or not os.path.isdir('/proc/self'): return True
+    want = ('%s=%s' % (REGISTRY_ENV, path)).encode()
+    for pid in os.listdir('/proc'):
+        if not pid.isdigit(): continue
+        try:
+            if os.getpgid(int(pid)) != pgid: continue
+            with open('/proc/%s/environ' % pid, 'rb') as f:
+                if want in f.read().split(b'\0'): return True
+        except Exception:
+            continue  # gone meanwhile, or another user's process
+    return False
+
+
 def kill_registered(grace_s=5.0, poll_s=0.05, path=None):
     # SIGTERM every registered group, wait (bounded polling) for
     # the groups to empty, then SIGKILL the survivors. The
@@ -206,7 +225,8 @@ def kill_registered(grace_s=5.0, poll_s=0.05, path=None):
         return []
     import signal as _signal
     own = os.getpgrp()
-    targets = [g for g in registered_groups(path) if g != own]
+    path = path or registry_path()
+    targets = [g for g in registered_groups(path) if g != own and _group_is_ours(g, path)]
     live = []
     for g in targets:
         try:
@@ -220,6 +240,7 @@ def kill_registered(grace_s=5.0, poll_s=0.05, path=None):
         if live:
             time.sleep(poll_s)
     for g in live:
+        if not _group_is_ours(g, path): continue  # ended, and the number was reused, during the wait
         try:
             os.killpg(g, _signal.SIGKILL)
         except Exception:

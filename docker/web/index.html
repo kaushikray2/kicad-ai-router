@@ -281,7 +281,7 @@ SPDX-License-Identifier: GPL-3.0-or-later
             <input class="form-control" type="search" id="job_q" x-model="jobFilter.q" @input="jobPage = 1" placeholder="e.g. nomad"></div>
           <div class="col-md-3"><label class="form-label" for="job_status">Status</label>
             <select class="form-select" id="job_status" x-model="jobFilter.status" @change="jobPage = 1">
-              <option value="">all</option><option>queued</option><option>running</option><option>done</option><option>failed</option><option>cancelled</option>
+              <option value="">all</option><option>queued</option><option>running</option><option>done</option><option>error</option><option>cancelled</option><option>interrupted</option>
             </select></div>
           <div class="col-md-3"><label class="form-label" for="job_kind">Kind</label>
             <select class="form-select" id="job_kind" x-model="jobFilter.kind" @change="jobPage = 1">

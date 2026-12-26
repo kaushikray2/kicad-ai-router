@@ -39,13 +39,13 @@ const ADV_KEYS = [
   {key: 'reroute_accept', label: 'Reroute accept', type: 'text', help: 'Acceptance policy for reroute results.'},
   {key: 'reroute_margin', label: 'Reroute margin', type: 'int', help: 'Extra margin grown around a reroute window.'},
   {key: 'pass_advice', label: 'Pass advice', type: 'text', help: 'Advice payload forwarded to the router per pass (text or JSON).'},
-  {key: 'advice_regions', label: 'Advice regions', type: 'text', help: 'Advice regions payload (text or JSON).'},
+  {key: 'advice_regions', label: 'Advice regions', type: 'bool', help: 'Reserve the stuck corridor for its net (true or false).'},
   {key: 'first_nets_policy', label: 'First-nets policy', type: 'text', help: 'Ordering policy for the first nets of a pass.'},
   {key: 'finish_signal_cap', label: 'Finish signal cap', type: 'int', help: 'Maximum signal nets per finish attempt.'},
   {key: 'finish_pour_cap', label: 'Finish pour cap', type: 'int', help: 'Maximum pour nets per finish attempt.'},
   {key: 'long_finish_cap', label: 'Long finish cap', type: 'int', help: 'Maximum nets in a long finish attempt.'},
   {key: 'ilp_repair_cap', label: 'ILP repair cap', type: 'int', help: 'Maximum nets per ILP repair round.'},
-  {key: 'attempt_select', label: 'Attempt select', type: 'text', help: 'Attempt selection strategy for finish legs.'},
+  {key: 'attempt_select', label: 'Attempt select', type: 'bool', help: 'Bridge-aware attempt selection in finish legs (true or false).'},
   {key: 'time_limit_s', label: 'Time limit (s)', type: 'int', help: 'Best-so-far deadline for a run, in seconds; 0 = no limit.'}
 ];
 const ROLE_RANK = {viewer: 1, operator: 2, admin: 3};
@@ -287,7 +287,11 @@ document.addEventListener('alpine:init', () => {
           if (typeof loaded === 'number' || (loaded === undefined && k.type === 'int')) {
             val = Number(raw);
             if (!Number.isFinite(val)) { this.saveOk = false; this.saveMsg = k.key + ': not a number'; return; }
-          } else if (typeof loaded === 'boolean') { val = raw === 'true'; }
+          } else if (typeof loaded === 'boolean' || k.type === 'bool') {
+            const b = raw.toLowerCase();
+            if (b !== 'true' && b !== 'false') { this.saveOk = false; this.saveMsg = k.key + ': must be true or false'; return; }
+            val = b === 'true';
+          }
           else if (typeof loaded === 'object' && loaded !== null) {
             try { val = JSON.parse(raw); } catch (e) { this.saveOk = false; this.saveMsg = k.key + ': invalid JSON'; return; }
           } else val = raw;
@@ -370,7 +374,7 @@ document.addEventListener('alpine:init', () => {
       const p = Math.min(this.jobPage, Math.max(1, Math.ceil(all.length / this.jobPageSize)));
       return all.slice((p - 1) * this.jobPageSize, p * this.jobPageSize);
     },
-    statusBadge(s) { return {'done': 'text-bg-success', 'running': 'text-bg-primary', 'queued': 'text-bg-secondary', 'failed': 'text-bg-danger', 'cancelled': 'text-bg-warning'}[s] || 'text-bg-secondary'; },
+    statusBadge(s) { return {'done': 'text-bg-success', 'running': 'text-bg-primary', 'queued': 'text-bg-secondary', 'error': 'text-bg-danger', 'interrupted': 'text-bg-danger', 'cancelled': 'text-bg-warning'}[s] || 'text-bg-secondary'; },
     gateText(r) { const g = r.gate; return g ? ((g.unconnected_total === undefined ? '—' : g.unconnected_total) + ' unc') : '—'; },
     gateNum(r, k) { const g = r.gate; return g && g[k] !== undefined && g[k] !== null ? g[k] : '—'; },
     gateSplits(r) { const g = r.gate; if (!g || g.split_nets === undefined || g.split_nets === null) return '—'; return Array.isArray(g.split_nets) ? g.split_nets.length : g.split_nets; },

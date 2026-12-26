@@ -22,7 +22,7 @@
 the AI Router Docker backend (web UI upgrade, Phase 1). Standard
 library only, like server.py.
 
-- Passwords: hashlib.scrypt (n=2^14, r=8, p=1, dklen 64, 16-byte
+- Passwords: hashlib.scrypt (n=2^14, r=8, p=5, dklen 64, 16-byte
   salt), stored as scrypt$n$r$p$salt_b64$hash_b64. Verify is
   constant-time and reports stale parameters so the caller can
   rehash on login. Policy: at least 10 characters, at most 256,
@@ -42,7 +42,10 @@ library only, like server.py.
 """
 import base64, hashlib, hmac, json, os, re, secrets, sys, threading, time
 
-SCRYPT_N, SCRYPT_R, SCRYPT_P, SCRYPT_DKLEN, SALT_LEN = 2 ** 14, 8, 1, 64, 16
+# (#321): p=5 at N=2^14 is one of OWASP's equal minimum settings. The
+# better-known N=2^17, p=1 needs 128 MB per login instead of 16 MB,
+# too much next to a routing job. Stored hashes move over at sign-in.
+SCRYPT_N, SCRYPT_R, SCRYPT_P, SCRYPT_DKLEN, SALT_LEN = 2 ** 14, 8, 5, 64, 16
 ROLES = ('viewer', 'operator', 'admin')
 ROLE_RANK = {r: i for i, r in enumerate(ROLES)}
 SESSION_IDLE_S = 12 * 3600
