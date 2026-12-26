@@ -382,10 +382,12 @@ def s_settings(expect, page, srv):
     # Interlock 1: LLM mode clears + disables deterministic.
     page.check('#rt_det')
     expect(page.locator('#rt_det')).to_be_checked()
+    page.check('#rt_allow_llm')  # (#335): LLM can be picked only once an admin allows LLM jobs
     page.select_option('#rt_mode', 'llm')
     expect(page.locator('#rt_det')).not_to_be_checked()
     expect(page.locator('#rt_det')).to_be_disabled()
     page.select_option('#rt_mode', 'auto')
+    page.uncheck('#rt_allow_llm')
     expect(page.locator('#rt_det')).to_be_enabled()
     # Interlock 2: route_open_only clears + disables strip.
     expect(page.locator('#rt_strip')).to_be_checked()  # shipped default

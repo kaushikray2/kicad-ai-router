@@ -10,6 +10,31 @@ open-schematics) are named as published by their authors.
 
 Entries below are in a single descending order, newest first (the pre-version dated records from 2026-11-21 close the file).  The README-style sections that used to sit here (Install / Use / Modes / Honest limits) moved to the README appendix on 2026-11-25 (#149 D10).
 
+## Unreleased -- job override allowlist (2026-12-26)
+
+- docker/job_policy.py (new, refs #335): the one list of settings a
+  submitted job may override -- the keys the plugin dialog sends plus
+  the documented time_limit_s. POST /api/runs refuses any other key
+  with a 400 naming it. Until now every plugin setting could be
+  overridden by an operator or by the plugin's shared token, among
+  them portfolio_workers, request_timeout_s, fix_violations and
+  pour_skeleton. run_job.py applies the same list to the record it
+  reads from disk.
+- LLM jobs need an admin's permission: new setting
+  routing.allow_llm_jobs, off by default, changed by admins only.
+  Without it a job whose mode is llm -- named in the job or taken
+  from the saved default -- gets a 403, and LLM cannot be saved as
+  the default mode. A backend whose saved default is already llm is
+  switched on at upgrade so that it keeps working; a backend whose
+  default is auto but which receives LLM jobs from the plugin needs
+  an admin to turn it on.
+- max_tool_calls is clamped to 1-1000, the dialog's own range; every
+  numeric override now has a range.
+- The plugin shows the backend's reason when a job is refused, not
+  only the HTTP status.
+- CONTRACT: scripts that post other override keys now get a 400. No
+  released plugin version sends any.
+
 ## Unreleased -- Phase 1 item 3: phase-4-end engine adoption (2026-12-18)
 
 - docker/Dockerfile: the pinned TraceMaker engine moves from

@@ -18,7 +18,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 
 """HTTP client for the AI Router Docker backend (stdlib only)."""
-import base64, json, os, urllib.request
+import base64, json, os, urllib.error, urllib.request
 try:
     from . import naming
 except ImportError:
@@ -44,7 +44,15 @@ def submit(url, token, board_path, overrides):
         payload['pro_b64'] = base64.b64encode(open(pro, 'rb').read()).decode()
     if dru:
         payload['dru_b64'] = base64.b64encode(open(dru, 'rb').read()).decode()
-    out = json.loads(_req(url, '/api/runs', token, 'POST', payload, timeout=300))
+    try:
+        out = json.loads(_req(url, '/api/runs', token, 'POST', payload, timeout=300))
+    except urllib.error.HTTPError as e:
+        # (#335): show why the backend refused the job (a setting it
+        # does not allow, LLM mode turned off, a full queue) instead
+        # of only the status code.
+        try: why = json.loads(e.read(65536))['error']
+        except Exception: why = e.reason
+        raise RuntimeError('the backend refused the job (HTTP %d): %s' % (e.code, str(why)[:500])) from e
     return out['job_id']
 
 def get_job(url, token, job_id):

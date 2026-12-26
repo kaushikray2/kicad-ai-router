@@ -61,7 +61,7 @@ document.addEventListener('alpine:init', () => {
     pwForm: {current: '', next: ''}, pwError: '',
     form: {endpoint: '', model: '', apiKey: '', clearKey: false, keySet: false,
            mode: 'auto', maxPasses: 4, work: 40000000, ban: '', cost: '',
-           strip: false, det: false, roo: false, frw: false, pn: false},
+           strip: false, det: false, roo: false, frw: false, pn: false, allowLlm: false},
     advKeys: ADV_KEYS, advForm: {}, advLoaded: {}, saveMsg: '', saveOk: true,
     tm: {installed: [], pinned_sha256: '', url: ''}, tmMsg: '', tmOk: true,
     selftest: [], stMsg: '', stOk: true,
@@ -242,6 +242,7 @@ document.addEventListener('alpine:init', () => {
       this.form.roo = !!rt.route_open_only;
       this.form.frw = !!rt.finish_rip_walls;
       this.form.pn = !!rt.pair_negotiate;
+      this.form.allowLlm = rt.allow_llm_jobs === true;
       this.advLoaded = {}; this.advForm = {};
       for (const k of this.advKeys) {
         const v = rt[k.key];
@@ -274,6 +275,7 @@ document.addEventListener('alpine:init', () => {
           finish_rip_walls: this.form.frw,
           pair_negotiate: this.form.pn
         };
+        if (this.can('admin')) routing.allow_llm_jobs = this.form.allowLlm;  // (#335): the server refuses the key from an operator
         const skipped = [];
         for (const k of this.advKeys) {
           const raw = String(this.advForm[k.key] === undefined ? '' : this.advForm[k.key]).trim();
