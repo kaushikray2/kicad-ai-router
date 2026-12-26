@@ -28,8 +28,21 @@ the limit is therefore a minimum, not a count."""
 LIMIT = 199
 LIMITS = {'clearance': 499, 'unconnected_items': 499}
 
+# Types whose real count follows from each via's or hole's own size
+# against the board's minimum, so the worker can count them itself
+# (cmd_size_census) when KiCad stops listing.
+COUNTABLE = ('via_diameter', 'drill_out_of_range')
+
 def at_limit(kind, count):
     return int(count or 0) >= LIMITS.get(kind, LIMIT)
 
 def capped_types(classes):
     return sorted(k for k, n in (classes or {}).items() if at_limit(k, n))
+
+def use_exact(classes, exact):
+    """The classes with each capped, countable type replaced by its exact
+    count, and the counts used. A count below what KiCad listed is not
+    believed: that type stays capped."""
+    used = {k: int(exact[k]) for k in capped_types(classes)
+            if k in COUNTABLE and int((exact or {}).get(k) or 0) >= classes[k]}
+    return dict(classes, **used), used

@@ -450,9 +450,10 @@ _KEY_TERMS = {_accept_key: (0, 1, 3), _final_key: (2, 0, 3), _conn_key: (2, 0, N
 
 def _deciding_caps(g):
     # The capped types a key counts; silkscreen, library and similar
-    # types never decide anything.
+    # types never decide anything, and an exact count is not a cap.
+    exact = (g or {}).get('exact_counts') or {}
     return [t for t in drc_caps.capped_types((g or {}).get('classes'))
-            if t in FAULT_CLASSES or t in ('unconnected_items', 'starved_thermal')]
+            if t not in exact and (t in FAULT_CLASSES or t in ('unconnected_items', 'starved_thermal'))]
 
 def _cap_blocks(after, before, key):
     # True when the first key term that could decide rests on a capped
@@ -1924,6 +1925,14 @@ class Pipeline:
         # and a failed kicad-cli silently left the PREVIOUS board's
         # report to be parsed as this board's gate.
         total, unc, classes, pour, signal = self._drc_measure(board)
+        _exact = {}
+        if any(t in drc_caps.COUNTABLE for t in drc_caps.capped_types(classes)):
+            # #334: KiCad stopped listing; count these sizes from the
+            # board. Never runs for a board below the limit.
+            try: _sz = self._worker('size_census', '--board', board)
+            except Exception as e: _sz = {'status': 'error: %s' % str(e)[:120]}
+            classes, _exact = drc_caps.use_exact(classes, _sz)
+            self.log('Gate: counted from the board: %s (#334)' % (', '.join('%s %d' % kv for kv in sorted(_exact.items())) or 'nothing (%s)' % _sz.get('status')))
         summ = self._worker('summary', '--board', board, '--fast', *self._leg_skeleton_args())  # v1.9.6 (#40): the gate discards crossings/RUDY
         # v1.3.2 layer census: any track on a cfg-banned layer is a
         # layer-law fault, counted into fault_count via the gate dict.
@@ -2024,7 +2033,8 @@ class Pipeline:
                           'classes': classes, 'starved_thermal': _st, 'starved_thermal_delta': _st_delta, 'isolated_copper': int(classes.get('isolated_copper') or 0), 'pour_items': pour, 'split_signal_nets': split_signal_nets, 'split_pour_nets': split_pour_nets,
                           'signal_items': signal, 'split_nets': split_nets, 'split_reports': split_reports,
                           'pour_nets': pour_nets, 'invariance': _inv, 'tracks_by_layer': _tbl, 'via_on_pad': summ.get('via_on_pad'), 'track_length_by_layer': _tll, 'cost_weighted_wirelength_mm': _cost_weighted, 'banned_layer_tracks': banned_layer_tracks, 'banned_layer_tracks_delta': _banned_delta, 'banned_exempt_own_plane': banned_exempt_own_plane, 'skeleton_intrusions': summ.get('skeleton_intrusions'), 'skeleton_intrusion_mm': summ.get('skeleton_intrusion_mm'), 'pour_stranded': summ.get('pour_stranded') or [], 'pour_stranded_total': summ.get('pour_stranded_total') or 0, 'pour_stranded_error': summ.get('pour_stranded_error'), 'split_details_error': summ.get('split_details_error'), 'board': board}
-        _capped = drc_caps.capped_types(classes)
+        if _exact: self.last_gate['exact_counts'] = _exact  # #334: counted by us; violations_total is still KiCad's
+        _capped = [t for t in drc_caps.capped_types(classes) if t not in _exact]
         if _capped: self.last_gate['capped'] = _capped  # #334: these counts are minimums
         self._record('gate', self.last_gate)
         self.log('Gate: %d unconnected (%d pour, %d signal), %d violations' % (unc, pour, len(signal), total))

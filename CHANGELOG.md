@@ -10,6 +10,32 @@ open-schematics) are named as published by their authors.
 
 Entries below are in a single descending order, newest first (the pre-version dated records from 2026-11-21 close the file).  The README-style sections that used to sit here (Install / Use / Modes / Honest limits) moved to the README appendix on 2026-11-25 (#149 D10).
 
+## Unreleased -- DRC counts at KiCad's report limit (2026-12-26)
+
+- KiCad stops listing a violation type at 199 items (499 for clearance
+  and unconnected items), so a step that added faults behind the limit
+  read as "no worse" and was kept (refs #334). Owner's ruling
+  2026-12-26: a change whose verdict rests on a count at the limit is
+  rejected and the current board stays, in every repair step, the pass
+  and variant choice, the portfolio race, the checkpoint and the
+  violation fixer's own recount. The acceptance keys are unchanged.
+- Undersized vias and holes are counted from the board when KiCad stops
+  listing them (ai_router/drc_caps.py, worker size_census), so those
+  two types are decided on real numbers. With custom rules on these
+  sizes there is no exact count and the change is rejected.
+- Gate records name the types at the limit (capped) and the ones we
+  counted (exact_counts). copper_violations uses the exact counts, so
+  it can read higher than before on such a board (Singularity: 498 ->
+  500); violations_total is still KiCad's.
+- fix_violations skips a type that is at the limit on the base board:
+  the unlisted base faults would look router-added.
+- Measured: in 9,594 saved gate records Singularity is the only
+  development board at the limit in a counted type (its input has 212
+  undersized vias). Our counts equal KiCad's on the other 21 boards of
+  the A/B set and on Singularity split into halves. Replaying its saved
+  run gives the same keep/reject decision at every repair step.
+  Mapone AUTO is byte-identical (2bb6cbd0...), KiCad 10.0.9.
+
 ## Unreleased -- job override allowlist (2026-12-26)
 
 - docker/job_policy.py (new, refs #335): the one list of settings a

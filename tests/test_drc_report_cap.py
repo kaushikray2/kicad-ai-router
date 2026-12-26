@@ -171,6 +171,99 @@ def test_14_worker_census_rejects_at_the_cap():
 def test_15_module_ships_in_the_plugin_zip():
     assert "'drc_caps.py'" in open(os.path.join(ROOT, 'build_package.py'), encoding='utf-8').read()
 
+def _X(g, **exact):
+    g['classes'].update(exact); g['exact_counts'] = exact
+    return g
+
+def test_16_exact_counts_decide_above_the_limit():
+    # Singularity: 212 undersized vias in the input board.
+    for step in STEPS:
+        assert _kept(step, _X(G(110), via_diameter=206), _X(G(98), via_diameter=206)), step
+        assert _kept(step, _X(G(110), via_diameter=206), _X(G(110), via_diameter=200)), step
+        assert not _kept(step, _X(G(110), via_diameter=206), _X(G(98), via_diameter=207)), step
+        # another type at the limit still rejects
+        assert not _kept(step, _X(G(110, hole_clearance=199), via_diameter=206), _X(G(98, hole_clearance=199), via_diameter=206)), step
+
+def test_17_use_exact():
+    import drc_caps
+    c = {'via_diameter': 199, 'drill_out_of_range': 50, 'clearance': 499}
+    assert drc_caps.use_exact(c, {'via_diameter': 212, 'drill_out_of_range': 60}) == (dict(c, via_diameter=212), {'via_diameter': 212})
+    for bad in ({}, None, {'status': 'custom_rules'}, {'via_diameter': 150}):
+        assert drc_caps.use_exact(c, bad) == (c, {}), bad
+    assert c['via_diameter'] == 199
+
+def _gate_run(classes, sizes):
+    d = tempfile.mkdtemp(prefix='air-cap-g-'); p = _pipe(None, None); del p.tool_gate
+    calls = []
+    p._drc_measure = lambda b: (400, 0, dict(classes), 0, [])
+    def worker(cmd, *a, **k):
+        calls.append(cmd)
+        if cmd == 'size_census':
+            if isinstance(sizes, Exception): raise sizes
+            return sizes
+        return {'nets': [], 'tracks_by_layer': {}, 'locked_items': 0, 'free_vias': 0, 'vias': 0}
+    p._worker = worker; p.board_path = p.current; p._input_census = {'locked_items': 0, 'free_vias': 0}
+    p.best_so_far_path = None
+    return p.tool_gate(), calls
+
+def test_18_gate_counts_only_at_the_limit():
+    g, calls = _gate_run({'via_diameter': 198}, {'status': 'ok', 'via_diameter': 198, 'drill_out_of_range': 0})
+    assert 'size_census' not in calls and 'capped' not in g and 'exact_counts' not in g, g
+    g, calls = _gate_run({'via_diameter': 199, 'clearance': 3}, {'status': 'ok', 'via_diameter': 212, 'drill_out_of_range': 0})
+    assert g['exact_counts'] == {'via_diameter': 212} and 'capped' not in g and g['copper_violations'] == 215, g
+    for bad in ({'status': 'custom_rules'}, RuntimeError('worker died')):
+        g, calls = _gate_run({'via_diameter': 199}, bad)
+        assert g['capped'] == ['via_diameter'] and g['classes']['via_diameter'] == 199, g
+
+_REAL = r'''
+import json, os, subprocess, sys
+import pcbnew
+sys.path.insert(0, sys.argv[1]); import worker
+d = sys.argv[2]; mm = pcbnew.FromMM
+def board(n, name):
+    # n through vias below both minimums, 7 that pass, 5 at exactly
+    # the minimum, 3 small pad holes, 2 microvias below their own
+    # diameter minimum.
+    b = pcbnew.NewBoard(os.path.join(d, name)); ds = b.GetDesignSettings()
+    ds.m_ViasMinSize = mm(0.5); ds.m_MinThroughDrill = mm(0.3); ds.m_MicroViasMinSize = mm(0.2); ds.m_MicroViasMinDrill = mm(0.1)
+    def via(i, size, drill, micro=False):
+        v = pcbnew.PCB_VIA(b); v.SetPosition(pcbnew.VECTOR2I(mm(20 + 2 * (i % 25)), mm(20 + 2 * (i // 25))))
+        if micro: v.SetViaType(pcbnew.VIATYPE_MICROVIA)
+        v.SetWidth(mm(size)); v.SetDrill(mm(drill)); b.Add(v)
+    k = 0
+    for count, spec in ((n, (0.4, 0.2)), (7, (0.6, 0.3)), (5, (0.5, 0.3)), (2, (0.15, 0.1, True))):
+        for _ in range(count): via(k, *spec); k += 1
+    for i in range(3):
+        fp = pcbnew.FOOTPRINT(b); fp.SetReference('H%d' % i); fp.SetPosition(pcbnew.VECTOR2I(mm(20 + 5 * i), mm(80)))
+        p = pcbnew.PAD(fp); p.SetNumber('1'); p.SetAttribute(pcbnew.PAD_ATTRIB_PTH); p.SetSize(pcbnew.VECTOR2I(mm(1), mm(1))); p.SetDrillSize(pcbnew.VECTOR2I(mm(0.25), mm(0.25)))
+        p.SetPosition(fp.GetPosition()); fp.Add(p); b.Add(fp)
+    path = os.path.join(d, name); pcbnew.SaveBoard(path, b); return path
+def drc(path):
+    j = path + '.json'; subprocess.run(['kicad-cli', 'pcb', 'drc', '--format', 'json', '--output', j, path], check=True, capture_output=True)
+    t = [v['type'] for v in json.load(open(j))['violations']]; return [t.count('via_diameter'), t.count('drill_out_of_range')]
+def mine(path):
+    r = path + '.r'; subprocess.run([sys.executable, worker.__file__, 'size_census', '--board', path, '--result', r], check=True, capture_output=True); return json.load(open(r))
+small, big = board(20, 'small.kicad_pcb'), board(230, 'big.kicad_pcb')
+c = worker._drc_fault_census(big, 'kicad-cli')
+open(big[:-10] + '.kicad_dru', 'w').write('(version 1)\n(rule x (constraint hole_size (min 0.1mm)))\n')
+print(json.dumps({'small': [drc(small), mine(small)], 'big': mine(small.replace('small', 'big')), 'capped': c.get('capped'), 'faults': c['faults']}), flush=True)
+os._exit(0)
+'''
+
+def test_19_counts_match_kicad():
+    import shutil
+    if not shutil.which('kicad-cli') or subprocess.run([sys.executable, '-c', 'import pcbnew'], capture_output=True).returncode:
+        if 'pytest' in sys.modules: sys.modules['pytest'].skip('needs pcbnew and kicad-cli')
+        print('skipped: needs pcbnew and kicad-cli'); return
+    d = tempfile.mkdtemp(prefix='air-cap-k-')
+    p = subprocess.run([sys.executable, '-c', _REAL, AI, d], capture_output=True, text=True)
+    assert p.stdout.strip(), p.stderr[-900:]
+    r = json.loads(p.stdout.strip().splitlines()[-1])
+    kicad, ours = r['small']
+    assert kicad == [ours['via_diameter'], ours['drill_out_of_range']] == [22, 23], r
+    assert r['big'] == {'status': 'custom_rules'}, r         # no guess under custom size rules
+    assert not {'via_diameter', 'drill_out_of_range'} & set(r['capped'] or []) and r['faults'] >= 232 + 233, r
+
 if __name__ == '__main__':
     _fns = [(n, f) for n, f in sorted(globals().items()) if n.startswith('test_')]
     for _n, _f in _fns:
