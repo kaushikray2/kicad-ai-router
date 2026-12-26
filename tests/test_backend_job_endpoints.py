@@ -190,7 +190,8 @@ def test_preview_render_failure_not_cached():
 
 def test_preview_real_kicad_render():
     if not shutil.which('kicad-cli'):
-        print('skip test_preview_real_kicad_render (no kicad-cli on PATH)'); return
+        import pytest
+        pytest.skip('no kicad-cli on PATH')
     srv = _srv()  # the real _render_board_svg (no stub installed here)
     jid = _submit(b'preview-real-board', 'pvr.kicad_pcb')
     fixture = os.path.join(ROOT, 'docker', 'selftest', 'mapone.kicad_pcb')

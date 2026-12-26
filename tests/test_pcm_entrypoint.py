@@ -52,7 +52,7 @@ print('INSTANCES=%d' % len(insts))
 print('NAME=%s' % (insts[0].name if insts else ''))
 '''.replace('@PKG@', PKG_DIRNAME)
 
-def test_pcm_entrypoint():
+def _build():
     d = tempfile.mkdtemp()
     shutil.copy(os.path.join(ROOT, 'build_package.py'), d)
     shutil.copytree(os.path.join(ROOT, 'ai_router'), os.path.join(d, 'ai_router'))
@@ -62,14 +62,18 @@ def test_pcm_entrypoint():
     zips = [f for f in os.listdir(os.path.join(d, 'pcm-repo')) if f.endswith('.zip')]
     assert len(zips) == 1, zips
     zpath = os.path.join(d, 'pcm-repo', zips[0])
+    return d, zpath
+
+def test_zip_layout():
+    _d, zpath = _build()
     names = zipfile.ZipFile(zpath).namelist()
     assert 'plugins/__init__.py' in names, 'PCM entry point missing from zip: %s' % (names,)
     assert 'plugins/ai_router/__init__.py' in names, names
-    try:
-        import pcbnew  # noqa: F401
-    except ImportError:
-        print('SKIP loader half (no pcbnew); zip layout OK')
-        return
+
+def test_pcm_entrypoint():
+    import pytest
+    pytest.importorskip('pcbnew')
+    d, zpath = _build()
     # Extract the way PCM installs: zip plugins/* lands in
     # <3rdparty>/plugins/<identifier>/ with plugins/ stripped.
     dest = os.path.join(d, 'final', '3rdparty', 'plugins', PKG_DIRNAME)
@@ -96,4 +100,4 @@ def test_pcm_entrypoint():
     print('PCM entrypoint OK: KiCad LoadPlugins registered %s' % out['NAME'])
 
 if __name__ == '__main__':
-    test_pcm_entrypoint(); print('PASS test_pcm_entrypoint')
+    test_zip_layout(); test_pcm_entrypoint(); print('PASS test_pcm_entrypoint')

@@ -12,7 +12,7 @@ name: CI
 
 on:
   push:
-    branches: [main, engineered-nets]
+    branches: [main, engineered-nets-gui]
   pull_request:
 
 jobs:
@@ -44,8 +44,25 @@ jobs:
           fi
       - name: Run pytest inside the image
         run: |
-          docker run --rm -v "$PWD:/src" -w /src ai-router-backend bash -c \
+          # AIR_TESTS_STRICT (#320): this image has KiCad and the native
+          # kernel, so a skip not listed in tests/conftest.py fails here.
+          docker run --rm -e AIR_TESTS_STRICT=1 -v "$PWD:/src" -w /src ai-router-backend bash -c \
             "python3 -m pip install --break-system-packages -q pytest && python3 -m pytest tests -q"
+
+  # (#305, #320): the plugin runs on Windows desktops. No KiCad here,
+  # so the tests that need pcbnew skip; the rest must pass.
+  tests-windows:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Run pytest on Windows
+        run: |
+          python -m pip install -q pytest numpy
+          python -m pytest tests -q -rs
 
   package:
     runs-on: ubuntu-24.04

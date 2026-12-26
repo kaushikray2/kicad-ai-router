@@ -23,17 +23,13 @@ distance to the plane's outer ring only; the pad sits 18 mm from it).
 Requires pcbnew (KiCad python); skipped elsewhere."""
 import os, sys
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', 'ai_router'))
-try:
-    import pcbnew
-    import worker as w
-except Exception:
-    pcbnew = None
 
 def nm(x): return int(round(x * 1e6))
 
 def test_pad_over_own_plane_not_filtered():
-    if pcbnew is None:
-        print('SKIP: no pcbnew'); return
+    import pytest
+    pcbnew = pytest.importorskip('pcbnew')
+    import worker as w  # outside the guard: a broken worker must fail, not skip
     b = pcbnew.BOARD(); b.SetCopperLayerCount(4)
     net = pcbnew.NETINFO_ITEM(b, 'GND'); b.Add(net); code = net.GetNetCode()
     z = pcbnew.ZONE(b); z.SetLayer(pcbnew.In1_Cu); z.SetNetCode(code)
