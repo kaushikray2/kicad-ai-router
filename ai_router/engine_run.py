@@ -55,10 +55,13 @@ except Exception:
 # Phase 1 item 3 Step 2 (hold round): the opt-in flags exist only
 # on the phase-4-end engine generation. Both generations report
 # version 0.12.1, so the version string CANNOT tell them apart --
-# and the phase-2-end binary the shipped image installs REJECTS
-# an unknown flag outright (exit 2, 'The following argument was
-# not expected: --finish-rip-walls', no board written; measured
-# 2026-12-14 on the phase-2-end binary, sha256 58cbaa3e...).
+# and the phase-2-end binary REJECTS an unknown flag outright
+# (exit 2, 'The following argument was not expected:
+# --finish-rip-walls', no board written; measured 2026-12-14 on
+# the phase-2-end binary, sha256 58cbaa3e...). phase-2-end was
+# the shipped pin until the phase-4-end adoption of
+# 2026-12-18; it remains a possible user-supplied engine, which
+# is why the probe (not the pin) decides flag support.
 # Support is therefore probed from the binary itself: one
 # `route --help` run, searched for the flag strings, cached by
 # (absolute path, sha256 of the binary) -- a replaced binary at

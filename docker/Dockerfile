@@ -53,17 +53,27 @@ ENV AIR_DATA_DIR=/data AIR_PORT=8731
 # v1.12.2 (#170): the TraceMaker engine is installed at runtime from
 # a release tarball (TRACEMAKER_URL / the config page), never baked
 # into this image. The adopted engine generation is the fork tag
-# phase-2-end, commit 598c4e51c2938eaf784a433afc2451a432652399 --
+# phase-4-end, commit a013f365683a14db9162172552e0315bb930fece --
 # the engine version STRING stays 0.12.1, so pin by tag/commit.
+# (Phase 1 item 3 adoption, owner ruling 2026-12-18; the previous
+# pin was phase-2-end, commit 598c4e51c2938eaf784a433afc2451a432652399.)
 # The tarball for this pin carries a PROVENANCE.txt in its root,
 # which the backend surfaces on /health next to the archive sha256.
-ENV TRACEMAKER_REF=phase-2-end TRACEMAKER_COMMIT=598c4e51c2938eaf784a433afc2451a432652399
+# It also carries the GPL-3.0 LICENSE text and the NOTICE file
+# of the TraceMaker repo at that commit (NOTICE holds the
+# section 7 CUDA-linking permission and the third-party
+# credits), and every tar member is owned by root. (PR #364
+# hold rounds, 2026-12-18/19: the tarball was rebuilt before
+# anything was hosted, first to add the LICENSE, then the
+# NOTICE and root ownership; the pin below is the final
+# tarball's sha256.)
+ENV TRACEMAKER_REF=phase-4-end TRACEMAKER_COMMIT=a013f365683a14db9162172552e0315bb930fece
 # v1.12.2 (#173): the pinned archive's sha256 -- the build identity
 # the version string cannot give (both engine generations report
 # 0.12.1). server.py trusts this hash in-band: bootstrap installs
 # it over a same-version install, and tm_update accepts it where a
 # non-pinned mismatch stays TOFU-refused.
-ENV TRACEMAKER_PINNED_SHA256=c6c2f89d34d713c2fada9168537728e6b15f024ad7647c3df4af62a3c14a7354
+ENV TRACEMAKER_PINNED_SHA256=3e28f5fa9b15924d93cd8a4b8dc16c3958cf3a8e250d5ca72e3d3a1c363c9c51
 EXPOSE 8731
 # v1.11.5 (#126): the server does not run as root; /data is the
 # only writable tree the service needs (job dirs, config,
