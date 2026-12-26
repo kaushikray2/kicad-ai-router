@@ -940,7 +940,7 @@ class RouterDialog(wx.Dialog):
     def on_test(self, _evt):
         url = self.backend_url_ctrl.GetValue().strip().rstrip('/')
         if not ui_model.valid_http_url(url):
-            self.test_label.SetLabel('Enter a backend URL like http://host:port first.')
+            self.test_label.SetLabel('Enter a backend URL like http://host:port or https://host first.')
             return
         self.test_btn.Disable(); self.test_label.SetLabel('Testing…')
         def probe():
@@ -1119,7 +1119,7 @@ class RouterDialog(wx.Dialog):
             wx.MessageBox('Board file not found: %s' % board, 'AI Router', wx.OK | wx.ICON_ERROR)
             return
         if self.run_backend_rb.GetValue() and not ui_model.valid_http_url(self.backend_url_ctrl.GetValue().strip()):
-            wx.MessageBox('Backend URL must look like http://host:port — got: %s' % self.backend_url_ctrl.GetValue().strip(),
+            wx.MessageBox('Backend URL must look like http://host:port or https://host — got: %s' % self.backend_url_ctrl.GetValue().strip(),
                           'AI Router', wx.OK | wx.ICON_ERROR)
             return
         tm = self.tm_ctrl.GetValue().strip()

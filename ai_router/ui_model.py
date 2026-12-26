@@ -206,14 +206,17 @@ def law_differs(saved_ban, saved_cost, classif):
 
 
 def valid_http_url(u):
-    # Live validation for URL fields: http(s), a host, and a port
-    # (both known backends and the LLM endpoints are host:port).
+    # The one check for backend URLs, used by Run, the connection test
+    # and Add server. The port is optional (#321): a backend behind
+    # HTTPS is often plain https://host, and Run used to refuse a
+    # server that Add server had accepted.
     if not u:
         return False
     try:
         from urllib.parse import urlparse
         p = urlparse(str(u).strip())
-        return p.scheme in ('http', 'https') and bool(p.hostname) and p.port is not None
+        p.port  # raises when it is not a number from 0 to 65535
+        return p.scheme in ('http', 'https') and bool(p.hostname)
     except Exception:
         return False
 
@@ -301,13 +304,7 @@ def validate_new_server(name, url, token, preset_urls, servers):
         return None, 'Give the server a name.'
     if not url:
         return None, 'Enter the backend URL.'
-    try:
-        from urllib.parse import urlparse
-        p = urlparse(url)
-        ok = p.scheme in ('http', 'https') and bool(p.hostname)
-    except Exception:
-        ok = False
-    if not ok:
+    if not valid_http_url(url):
         return None, 'URL must look like http://host or https://host - got: %s' % url
     if any(normalize_server_url(u) == url for u in preset_urls or []):
         return None, 'That URL is already a built-in preset.'

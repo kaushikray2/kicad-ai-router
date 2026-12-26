@@ -27,6 +27,8 @@ refs #321, pipeline area.
   bridged nothing, and the reroute failures.
 - Suggestions work for nets named after a sheet, like /power/VDD.
 - Project files are found in folders with brackets, "Board [rev2]".
+- Run accepts a backend URL without a port, like https://router.lan, as
+  Add server already did; both now use the same check.
 - A package built on Windows ships LF files, and its index hashes match.
 
 ## Unreleased -- small backend fixes from the fourth review (2026-12-26)
