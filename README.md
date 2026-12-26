@@ -55,11 +55,11 @@ Full-board routing runs in `AUTO` mode (the default, measured path):
 
 When full-board passes leave split nets or isolated pour islands, deterministic repair stages run in sequence:
 
-- **Local and board-scale finishing (`finish_leg`, `long_finish`, `ilp_repair`):** 3D grid A* finishing (respecting configured bans and layer costs), single- and cut-set victim displacement with re-bridging, and large-window hard-A* paths for distant fragments.
+- **Local and board-scale finishing (`finish_leg`, `long_finish`):** 3D grid A* finishing (respecting configured bans and layer costs), single- and cut-set victim displacement with re-bridging, and large-window hard-A* paths for distant fragments. (`ilp_repair` no longer runs in `AUTO` mode: re-measured on 61 net instances, it closed none that the other finishers had not. It remains available to `LLM` mode.)
 - **Pour stitching and plane healing (`stitch`, `heal`, `prune`):** Via stitching and short track bridges for floating pour pads, additive bridges (with island via-hunting) for split power/ground planes, dead-copper pruning, and a post-prune pour pass.
 - **Windowed engine re-route (`reroute_window`, opt-in):** Locks copper outside a stuck connection's corridor (preserving user-locked tracks by UUID), lets TraceMaker `--reroute` rip and re-route the window, and accepts the trade under a configurable key (`connectivity` or `faults`).
 
-Finisher, stitch, and heal additions are checked before commit against exact clearance, keepout, drill (`hole_clearance` / `hole_to_hole`), and `Edge.Cuts` geometry, and every pipeline step is gated by `kicad-cli` DRC plus the banned-layer track census (reverting steps that degrade the stage's acceptance key).
+Finisher and heal additions are checked before commit against exact clearance, keepout, drill (`hole_clearance` / `hole_to_hole`), and `Edge.Cuts` geometry. Stitch vias are checked against pads, vias, tracks and no-via areas only; hole spacing and the board edge are left to the gate. Every pipeline step is gated by `kicad-cli` DRC plus the banned-layer track census (reverting steps that degrade the stage's acceptance key).
 
 ### AUTO mode vs. LLM mode
 
@@ -75,7 +75,22 @@ Finisher, stitch, and heal additions are checked before commit against exact cle
 
 ## Results
 
-All measurements below were run in deterministic `AUTO` mode (`strip_existing=true`) and verified with `kicad-cli` DRC plus the pipeline's connectivity and banned-layer census.
+All measurements below were run in `AUTO` mode (`strip_existing=true`, no LLM) and verified with `kicad-cli` DRC plus the pipeline's connectivity and banned-layer census. They were not run with the *Reproducible run* option: the default `tm_relax` engine pass was limited by wall-clock time until #52 was fixed (after `v1.12.5`), so results from before that could vary with machine speed.
+
+### Held-out exam (2026-11-30)
+
+The most important result: 49 boards that were never used for tuning, routed once each by two versions. Errors count as failures.
+
+| | Newer: `v1.12.5` line, engine phase-2-end | Older: `v1.9.6`, engine 0.12.1 |
+|---|---|---|
+| Finished without an error | 43 of 49 | 49 of 49 |
+| Fully connected boards | 28 | 28 |
+| Clean boards | 5 | 11 |
+| Connections completed, all 49 boards | 84.44% | 95.67% |
+| Connections completed, the 43 boards both finished | 96.99% | 96.23% |
+| Copper violations on those 43 boards | 2,388 | 1,389 |
+
+**The newer version did not win.** Six boards were lost to one crash (fixed since, #301). On the boards both finished, completion was about equal and the older version's copper was markedly cleaner. The newer version may also have used 2 to 4 times the compute. Full record: `docs/programme-plan.md`, Phase 1 item 1. The exam boards are spent and have not been re-run, so there is no held-out result for the current code.
 
 ### Early PCBench sample (`v1.6`–`v1.7`, pre-portfolio baseline)
 
@@ -83,9 +98,11 @@ All measurements below were run in deterministic `AUTO` mode (`strip_existing=tr
 
 ### `dataset-v3` corpus (`v1.8`, layer-law ablation)
 
-- **139** public KiCad boards (`dataset-v3/` manifests and submission drivers committed in-repo; **432** backend runs across policy arms).
-- On completed boards: median wirelength **0.83×** the original human-routed board; via count typically **1.0×–1.1×**.
-- Key finding: net-ordering heuristics (`first_nets_policy`, `pass_advice`) had negligible effect, whereas layer-law selection (`layer_law_policy=auto`, Variant B-first with Variant A escalation on ≥4-layer pour boards) closed most of the 44-connection single-policy vs. oracle gap on the 54 multilayer boards.
+- **139** public KiCad boards (`dataset-v3/`, manifests and submission drivers in-repo). The **432** backend runs cover the 90 training boards only; 49 were held out.
+- Boards that reached 0 unconnected: 22 of 36 two-layer boards, and 21 (Variant A) and 22 (Variant B) of 54 multilayer boards.
+- On those boards, median wirelength against the original human routing was **0.91×** (two-layer) and **0.83×** (multilayer); median via count was **0.78×** and **0.74×–0.81×**. These describe the boards that finished, which tend to be the easier ones. (Recomputed from `dataset-v3/dataset.json` on 2026-12-26; this page used to quote 0.83× for all boards and 1.0×–1.1× for vias.)
+- Layer law, on the 54 multilayer boards: always using Variant A left 334 unconnected, always B 340, and the better of the two per board 290. The shipped rule (`layer_law_policy=auto`: B first, then A if signal nets stay split) comes to **309**, which closes 25 of the 44-connection gap. That figure is **simulated** from the A and B runs; the rule itself never fired on a backend job in this dataset (#8).
+- Net ordering was **not measured**. The ordering setting did not reach the backend, so those arms were repeat runs of one configuration (#8, `CHANGELOG.md` v1.8.1).
 
 ### Tiered benchmark & `P2.0` fault census (`v1.9.5`–`v1.9.6`)
 
@@ -161,7 +178,7 @@ already LLM keeps it on after the upgrade.
 Either:
 
 - Docker (recommended)
-- A host machine with KiCad 10 and Python 3 capable of running `docker/server.py`
+- A Linux host with KiCad 10 and Python 3 running `docker/server.py` directly (cancelling a job uses POSIX process groups, so Windows is not supported as a backend host; use Docker there)
 
 ---
 
@@ -472,7 +489,9 @@ original `Host` header, and the backend rejects any host that is
 neither one of its own addresses nor an allowed host (403).
 The backend's own port stays published on loopback only
 (127.0.0.1:8731), so a plugin on the host can keep using it
-directly.
+directly. A plugin going through Caddy must include the port in
+its Backend URL (`https://router.lan:443`): the plugin refuses a
+URL without one.
 
 **End-to-end UI tests** (development only, Playwright; not part
 of the shipped image): `python3 tests/e2e/run_e2e.py` -- see
@@ -482,20 +501,27 @@ dark mode live in `docs/ui-screenshots/`.
 ## Repository layout
 
 ```text
-ai_router/
-├── worker.py
-├── pipeline.py
-├── orchestrator.py
+ai_router/                the KiCad plugin and the routing pipeline
+├── ai_router_plugin.py   KiCad entry point
+├── dialog.py, ui_model.py
+├── backend_client.py     talks to a remote backend
+├── orchestrator.py       AUTO and LLM strategy
+├── pipeline.py           routing stages and the gate
+├── engine_run.py         TraceMaker command lines and results
+├── worker.py             geometry tools (run under pcbnew)
+├── astar_kernel.py       loads the native A* kernel
+└── config.py             settings and defaults
 
-docker/
-├── server.py
-├── run_job.py
-├── selftest/
-
-dataset-v1/
-dataset-v2/
-dataset-v3/
-
+native/                   C++ source of the A* kernel
+docker/                   backend: server.py, run_job.py, auth.py,
+                          job_policy.py, web/ (UI), selftest/,
+                          Dockerfile, compose files
+bench_harness/            A/B measurement harness
+tests/                    test suite; tests/e2e/ is the browser suite
+dataset-v1/ -v2/ -v3/     benchmark manifests and results
+docs/                     programme plan and records
+pcm-repo/                 published plugin package and its index
+build_package.py          builds the package and the index
 CHANGELOG.md
 ```
 
