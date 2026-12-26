@@ -108,6 +108,21 @@ def _kicad_cli_version():
         except Exception: _KC_VERSION = ''
     return _KC_VERSION
 
+_NATIVE_KERNEL = None
+def _native_kernel():
+    # #318: load and self-check the native A* kernel this image ships,
+    # once, in a child process (numpy stays out of the server).
+    global _NATIVE_KERNEL
+    if _NATIVE_KERNEL is None:
+        d = next((x for x in (os.path.join(HERE, 'ai_router'), os.path.join(HERE, '..', 'ai_router')) if os.path.isdir(x)), HERE)
+        try:
+            p = subprocess.run([sys.executable, '-c', 'import json, astar_kernel; print(json.dumps(astar_kernel.status()))'],
+                               cwd=d, capture_output=True, text=True, timeout=60)
+            _NATIVE_KERNEL = json.loads(p.stdout.strip().splitlines()[-1])
+        except Exception as e:
+            _NATIVE_KERNEL = {'search': 'python', 'stamp': 'python', 'reason': 'check failed: %s' % type(e).__name__}
+    return _NATIVE_KERNEL
+
 def _atomic_write(path, data_bytes, mode=0o644):
     # (#313): the temp file used to be path + '.tmp-<pid>' -- one
     # name per PROCESS, so two threads writing the same path in
@@ -1373,6 +1388,7 @@ class Handler(BaseHTTPRequestHandler):
                 kc = _kicad_cli_version()
                 cfg = self._cfg()
                 self._send(200, {'ok': True, 'backend_version': BACKEND_VERSION, 'kicad_cli': kc,
+                                 'native_kernel': _native_kernel(),  # #318: {search, stamp: native|python, reason}
                                  'schema_version': SCHEMA_VERSION,
                                  'tracemaker_versions': tm_versions(),
                                  'tracemaker_selected': cfg.get('tracemaker', {}).get('selected_version', ''),
@@ -2001,6 +2017,9 @@ def main():
     if not _store.users_exist():
         print('auth: no users configured -- first-run setup is available on the web page (auth_token-gated)', flush=True)
     _kicad_cli_version()  # v1.11.5 (#126): warm the /health cache at startup
+    _nk = _native_kernel()
+    if 'python' in (_nk.get('search'), _nk.get('stamp')):
+        print('WARNING: native A* kernel not fully in use (%s): repair steps will be slower and can hit their time limits' % _nk.get('reason'), flush=True)
     _load_existing_jobs()
     if not tm_versions() or tm_pinned_install_missing(cfg):
         # v1.12.2 (#173): the second disjunct is the in-band upgrade

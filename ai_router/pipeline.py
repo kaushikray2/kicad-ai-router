@@ -807,6 +807,16 @@ class Pipeline:
                                       'unconnected': gate.get('unconnected_total')})
         self.log('Best-so-far checkpoint: %s (unconnected %s, key %s)' % (os.path.basename(out), gate.get('unconnected_total'), key))
 
+    def _note_kernel(self, k):
+        # #318: once per run, say whether the finishers use the native
+        # kernel. Same results without it, but slower searches can run
+        # into the stage time limits.
+        if not k or getattr(self, 'native_kernel', None): return
+        self.native_kernel = k
+        self._record('native_kernel', k)
+        if 'python' in (k.get('search'), k.get('stamp')):
+            self.log('Native kernel: search %s, grid stamping %s (%s) -- repair steps will be slower' % (k.get('search'), k.get('stamp'), k.get('reason')))
+
     def _worker(self, cmd, *args, timeout=1800):
         py = shutil.which('python3') or sys.executable
         self._wseq = getattr(self, '_wseq', 0) + 1
@@ -1934,6 +1944,7 @@ class Pipeline:
             classes, _exact = drc_caps.use_exact(classes, _sz)
             self.log('Gate: counted from the board: %s (#334)' % (', '.join('%s %d' % kv for kv in sorted(_exact.items())) or 'nothing (%s)' % _sz.get('status')))
         summ = self._worker('summary', '--board', board, '--fast', *self._leg_skeleton_args())  # v1.9.6 (#40): the gate discards crossings/RUDY
+        self._note_kernel(summ.get('native_kernel'))
         # v1.3.2 layer census: any track on a cfg-banned layer is a
         # layer-law fault, counted into fault_count via the gate dict.
         _tbl = summ.get('tracks_by_layer') or {}

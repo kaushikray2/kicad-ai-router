@@ -32,12 +32,15 @@ forces the Python path; AIR_ASTAR_KERNEL_SO points at a specific
 """
 import ctypes
 import os
+import platform
 import sys
 
 import numpy as np
 
 _LIB = None
 _TRIED = False
+_REASON = None  # #318: why the native kernel is off, None while it is on
+_WARNED = False
 
 
 def _disabled():
@@ -66,7 +69,7 @@ def _candidates():
 
 
 def _load():
-    global _LIB, _TRIED
+    global _LIB, _TRIED, _REASON
     # #255(a): the kill switch is consulted BEFORE the load
     # cache, so AIR_ASTAR_KERNEL=0 takes effect mid-process too
     # (the cached library is kept, just not handed out while
@@ -76,6 +79,7 @@ def _load():
     if _TRIED:
         return _LIB
     _TRIED = True
+    _REASON = 'library not found'
     for path in _candidates():
         try:
             if not os.path.isfile(path):
@@ -92,11 +96,40 @@ def _load():
                 ctypes.c_int64, ctypes.POINTER(ctypes.c_double)]
             lib.air_astar_path.restype = ctypes.c_int
             lib.air_astar_path.argtypes = [ctypes.c_void_p, ctypes.c_int]
-            _LIB = lib
+            if not _self_check(lib):
+                _REASON = 'self-check failed: %s' % os.path.basename(path)
+                continue
+            _LIB = lib; _REASON = None
             return lib
-        except Exception:
+        except Exception as e:
+            _REASON = 'load failed: %s' % str(e)[:200]
             continue
     return None
+
+
+def _self_check(lib):
+    # #318: one search with a single cheapest answer, so a library
+    # built for another ABI or with fast-math is refused at load.
+    blocked = np.zeros((1, 3, 3), dtype=np.uint8); blocked[0, 0, 1] = 1
+    got = _search(lib, blocked, np.zeros((3, 3), dtype=np.uint8),
+                  [(0, 0, 0)], [(0, 0, 2)], 0, 2, [1.1], {0}, None)
+    return got == ([(0, 0, 0), (0, 1, 0), (0, 1, 1), (0, 1, 2), (0, 0, 2)],
+                   1.1 + 1.1 + 1.1 + 1.1)
+
+
+def status():
+    """What this process will use, for the run record and /health
+    (#318): the results are the same either way, but the Python
+    paths are many times slower, and a slow search can hit a time
+    limit."""
+    on = _load() is not None
+    out = {'search': 'native' if on else 'python',
+           'stamp': 'native' if stamp_available() else 'python'}
+    if not on:
+        out['reason'] = 'switched off (AIR_ASTAR_KERNEL)' if _disabled() else _REASON
+    elif out['stamp'] == 'python':
+        out['reason'] = 'stamper off (AIR_STAMP_KERNEL, or not glibc)'
+    return out
 
 
 def available():
@@ -104,9 +137,11 @@ def available():
 
 
 def reset_for_tests():
-    global _LIB, _TRIED, _STAMP_FN
+    global _LIB, _TRIED, _STAMP_FN, _REASON, _WARNED
     _LIB = None
     _TRIED = False
+    _REASON = None
+    _WARNED = False
     _STAMP_FN = None
 
 
@@ -139,6 +174,21 @@ def try_search(blocked, via_block, starts, goals, goal_j, goal_i,
     lib = _load()
     if lib is None:
         return None
+    return _search(lib, blocked, via_block, starts, goals, goal_j, goal_i,
+                   costfac, allowed, max_pops)
+
+
+def _budget(max_pops):
+    # Grid.astar gives up once pops > max_pops: a negative budget
+    # stops at the first pop, and one past int64 never binds.
+    if max_pops is None: return -1
+    m = int(max_pops)
+    return 0 if m < 0 else -1 if m > 2 ** 63 - 1 else m
+
+
+def _search(lib, blocked, via_block, starts, goals, goal_j, goal_i,
+            costfac, allowed, max_pops):
+    global _WARNED
     try:
         if blocked.ndim != 3 or via_block.ndim != 2:
             return None
@@ -164,10 +214,13 @@ def try_search(blocked, via_block, starts, goals, goal_j, goal_i,
             int(goal_j), int(goal_i),
             cf.ctypes.data_as(ctypes.c_void_p),
             al.ctypes.data_as(ctypes.c_void_p),
-            -1 if max_pops is None else int(max_pops),
+            _budget(max_pops),
             ctypes.byref(dist))
         if rc == 0:
             return (None, None)
+        if rc == -2 and not _WARNED:
+            _WARNED = True
+            print('native A* kernel: out of memory; using the Python search', file=sys.stderr)
         if rc != 1:
             return None
         n = lib.air_astar_path(None, 0)
@@ -186,8 +239,12 @@ _STAMP_FN = None
 
 
 def _stamp_disabled():
-    return os.environ.get('AIR_STAMP_KERNEL', '').strip().lower() in (
-        '0', 'off', 'no', 'false')
+    # Unset, the stamper runs on glibc only: elsewhere the C library's
+    # hypot can differ from Python's on an exact tie (#318).
+    # AIR_STAMP_KERNEL=1 forces it on, for tests.
+    v = os.environ.get('AIR_STAMP_KERNEL', '').strip().lower()
+    if v: return v in ('0', 'off', 'no', 'false')
+    return platform.libc_ver()[0] != 'glibc'
 
 
 def _load_stamp():
@@ -303,6 +360,13 @@ def try_stamp(grid, ignore_nets, target, skeleton_on, pitch):
             pts.extend(kpts)
         gx = np.ascontiguousarray(grid.gx, dtype=np.float64)
         gy = np.ascontiguousarray(grid.gy, dtype=np.float64)
+        rows = [_rows(seg_rows, 5), _rows(disc_rows, 3), _rows(pad_rows, 6), _rows(pts, 2)]
+        # #318: the C code turns coordinate / pitch into an int, which
+        # is undefined for NaN or a huge value. Leave those to Python.
+        lim = 2.5e8 * float(pitch)
+        env = np.array([grid.X0, grid.Y0, grid.inf, grid.via_r, grid.clr_plan], dtype=np.float64)
+        if not lim > 0 or not all(bool(np.all(np.abs(r) < lim)) for r in rows + [env]):
+            return None
         blocked = np.zeros((nl, ny, nx), dtype=bool)
         via_block = np.zeros((ny, nx), dtype=bool)
         vp = ctypes.c_void_p
@@ -310,14 +374,14 @@ def try_stamp(grid, ignore_nets, target, skeleton_on, pitch):
                 float(grid.X0), float(grid.Y0), float(pitch),
                 float(grid.inf), float(grid.via_r), float(grid.clr_plan),
                 gx.ctypes.data_as(vp), gy.ctypes.data_as(vp),
-                _rows(seg_rows, 5).ctypes.data_as(vp),
+                rows[0].ctypes.data_as(vp),
                 np.array(seg_layers, dtype=np.int32).ctypes.data_as(vp), len(seg_rows),
-                _rows(disc_rows, 3).ctypes.data_as(vp),
+                rows[1].ctypes.data_as(vp),
                 np.array(disc_masks, dtype=np.uint64).ctypes.data_as(vp), len(disc_rows),
-                _rows(pad_rows, 6).ctypes.data_as(vp),
+                rows[2].ctypes.data_as(vp),
                 np.array(pad_kinds, dtype=np.int32).ctypes.data_as(vp),
                 np.array(pad_masks, dtype=np.uint64).ctypes.data_as(vp), len(pad_rows),
-                _rows(pts, 2).ctypes.data_as(vp),
+                rows[3].ctypes.data_as(vp),
                 np.array(pfirst, dtype=np.int32).ctypes.data_as(vp),
                 np.array(pcount, dtype=np.int32).ctypes.data_as(vp),
                 np.array(pmask, dtype=np.uint64).ctypes.data_as(vp),

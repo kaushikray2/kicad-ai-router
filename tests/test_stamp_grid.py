@@ -35,22 +35,28 @@ _PKG_SO = os.path.join(os.path.dirname(__file__), '..', 'ai_router', '_astar_ker
 _CPP = os.path.join(os.path.dirname(__file__), '..', 'native', 'astar_kernel.cpp')
 
 
+def _skip(why):
+    # Under pytest a skip must show as one (#318): a printed line
+    # counted as a pass, so these tests passed with no kernel at all.
+    if 'pytest' in sys.modules: sys.modules['pytest'].skip(why)
+    print('SKIP ' + why)
+
+
 def _ensure_stamper(ak):
     if ak.stamp_available():
         return True
-    if os.path.isfile(_PKG_SO):
-        return False  # present but the stamper does not bind -- a real failure
-    import subprocess, tempfile
-    try:
-        out = os.path.join(tempfile.mkdtemp(prefix='air-stamp-'), '_astar_kernel.so')
-        subprocess.run(['g++', '-O2', '-std=c++17', '-ffp-contract=off',
-                        '-fno-fast-math', '-fPIC', '-shared', _CPP, '-o', out],
-                       check=True, capture_output=True, timeout=120)
-    except Exception:
-        return False
+    import platform, shutil, subprocess, tempfile
+    if platform.libc_ver()[0] != 'glibc' or not shutil.which('g++'):
+        return False  # the stamper is off here by design, or can't be built
+    assert not os.path.isfile(_PKG_SO), ak.status()  # present but unusable
+    out = os.path.join(tempfile.mkdtemp(prefix='air-stamp-'), '_astar_kernel.so')
+    subprocess.run(['g++', '-O2', '-std=c++17', '-ffp-contract=off',
+                    '-fno-fast-math', '-fPIC', '-shared', _CPP, '-o', out],
+                   check=True, capture_output=True, timeout=120)
     os.environ['AIR_ASTAR_KERNEL_SO'] = out
     ak.reset_for_tests()
-    return ak.stamp_available()
+    assert ak.stamp_available(), ak.status()
+    return True
 
 
 def _grid(np, w, nx, ny, nl, x0=0.0, y0=0.0, inf=0.35, via_r=0.3, clr=0.23):
@@ -71,7 +77,13 @@ def _both(np, w, ak, g, ignore, target, skeleton_on):
         w.SKELETON_ON = skeleton_on
         os.environ.pop('AIR_STAMP_KERNEL', None)
         ak.reset_for_tests()
-        rk = g.build(set(ignore), target=target)
+        real, answers = ak.try_stamp, []
+        def spy(*a):
+            r = real(*a); answers.append(r is not None); return r
+        ak.try_stamp = spy
+        try: rk = g.build(set(ignore), target=target)
+        finally: ak.try_stamp = real
+        assert answers and all(answers), 'the stamper did not answer'
         os.environ['AIR_STAMP_KERNEL'] = '0'
         rp = g.build(set(ignore), target=target)
     finally:
@@ -92,9 +104,9 @@ def test_stamp_grid_identity():
         import worker as w
         import astar_kernel as ak
     except Exception:
-        print('SKIP stamp grid identity: no pcbnew'); return
+        _skip('stamp grid identity: no pcbnew'); return
     if not _ensure_stamper(ak):
-        print('SKIP stamp grid identity: stamper unavailable'); return
+        _skip('stamp grid identity: stamper unavailable'); return
     import math
     cases = 0
     # segments: orientations, zero-length, window-crossing, clipped
@@ -159,9 +171,9 @@ def test_stamp_grid_fuzz():
         import worker as w
         import astar_kernel as ak
     except Exception:
-        print('SKIP stamp grid fuzz: no pcbnew'); return
+        _skip('stamp grid fuzz: no pcbnew'); return
     if not _ensure_stamper(ak):
-        print('SKIP stamp grid fuzz: stamper unavailable'); return
+        _skip('stamp grid fuzz: stamper unavailable'); return
     import math
     nets = ['A', 'B', 'C', 'GND']
     for seed in range(4):
@@ -207,7 +219,7 @@ def test_stamp_fallback_paths():
         import worker as w
         import astar_kernel as ak
     except Exception:
-        print('SKIP stamp fallback: no pcbnew'); return
+        _skip('stamp fallback: no pcbnew'); return
     g = _grid(np, w, 20, 20, 2)
     g.segs = [('A', 0, 0.2, 0.2, 1.8, 1.8, 0.15)]
     saved = {k: os.environ.get(k) for k in ('AIR_ASTAR_KERNEL', 'AIR_STAMP_KERNEL', 'AIR_ASTAR_KERNEL_SO')}
