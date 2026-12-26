@@ -216,6 +216,50 @@ def test_04_per_ip_cap_refuses_17th_but_not_other_ip():
     assert status == 200, status
     httpd.shutdown(); httpd.server_close()
 
+def test_06_refused_client_always_reads_the_503():
+    # (#320): the request arrives AFTER the refusal, the order that
+    # used to reset the connection. Several at once, each with a body.
+    srv = _srv()
+    httpd = srv.BackendHTTPServer(('127.0.0.1', 0), srv.Handler)
+    httpd._conn_slots = threading.BoundedSemaphore(1)
+    httpd._conn_slots.acquire()  # every connection is refused
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    port = httpd.server_address[1]
+    head = b'POST /api/runs HTTP/1.1\r\nHost: x\r\nContent-Length: 20000\r\n\r\n'
+    conns = [socket.create_connection(('127.0.0.1', port), timeout=6) for _ in range(8)]
+    try:
+        time.sleep(0.3)  # refused and answered by now
+        for sk in conns:
+            sk.sendall(head); time.sleep(0.02); sk.sendall(b'x' * 20000); time.sleep(0.02)
+        for sk in conns:
+            buf = b''
+            while True:
+                chunk = sk.recv(4096)
+                if not chunk: break
+                buf += chunk
+            assert buf.startswith(b'HTTP/1.1 503') and b'Retry-After: 1' in buf, buf[:200]
+    finally:
+        for sk in conns: sk.close()
+    deadline = time.time() + 10
+    while httpd._refused._running and time.time() < deadline: time.sleep(0.02)
+    assert not httpd._refused._open and not httpd._refused._running  # nothing left behind
+    httpd.shutdown(); httpd.server_close()
+
+def test_07_refused_sockets_are_bounded():
+    srv = _srv()
+    linger = srv._RefusedLinger()
+    pairs = [socket.socketpair() for _ in range(srv.REFUSED_LINGER_MAX + 1)]
+    try:
+        t0 = time.monotonic()
+        taken = [linger.add(a) for a, _b in pairs]
+        assert taken == [True] * srv.REFUSED_LINGER_MAX + [False], taken.count(True)
+        # These clients never close: the deadline ends them.
+        while linger._running and time.monotonic() - t0 < 20: time.sleep(0.02)
+        assert not linger._open and time.monotonic() - t0 >= srv.REFUSED_LINGER_S * 0.9
+        assert all(a.fileno() == -1 for a, _b in pairs[:-1])
+    finally:
+        for a, b in pairs: a.close(); b.close()
+
 def test_05_silent_connection_is_closed_at_the_timeout():
     srv = _srv()
     httpd = srv.BackendHTTPServer(('127.0.0.1', 0), srv.Handler)

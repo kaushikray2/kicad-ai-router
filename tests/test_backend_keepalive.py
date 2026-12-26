@@ -32,7 +32,7 @@ both halves of the contract: rejections stay clean JSON and normal
 body-less traffic keeps pooling. Run:
 python3 tests/test_backend_keepalive.py"""
 import http.client, importlib.machinery, importlib.util, json, os
-import tempfile, threading
+import socket, tempfile, threading, time
 from http.server import ThreadingHTTPServer
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), '..'))
@@ -105,6 +105,25 @@ def test_02_rejected_post_closes_instead_of_poisoning():
     resp, raw = _send(conn2, 'POST', '/api/runs', {'board_b64': 'AAAA', 'board_name': 'x.kicad_pcb', 'overrides': {}}, cookie=cookie)
     assert resp.status == 403 and _json(raw).get('error', '').startswith('forbidden'), (resp.status, raw[:120])
     conn2.close()
+
+def test_02b_rejection_is_readable_while_the_body_is_still_being_sent():
+    # (#320): the body arrives after the answer. The old server had
+    # closed by then, and the reset could wipe out the answer.
+    _srv()
+    for path, extra, want in (('/api/config', 'Content-Length: 40000', b' 40'), ('/api/config', 'Transfer-Encoding: chunked', b' 400 ')):
+        sk = socket.create_connection(('127.0.0.1', _state['port']), timeout=10)
+        try:
+            sk.sendall(('POST %s HTTP/1.1\r\nHost: x\r\n%s\r\n\r\n' % (path, extra)).encode())
+            time.sleep(0.3)  # answered by now
+            sk.sendall(b'x' * 20000); time.sleep(0.05); sk.sendall(b'x' * 20000); time.sleep(0.05)
+            buf = b''; t0 = time.monotonic()
+            while True:
+                chunk = sk.recv(4096)
+                if not chunk: break
+                buf += chunk
+            assert want in buf.split(b'\r\n')[0] and b'"error"' in buf, (path, extra, buf[:200])
+            assert time.monotonic() - t0 < 5
+        finally: sk.close()
 
 def test_03_logout_closes_and_normal_gets_stay_pooled():
     conn, cookie = _conn(), _state['cookie']
