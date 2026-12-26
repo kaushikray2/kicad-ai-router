@@ -211,7 +211,7 @@ def _case_main(case):
         tmp = tempfile.mkdtemp(); p_in = os.path.join(tmp, 'in.kicad_pcb'); pcbnew.SaveBoard(p_in, b)
         fb, ub = drc_counts(p_in)
         check('pour fixture: two dangling stubs, nothing unconnected', sorted(fb) == ['track_dangling', 'track_dangling'] and ub == 0)
-        def fake_fix(bb, net, x, y, radius=3.0):
+        def fake_fix(bb, net, x, y, radius=3.0, **_k):
             if net == 'Y':
                 for t in list(bb.GetTracks()):
                     if t.GetNetname() == 'Y' and abs(t.GetEnd().y / 1e6 - 19) < 0.01: bb.RemoveNative(t)
@@ -264,7 +264,7 @@ def _budget_checks():
     tmp = tempfile.mkdtemp(); p_in = os.path.join(tmp, 'in.kicad_pcb'); pcbnew.SaveBoard(p_in, b)
     p_out = os.path.join(tmp, 'out.kicad_pcb')
     faults = [{'type': 'track_dangling', 'x': float(i), 'y': 0.0, 'nets': ['N']} for i in range(3)]
-    w._fix_one_violation = lambda bb, net, x, y, radius=3.0: True
+    w._fix_one_violation = lambda bb, net, x, y, radius=3.0, **_k: True
     def slow_census(board_file, kicad_cli, timeout=900):
         time.sleep(0.3)
         if '-before' in os.path.basename(board_file):
@@ -309,7 +309,7 @@ def _shared_deadline_checks():
     fp = os.path.join(tmp, 'faults.json')
     with open(fp, 'w') as fh: json.dump(faults, fh)
     rp = os.path.join(tmp, 'result.json')
-    w._fix_one_violation = lambda bb, net, x, y, radius=3.0: True
+    w._fix_one_violation = lambda bb, net, x, y, radius=3.0, **_k: True
     def slow_flat_census(board_file, kicad_cli, timeout=900):
         time.sleep(0.35)
         if '-before' in os.path.basename(board_file):

@@ -66,7 +66,7 @@ def _pipe():
             return {'copper_layers': list(LAYERS), 'layer_aliases': dict(ALIASES)}
         if '--out' in args:
             open(args[args.index('--out') + 1], 'w').write('board')
-        return {'status': 'ok', 'seconds': 0.1}
+        return {'status': 'routed', 'seconds': 0.1}
     pipe._worker = fake_worker
     pipe.tool_gate = lambda board: dict(GATE)
     return pipe
@@ -111,7 +111,7 @@ def _pipe_tm(body):
             return {'copper_layers': list(LAYERS), 'layer_aliases': dict(ALIASES)}
         if '--out' in args:
             open(args[args.index('--out') + 1], 'w').write('board')
-        return {'status': 'ok', 'seconds': 0.1}
+        return {'status': 'routed', 'seconds': 0.1}
     pipe._worker = fake_worker
     pipe.tool_gate = lambda board: dict(GATE)
     return pipe

@@ -36,7 +36,7 @@ import os, shutil, subprocess, threading, time
 import wx
 try:
     from . import config as cfgmod
-    from .pipeline import Pipeline
+    from .pipeline import Pipeline, with_deadline
     from . import orchestrator
     from . import backend_client
     from . import naming
@@ -46,7 +46,7 @@ try:
     from . import engine_run
 except ImportError:
     import config as cfgmod
-    from pipeline import Pipeline
+    from pipeline import Pipeline, with_deadline
     import orchestrator
     import backend_client
     import naming
@@ -1141,14 +1141,16 @@ class RouterDialog(wx.Dialog):
                 if cfg.get('use_backend'):
                     self.result = self._run_backend(cfg, board)
                 elif cfg['mode'] == 'llm':
-                    pipe = Pipeline(cfg, board, self.log)
-                    self.result = orchestrator.run_llm(cfg, pipe, self.log)
+                    run_cfg = with_deadline(cfg)
+                    pipe = Pipeline(run_cfg, board, self.log)
+                    self.result = orchestrator.run_llm(run_cfg, pipe, self.log)
                     dest = self._deliver_local(self.result, board)
                     if dest:
                         self.result['final_board'] = dest
                 else:
-                    pipe = Pipeline(cfg, board, self.log)
-                    self.result = orchestrator.run_auto(cfg, pipe, self.log)
+                    run_cfg = with_deadline(cfg)
+                    pipe = Pipeline(run_cfg, board, self.log)
+                    self.result = orchestrator.run_auto(run_cfg, pipe, self.log)
                     dest = self._deliver_local(self.result, board)
                     if dest:
                         self.result['final_board'] = dest
