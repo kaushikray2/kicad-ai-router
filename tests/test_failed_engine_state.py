@@ -28,7 +28,9 @@ drives all three paths. Run:
 python3 tests/test_failed_engine_state.py"""
 import json, os, sys, tempfile
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', 'ai_router'))
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from pipeline import Pipeline, PipelineError
+from fake_exe import write_fake_exe
 
 FAKE = '''#!/usr/bin/env python3
 import json, os, shutil, sys
@@ -44,9 +46,7 @@ sys.exit(code)
 
 def _pipe():
     d = tempfile.mkdtemp()
-    fake = os.path.join(d, 'fake-tm')
-    with open(fake, 'w') as f: f.write(FAKE)
-    os.chmod(fake, 0o755)
+    fake = write_fake_exe(os.path.join(d, 'fake-tm'), FAKE)
     board = os.path.join(d, 'b.kicad_pcb')
     with open(board, 'w') as f: f.write('(kicad_pcb)')
     logs = []

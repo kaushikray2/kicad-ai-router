@@ -28,10 +28,12 @@ relax budgeting under deterministic (rounds of the engine's 20M
 round quantum, mirroring its rescue derivation); every other
 command line is byte-identical to before.
 Run: python3 tests/test_relax_deterministic.py"""
-import os, stat, sys, tempfile
+import os, sys, tempfile
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', 'ai_router'))
 import engine_run as er
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import pipeline as pl
+from fake_exe import write_fake_exe
 
 ALIASES = {'f.cu': 'F.Cu', 'b.cu': 'B.Cu', 'in1.cu': 'In1.Cu', 'gnd': 'In1.Cu',
            'in2.cu': 'In2.Cu', '3v3': 'In2.Cu'}
@@ -76,7 +78,6 @@ def test_route_flags_other_shapes_unchanged():
 def _pipe(cfg_extra):
     d = tempfile.mkdtemp()
     rec = os.path.join(d, 'argv.json')
-    tm = os.path.join(d, 'faketm')
     body = ('#!/usr/bin/env python3\n'
             'import json, os, sys\n'
             'a = sys.argv[1:]\n'
@@ -86,7 +87,7 @@ def _pipe(cfg_extra):
             'if "--json" in a:\n'
             '    json.dump({"exit_code": 0, "seconds": 0.5}, open(a[a.index("--json") + 1], "w"))\n'
             'sys.exit(0)\n') % rec
-    open(tm, 'w').write(body); os.chmod(tm, stat.S_IRWXU)
+    tm = write_fake_exe(os.path.join(d, 'faketm'), body)
     pipe = object.__new__(pl.Pipeline)
     pipe.workdir = d; pipe.pass_no = 0; pipe._oseq = 0; pipe.ledger = []
     pipe.board_path = os.path.join(d, 'input.kicad_pcb')

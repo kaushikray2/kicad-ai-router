@@ -143,7 +143,7 @@ def test_config_without_the_key_still_loads():
 
 # ------------------------------------------------------------- dialog wiring
 def test_dialog_wires_the_feature():
-    src = open(os.path.join(os.path.dirname(__file__), '..', 'ai_router', 'dialog.py')).read()
+    src = open(os.path.join(os.path.dirname(__file__), '..', 'ai_router', 'dialog.py'), encoding='utf-8').read()
     for needle in ("label='Add server…'", "label='Remove server'", 'class AddServerDialog',
                    'validate_new_server', 'server_combo_labels', "cfg['backend_servers']",
                    'sync_server_token'):
@@ -167,7 +167,7 @@ def test_on_server_pick_defers_the_field_writes():
     # selected label after the handler returns); the writes live
     # in a wx.CallAfter apply step. The preset path still Skips:
     # its label IS the URL, so the native copy is desired there.
-    src = open(os.path.join(os.path.dirname(__file__), '..', 'ai_router', 'dialog.py')).read()
+    src = open(os.path.join(os.path.dirname(__file__), '..', 'ai_router', 'dialog.py'), encoding='utf-8').read()
     assert 'wx.CallAfter(self._apply_server_pick, entry)' in src
     assert 'def _apply_server_pick(self, entry):' in src
     body = src.split('def _on_server_pick(self, evt):')[1].split('\n    def ')[0]
@@ -183,7 +183,7 @@ def test_pick_folds_the_outgoing_token_and_remove_btn_is_guarded():
     # restore the non-custom token via a deferred apply. (c)
     # _refresh_remove_btn carries the _running guard its sibling
     # refresh helpers carry.
-    src = open(os.path.join(os.path.dirname(__file__), '..', 'ai_router', 'dialog.py')).read()
+    src = open(os.path.join(os.path.dirname(__file__), '..', 'ai_router', 'dialog.py'), encoding='utf-8').read()
     pick = src.split('def _on_server_pick(self, evt):')[1].split('\n    def ')[0]
     assert 'sync_server_token' in pick, pick
     assert 'wx.CallAfter(self._apply_preset_pick)' in pick, pick

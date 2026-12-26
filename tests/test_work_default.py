@@ -47,12 +47,12 @@ def test_defaults_are_40m():
 
 
 def test_remaining_surfaces():
-    pipe = open(os.path.join(ROOT, 'ai_router', 'pipeline.py')).read()
+    pipe = open(os.path.join(ROOT, 'ai_router', 'pipeline.py'), encoding='utf-8').read()
     assert "get('work', 20000000)" not in pipe
     assert "get('work', 40000000)" in pipe
-    dlg = open(os.path.join(ROOT, 'ai_router', 'dialog.py')).read()
+    dlg = open(os.path.join(ROOT, 'ai_router', 'dialog.py'), encoding='utf-8').read()
     assert 'spin(40000000' in dlg and "get('work', 40000000)" in dlg
-    page = open(os.path.join(ROOT, 'docker', 'config_page.html')).read()
+    page = open(os.path.join(ROOT, 'docker', 'config_page.html'), encoding='utf-8').read()
     assert 'c.routing.work||40000000' in page
 
 
