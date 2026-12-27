@@ -69,6 +69,17 @@ def _netlist_bytes(board_path):
             except OSError: pass
     return None
 
+def _wants_netlist(board_path):
+    # The netlist describes the whole schematic and only the power stage
+    # reads it, so it leaves this machine only for a board with power
+    # markings (#326: it used to go along with every board).  A sidecar
+    # the pipeline would refuse has no power stage either.
+    try:
+        mk = markings.load_markings(board_path)
+    except markings.MarkingsError:
+        return False
+    return mk is not None and bool(mk.power)
+
 def build_payload(board_path, overrides):
     # Factored out of submit() so the payload is unit-testable
     # without a server.
@@ -81,7 +92,7 @@ def build_payload(board_path, overrides):
         payload['dru_b64'] = base64.b64encode(open(dru, 'rb').read()).decode()
     # v1.11.5 (#150): the markings sidecar travels with the board --
     # without it a backend run silently routes unmarked.  Both it
-    # and the netlist (whose only consumer is the power stage) are
+    # and the netlist (see _wants_netlist) are
     # gated on the engineered_nets switch travelling in the
     # overrides: unchecked in the dialog means a genuinely unmarked
     # backend run, matching the local path.
@@ -89,7 +100,7 @@ def build_payload(board_path, overrides):
         sidecar = markings.markings_path_for(board_path)
         if os.path.exists(sidecar):
             payload['markings_b64'] = base64.b64encode(open(sidecar, 'rb').read()).decode()
-        nb = _netlist_bytes(board_path)
+        nb = _netlist_bytes(board_path) if _wants_netlist(board_path) else None
         if nb:
             payload['netlist_b64'] = base64.b64encode(nb).decode()
     return payload

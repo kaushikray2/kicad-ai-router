@@ -27,7 +27,8 @@ import pytest
 from ai_router import backend_client
 
 BOARD = b'(kicad_pcb fixture)'
-SIDECAR = json.dumps({'impedance': [{'net': 'RF_IN', 'z0_ohm': 50}]}).encode()
+RF = {'impedance': [{'net': 'RF_IN', 'z0_ohm': 50}]}
+SIDECAR = json.dumps(dict(RF, power=[{'net': 'VCC5', 'voltage': {'nominal_v': 5.0}}])).encode()
 NETLIST = b'(export (version "E") (nets (net (code "1") (name "VCC5"))))'
 
 
@@ -62,6 +63,20 @@ def test_payload_unchecked_switch_sends_no_markings(tmp_path):
     payload = backend_client.build_payload(_board_dir(tmp_path), {'engineered_nets': False})
     assert 'markings_b64' not in payload
     assert 'netlist_b64' not in payload
+
+
+@pytest.mark.parametrize('sidecar', [None, json.dumps(RF).encode(), b'{"power": 3}', b'not json'],
+                         ids=['unmarked', 'no power marking', 'refused', 'unreadable'])
+def test_the_netlist_stays_home_unless_a_power_marking_needs_it(tmp_path, monkeypatch, sidecar):
+    # #326: it describes the whole schematic and only the power stage
+    # reads it; it used to be sent with every board
+    board = _board_dir(tmp_path)
+    mk = tmp_path / 'fixture.ai-router-markings.json'
+    mk.unlink() if sidecar is None else mk.write_bytes(sidecar)
+    monkeypatch.setattr(backend_client, '_netlist_bytes', lambda _b: pytest.fail('not even read'))
+    payload = backend_client.build_payload(board, {})
+    assert 'netlist_b64' not in payload
+    assert ('markings_b64' in payload) == (sidecar is not None)
 
 
 def test_payload_exports_netlist_from_schematic(tmp_path):
