@@ -18,6 +18,9 @@ refs #326.
   changed the high-voltage spacing. The editor now marks them as
   recorded only, and the report warns when basic, supplementary or
   reinforced insulation is declared without both explicit distances.
+- The markings editor's forms scroll. The high-voltage form was taller
+  than the window, which hid its member nets, keepout switch and
+  spacing preview.
 - A confirmed part current stays confirmed only while its value and
   conditions are the ones that were confirmed.
 - The report claims a quiet-net keepout only when that entry's own
