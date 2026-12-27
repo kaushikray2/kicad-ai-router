@@ -5243,7 +5243,9 @@ def cmd_stackup(board_path, nets=None):
                     'netclass_width_mm': None, 'netclass_diff_width_mm': None,
                     'netclass_clearance_mm': None,
                     'netclass_diff_gap_mm': None, 'track_layers': {},
-                    'length_mm': 0.0, 'vias': 0}
+                    'length_mm': 0.0, 'vias': 0,
+                    # what is really on the board: [layer, x1, y1, x2, y2, w]
+                    'segments': [], 'min_pad_mm': None}
             try:
                 eff = ns.GetEffectiveNetClass(n)
                 info['netclass'] = eff.GetName()
@@ -5260,6 +5262,8 @@ def cmd_stackup(board_path, nets=None):
                 n = p.GetNetname()
                 if n in want:
                     net_info[n]['pads'] += 1
+                    _ps = mm(min(p.GetSize().x, p.GetSize().y))
+                    net_info[n]['min_pad_mm'] = min(net_info[n]['min_pad_mm'] or _ps, _ps)
                     for lid in p.GetLayerSet().CuStack():
                         c = lid2canon.get(lid)
                         if c:
@@ -5277,10 +5281,15 @@ def cmd_stackup(board_path, nets=None):
                 if c:
                     net_info[n]['track_layers'][c] = net_info[n]['track_layers'].get(c, 0) + 1
                     net_info[n]['length_mm'] += mm(t.GetLength())
+                    pts = (_arc_sample(t) if t.Type() == pcbnew.PCB_ARC_T else
+                           [(mm(t.GetStart().x), mm(t.GetStart().y)), (mm(t.GetEnd().x), mm(t.GetEnd().y))])
+                    net_info[n]['segments'] += [[c, a[0], a[1], z[0], z[1], mm(t.GetWidth())]
+                                                for a, z in zip(pts, pts[1:])]
     return {'defined': defined, 'copper_finish': _stackup_finish(board_path),
             'placeholder': bool(reasons),
             'placeholder_reasons': reasons,
             'board_thickness_mm': mm(b.GetDesignSettings().GetBoardThickness()),
+            'min_track_width_mm': mm(b.GetDesignSettings().m_TrackMinWidth),
             'copper_layers': canon, 'copper': copper, 'nets': net_info}
 
 

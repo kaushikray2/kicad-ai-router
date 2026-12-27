@@ -255,7 +255,8 @@ def _first_node(pad_nodes, pins):
 def _plan_rail(net, rail, entry, facts, tree, parsed, copper, surface,
                thickness, corners, r_via, modes, ret_graph, ret_ec,
                ret_paths, plane_return, ret_net, ret_facts, out):
-    rep = {'net': net, 'complete': rail['complete'],
+    rep = {'net': net, 'complete': rail['complete'], 'marked': bool(entry),
+           'unknown_loads': list(rail.get('unknown_loads') or []),
            'design': rail['design'], 'segments': [], 'vias': [],
            'loop_drops': [], 'decoupling': [], 'flags':
            [f for f in tree['flags'] if f.get('net') == net],

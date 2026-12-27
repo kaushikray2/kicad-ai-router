@@ -889,21 +889,31 @@ def summarize_report(rep, audit=None):
             fails = [c for c in s.get('checks') or [] if c.get('severity') == 'fail']
             if cs.get('fail'):
                 verdict = 'FAIL'
-            elif cs.get('warn') or s.get('width_verified') is False or s.get('in_range') is False:
+            elif (cs.get('warn') or s.get('width_verified') is False or s.get('in_range') is False
+                  or s.get('not_checked') or s.get('routed_widths_mm') == {}):
                 verdict = 'WARN'
             else:
                 verdict = 'PASS'
             parts = []
             if s.get('computed_width_mm') is not None:
-                parts.append('solved %s mm on %s' % (_fmt(s['computed_width_mm']), s.get('primary_layer')))
-            if s.get('applied_width_mm') is not None:
-                parts.append('routed %s mm' % _fmt(s['applied_width_mm']))
+                parts.append('solved %s mm on %s' % (_fmt(s['computed_width_mm'], 3), s.get('primary_layer')))
+            if s.get('routed_widths_mm'):
+                ws = sorted({float(w) for d in s['routed_widths_mm'].values() for w in d})
+                z = s.get('routed_z0_ohm')
+                parts.append('routed %s mm%s' % ('\u2013'.join(_fmt(w, 3) for w in ws[::max(1, len(ws) - 1)]),
+                             '' if not z else ' (%s ohm)' % '\u2013'.join(_fmt(x, 1) for x in z[:1 if z[0] == z[1] else 2])))
+            elif s.get('routed_widths_mm') == {}:
+                parts.append('no tracks routed')
+            if s.get('not_checked'):
+                parts.append('not checked: %s' % s['not_checked'])
             if s.get('band'):
                 parts.append(str(s['band']))
             for c in fails[:2]:
                 parts.append(c.get('detail') or c.get('rule') or 'check failed')
             for w in (s.get('warnings') or [])[:1]:
                 parts.append(str(w))
+            parts += [c['detail'] for c in s.get('checks') or []
+                      if c.get('severity') == 'na' and 'no frequency' in (c.get('detail') or '')]
             at = None
             for c in fails:
                 if c.get('at'):
@@ -921,6 +931,28 @@ def summarize_report(rep, audit=None):
             if d.get('applied_width_mm') is not None:
                 parts.append('solved %s/%s mm on %s' % (_fmt(d['applied_width_mm']),
                              _fmt(d.get('applied_gap_mm')), d.get('primary_layer')))
+            # The plan being in the netclass says nothing about the copper.
+            # A short breakout at the pads cannot be in band; more than half
+            # the pair out of band is not a differential pair.
+            r = d.get('routed')
+            if r and r.get('length_mm'):
+                share = (r.get('in_band_mm') or 0.0) / r['length_mm']
+                if share < 0.5:
+                    verdict = 'FAIL'
+                elif share < 0.9 and verdict == 'PASS':
+                    verdict = 'WARN'
+                parts.append('routed %s mm wide, %d%% of its length inside %s\u2013%s ohm (it runs %s\u2013%s)' % (
+                    '/'.join(_fmt(w) for w in r.get('widths_mm') or []), round(100 * share),
+                    _fmt(r['band_ohm'][0], 0), _fmt(r['band_ohm'][1], 0), _fmt(r.get('zdiff_min'), 0), _fmt(r.get('zdiff_max'), 0)))
+                if (r.get('unproven_mm') or 0.0) > 0.1 * r['length_mm']:
+                    verdict = 'WARN' if verdict == 'PASS' else verdict
+                    if d.get('in_range') is not False:
+                        parts.append('impedance model out of range for the routed width or gap')
+            else:
+                verdict = 'WARN' if verdict == 'PASS' else verdict
+                parts.append('no tracks routed' if r else 'routed copper not measured')
+            if d.get('width_note'):
+                parts.append(d['width_note'])
             legs = d.get('leg_lengths_mm') or {}
             if legs:
                 parts.append('legs %s mm' % '/'.join(_fmt(x) for x in legs.values()))
@@ -930,7 +962,8 @@ def summarize_report(rep, audit=None):
                 parts.append(str(d['note']))
             rows.append({'section': 'differential',
                          'marking': 'Differential \u2014 %s' % d.get('name'),
-                         'verdict': verdict, 'detail': ' \u00b7 '.join(parts), 'at': None})
+                         'verdict': verdict, 'detail': ' \u00b7 '.join(parts),
+                         'at': tuple((d.get('routed') or {}).get('worst_at') or ()) or None})
         lg = rep.get('length_groups') or {}
         for g in lg.get('groups') or []:
             members = g.get('members') or {}
@@ -1006,7 +1039,18 @@ def summarize_report(rep, audit=None):
             rails = pw.get('rails') or {}
             if st == 'ok':
                 detail = 'sized from %s' % (pw.get('netlist') or 'netlist')
+                # rails nobody marked are analysed for the tree, not claimed
+                rails = {n: r for n, r in rails.items() if r.get('marked', True)} or rails
                 for rn, rail in sorted(rails.items()):
+                    if rail.get('complete') is False:
+                        # an incomplete rail gets resistances only: nothing
+                        # was sized, whatever its known loads add up to
+                        who = rail.get('unknown_loads') or []
+                        verdict = 'WARN'
+                        detail += ' \u00b7 %s NOT sized: %s' % (rn, 'no current given for %s%s' % (
+                            ', '.join(who[:6]), ' and %d more' % (len(who) - 6) if len(who) > 6 else '')
+                            if who else 'its current is not fully known')
+                        continue
                     seg = ((rail.get('design') or {}).get('peak_a') or {}).get('design_a')
                     drops = rail.get('loop_drops') or []
                     if seg is not None:
@@ -1023,7 +1067,7 @@ def summarize_report(rep, audit=None):
                 detail = 'recorded only \u2014 no schematic netlist, so currents are unknown'
             else:
                 detail = str(pw.get('note') or pw.get('error') or st)
-            rail_names = ', '.join(sorted((pw.get('rails') or {}).keys()))
+            rail_names = ', '.join(sorted(rails))
             if not rail_names:
                 # recorded-only statuses carry no rails dict; name
                 # the marked nets instead of a bare "Power -- rail"

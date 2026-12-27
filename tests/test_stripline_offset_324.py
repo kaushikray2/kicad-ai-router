@@ -68,7 +68,8 @@ def test_the_pipeline_and_the_report_say_so():
     cu = {'class': 'inner', 'thickness_mm': TH, 'diel_above': {'thickness_mm': 0.2, 'er': ER}, 'diel_below': {'thickness_mm': 1.2, 'er': ER}}
     r = p._eng_diff_layer({'zdiff_ohm': 90, 'gap_mm': 0.3}, cu, 4)
     assert r['in_range'] is False and 'offset_pair_not_modelled' in r['flags'], r
-    d = {'name': 'USB', 'verified': True, 'primary_layer': 'In1.Cu', 'in_range': False}
+    d = {'name': 'USB', 'verified': True, 'primary_layer': 'In1.Cu', 'in_range': False,
+         'routed': {'length_mm': 20.0, 'in_band_mm': 20.0, 'band_ohm': [81.0, 99.0]}}   # copper measured in band
     row = lambda **k: mm.summarize_report({'nets': {}, 'differential': [dict(d, **k)]})['rows'][0]
     assert row()['verdict'] == 'WARN' and 'out of range' in row()['detail']
     assert row(in_range=True)['verdict'] == 'PASS'
