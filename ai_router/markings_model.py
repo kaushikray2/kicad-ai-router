@@ -57,6 +57,10 @@ HONESTY_LINE = ('Impedance, differential and HV spacing are applied before routi
                 'Length groups are checked after routing and reported, never enforced. '
                 'Power sizing needs a schematic netlist and a defined stackup; '
                 'quiet-net keepouts apply only where Materialise is on.')
+HV_RECORDED_NOTE = ("Fields marked * are recorded in the report but do not change the "
+                    "spacing, which comes from IPC-2221B. For basic, supplementary or "
+                    "reinforced insulation, enter the distances your standard requires "
+                    "as Min clearance and Min creepage.")
 SAME_DOMAIN_WARNING = ("Nets in the SAME domain get no enforced spacing between them. "
                        "If two nets must keep apart (mains L and N, a primary/secondary "
                        "pair), put them in different domains \u2014 the spacing is then set "
@@ -979,6 +983,15 @@ def summarize_report(rep, audit=None):
                         v0.get('kind'), v0.get('layer'), _fmt(v0.get('required_mm')), _fmt(v0.get('actual_mm'))))
                 elif mine:
                     parts.append('worst pair \u0394 %s V clear' % _fmt(max(p.get('delta_v') or 0 for p in mine), 0))
+                # #326: spacing comes from IPC-2221B, which has no
+                # insulation classes; say so where one was declared
+                if (a.get('insulation') in ('basic', 'supplementary', 'reinforced')
+                        and not (a.get('min_clearance_mm') and a.get('min_creepage_mm'))):
+                    parts.append('%s insulation is recorded only, spacing is not raised for it: '
+                                 'set Min clearance and Min creepage' % a['insulation'])
+                    verdict = 'WARN' if verdict == 'PASS' else verdict
+                if a.get('material_group') and not a.get('min_creepage_mm'):
+                    parts.append('material group %s is recorded only' % a['material_group'])
                 at = None
                 for v in viols:
                     if v.get('at'):
@@ -1031,8 +1044,12 @@ def summarize_report(rep, audit=None):
                 parts.append('%d intrusions inside the isolation' % len(intr))
             else:
                 parts.append('no intrusions')
-            if r.get('enforced_in_domains') or r.get('materialise'):
+            if r.get('enforced_in_domains'):
                 parts.append('keepout materialised')
+            elif r.get('materialise'):
+                # asked for, but nothing was stamped (#326)
+                parts.append('keepout NOT applied (no pads found for it)')
+                verdict = 'FAIL' if verdict == 'FAIL' else 'WARN'
             else:
                 parts.append('report-only (not materialised)')
             at = None

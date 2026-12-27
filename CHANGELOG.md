@@ -10,10 +10,18 @@ open-schematics) are named as published by their authors.
 
 Entries below are in a single descending order, newest first (the pre-version dated records from 2026-11-21 close the file).  The README-style sections that used to sit here (Install / Use / Modes / Honest limits) moved to the README appendix on 2026-11-25 (#149 D10).
 
-## Unreleased -- engineered nets: netlist upload and NaN (2026-12-26)
+## Unreleased -- engineered nets: smaller findings (2026-12-26)
 
 refs #326.
 
+- Insulation, material group, pollution degree and RMS voltage never
+  changed the high-voltage spacing. The editor now marks them as
+  recorded only, and the report warns when basic, supplementary or
+  reinforced insulation is declared without both explicit distances.
+- A confirmed part current stays confirmed only while its value and
+  conditions are the ones that were confirmed.
+- The report claims a quiet-net keepout only when that entry's own
+  keepout was applied, and warns when one was asked for and was not.
 - The schematic netlist is sent to the backend only for a board with a
   power marking, the one thing that reads it. It used to go along with
   every board, marked or not.

@@ -178,3 +178,15 @@ def test_quiet_report_echoes_materialise_state(tmp_path):
     r2 = _pipe(board2).tool_quiet_nets()['results'][0]
     assert r2['materialise'] is False, r2
     assert r2['enforced_in_domains'] is False, r2
+
+
+def test_one_enforced_keepout_does_not_vouch_for_another(tmp_path):
+    # #326: any stamped keepout used to mark every entry as enforced
+    board = str(tmp_path / 'q3.kicad_pcb')
+    _build(board, materialise=True)
+    side = board.replace('.kicad_pcb', '.ai-router-markings.json')
+    d = json.load(open(side))
+    d['quiet'].append({'ref': 'NOT_ON_BOARD', 'profile': 'crystal', 'isolation_mm': 1.0, 'materialise': True})
+    json.dump(d, open(side, 'w'))
+    a, b = _pipe(board).tool_quiet_nets()['results']
+    assert a['enforced_in_domains'] is True and b['enforced_in_domains'] is False, (a, b)

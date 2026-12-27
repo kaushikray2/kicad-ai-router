@@ -71,7 +71,7 @@ def test_confirmed_but_corrupt_value_rejected_at_use(tmp_path):
     # stored value is not a usable current
     cache.data['entries']['IC-X@C'] = {
         'estimates': [_est('peak', float('inf'))],
-        'confirmed': {'peak': {'by': 'user', 'citation': CIT}}}
+        'confirmed': {'peak': {'by': 'user', 'citation': CIT, 'value_a': float('inf'), 'conditions': 'max'}}}
     entries, res = kbclient.resolve_loads(_entries(), cache, None)
     assert 'U2' not in entries[0]['loads']
     assert {r['ref']: r['outcome'] for r in res}['U2'] == 'kb_invalid'
