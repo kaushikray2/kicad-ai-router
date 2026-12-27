@@ -36,7 +36,7 @@ def test_a_placement_job_is_queued_as_its_own_kind(srv):
     assert not post({'board_b64': b64('board-p1'), 'intent_b64': b64('{}')}, path='/api/runs')[1]['duplicate'], 'a route of the same board is another job'
 
 
-@pytest.mark.parametrize('o,field', [({'mode': 'llm'}, 'options.mode'), ({'keep': 'U1'}, 'options.keep'), ({'keep': [1]}, 'options.keep'), ({'scratch': 1}, 'options.scratch'), ({'tries': 0}, 'options.tries'), ({'tries': 9}, 'options.tries'), ({'tries': True}, 'options.tries')])
+@pytest.mark.parametrize('o,field', [({'mode': 'llm'}, 'options.mode'), ({'keep': 'U1'}, 'options.keep'), ({'keep': [1]}, 'options.keep'), ({'scratch': 1}, 'options.scratch'), ({'tries': 0}, 'options.tries'), ({'tries': 9}, 'options.tries'), ({'tries': True}, 'options.tries'), ({'seed': 0}, 'options.seed'), ({'seed': '1'}, 'options.seed')])
 def test_options_outside_the_list_are_refused(srv, o, field):
     code, d = post({'board_b64': b64('x'), 'options': o}); assert code == 400 and d['field'] == field
 
@@ -63,6 +63,7 @@ def test_the_runner_places_and_leaves_the_usual_files(tmp_path, monkeypatch):
     assert rec['status'] == 'done' and rec['placement']['tries'] == 2 and rec['placement']['moved'] == 1
     r = json.loads((j / 'place.json').read_text(encoding='utf-8')); assert {a['ref'] for a in r['spec']['anchors']} == {'U1', 'R1'} and r['placed'] == 'result.kicad_pcb' and r['headline'] and isinstance(r['rows'], list)
     assert (j / 'result.kicad_pcb').is_file() and (j / 'result.kicad_pro').is_file()
+    run_job.run_place({'placer_path': exe}, str(j), {'tries': 2, 'seed': 11}, rec.update); assert rec['placement']['seed'] in (11, 12)
     with pytest.raises(RuntimeError, match='options.tries'): run_job.run_place({}, str(j), {'tries': 99}, rec.update)
 
 

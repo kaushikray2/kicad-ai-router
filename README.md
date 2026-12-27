@@ -470,7 +470,8 @@ A job may override only these settings: `mode`, `max_passes`,
 `pair_negotiate`, `engine_memory`, `engineered_nets` and `time_limit_s`. `POST /api/runs` refuses any
 other key with a 400 that names it; everything else comes from the
 backend's own settings. A placement job (`POST /api/place`) takes only
-`keep` (parts that stay), `scratch` and `tries` (1 to 8); its report is
+`keep` (parts that stay), `scratch`, `tries` (1 to 8) and `seed` (the
+number of the first try; another number, another placement); its report is
 at `GET /api/runs/<id>/place`.
 
 The plugin is unaffected on the routes it uses -- but the

@@ -164,7 +164,7 @@ class PlaceDialog(wx.Dialog):
 
     def _remote(self, tries, scratch):
         url, tok = (self.cfg.get('backend_url') or 'http://127.0.0.1:8731').rstrip('/'), self.cfg.get('backend_token', ''); src, keep = self.rev.source()
-        jid = backend_client.submit_place(url, tok, src, {'keep': keep, 'scratch': scratch, 'tries': tries}, intent=self.rev.intent); self._say('Placing on the backend: job %s' % jid); seen = ''
+        jid = backend_client.submit_place(url, tok, src, {'keep': keep, 'scratch': scratch, 'tries': tries, 'seed': self.rev.seeds(tries)[0]}, intent=self.rev.intent); self._say('Placing on the backend: job %s' % jid); seen = ''
         while True:
             if self.stop.wait(3): backend_client.cancel(url, tok, jid); raise Stopped()
             j = backend_client.get_job(url, tok, jid); tail = j.get('log_tail') or ''

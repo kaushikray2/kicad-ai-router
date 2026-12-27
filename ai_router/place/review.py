@@ -133,9 +133,9 @@ class Review:
 
     def run_here(self, cfg, tries, scratch, threads=8, log=print, cancelled=lambda: False, engine=None):
         src, keep = self.source()
-        return flow.place(src, self.intent, cfg, self.round_dir(), seeds=self._seeds(tries), keep=keep, scratch=scratch, threads=threads, engine=engine, log=log, cancelled=cancelled)
+        return flow.place(src, self.intent, cfg, self.round_dir(), seeds=self.seeds(tries), keep=keep, scratch=scratch, threads=threads, engine=engine, log=log, cancelled=cancelled)
 
-    def _seeds(self, tries): n = 10 * len(self.results); return range(n + 1, n + tries + 1)      # a new round tries something new
+    def seeds(self, tries): n = 10 * len(self.results); return range(n + 1, n + tries + 1)      # a new round tries something new
 
     def add(self, result):
         with open(result['placed'], encoding='utf-8', newline='') as f: text = f.read()
