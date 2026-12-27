@@ -33,14 +33,14 @@
       ],
       "versions": [
         {
-          "version": "1.12.5",
+          "version": "1.13.0",
           "status": "stable",
           "kicad_version": "10.0",
           "runtime": "swig",
-          "download_sha256": "5c638c4292edca14a0115587587923bd161c8f086ae80a6b92e46f2d58b4b759",
-          "download_size": 128005,
-          "download_url": "https://raw.githubusercontent.com/kaushikray2/kicad-ai-router/main/pcm-repo/ai-router-1.12.5.zip",
-          "install_size": 418737
+          "download_sha256": "4f85df93b3284fee0cd2d1af23c14a6fc368aebe69b53fa9f485810da54a4ad6",
+          "download_size": 433858,
+          "download_url": "https://raw.githubusercontent.com/kaushikray2/kicad-ai-router/main/pcm-repo/ai-router-1.13.0.zip",
+          "install_size": 1427251
         }
       ]
     }
