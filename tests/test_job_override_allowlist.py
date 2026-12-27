@@ -231,6 +231,18 @@ def test_15_list_matches_the_plugin_the_page_and_the_image():
     assert 'Allowed keys: %s. ' % ', '.join(job_policy.OVERRIDE_KEYS) in read('docker', 'web', 'index.html')
     assert 'docker/job_policy.py' in read('docker', 'Dockerfile')
 
+def test_16_engine_memory_is_saved_and_checked():
+    # #368: off in a new backend, saved by an operator, only true or false
+    srv = _srv()
+    assert srv.default_config()['routing']['engine_memory'] is False
+    code, body, _h = _req('POST', '/api/config', {'routing': {'engine_memory': 'yes'}}, who='oper')
+    assert code == 400 and 'engine_memory' in str(body), (code, body)
+    for want in (True, False):
+        code, body, _h = _req('POST', '/api/config', {'routing': {'engine_memory': want}}, who='oper')
+        assert code == 200, (code, body)
+        code, body, _h = _req('GET', '/api/config', who='oper')
+        assert body['routing']['engine_memory'] is want, body
+
 if __name__ == '__main__':
     _fns = [(n, f) for n, f in sorted(globals().items()) if n.startswith('test_')]
     for _n, _f in _fns:

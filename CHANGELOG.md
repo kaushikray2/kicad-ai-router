@@ -10,6 +10,18 @@ open-schematics) are named as published by their authors.
 
 Entries below are in a single descending order, newest first (the pre-version dated records from 2026-11-21 close the file).  The README-style sections that used to sit here (Install / Use / Modes / Honest limits) moved to the README appendix on 2026-11-25 (#149 D10).
 
+## Unreleased -- engine memory off by default (2026-12-26)
+
+- **Changed default:** the engine no longer uses what it learned from
+  earlier runs, so the same board does not come out differently
+  depending on what was routed before it (#368). Over 22 dev boards the
+  unconnected total was 35 with it off, 34 starting empty and 28 filled
+  by an earlier run of the same board.
+- New setting `engine_memory` in the plugin, on the backend's settings
+  pages and as a per-job override. Never used in a Reproducible run.
+- `status.json` and the ledger record whether it was really used. The
+  engine's own `kb_used` also reads true for a file it cannot use.
+
 ## Unreleased -- engineered nets: pairs and quiet areas in the main pass (2026-12-26)
 
 - The engine is asked to route a marked pair as a coupled pair whatever

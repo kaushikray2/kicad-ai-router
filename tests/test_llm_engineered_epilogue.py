@@ -117,7 +117,7 @@ def test_llm_unmarked_result_shape_unchanged(monkeypatch):
     res, pipe = _run(monkeypatch, marked=False)
     assert 'engineered_nets' not in res
     assert 'placement_audit' not in res
-    assert set(res) == {'final_board', 'gate', 'route', 'ledger_path', 'native_kernel', 'deadline_hit',
+    assert set(res) == {'final_board', 'gate', 'route', 'ledger_path', 'native_kernel', 'engine_memory', 'deadline_hit',
                         'nondeterministic', 'engine_flags_ignored'}
 
 

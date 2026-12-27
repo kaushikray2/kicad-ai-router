@@ -807,6 +807,7 @@ class Pipeline:
         self.last_route = None
         self.deadline_hit = False  # #61: set once the shared deadline stops work
         self.nondeterministic = False  # #302: set when a child wall-clock timeout (not the run deadline) made an outcome host-timing-dependent
+        self.engine_memory = None  # #368: see _note_memory
         self._nondet_sources = []  # #317: the sources that set the flag, first-seen order (see _mark_nondeterministic)
         self._engine_flags_ignored = []  # Phase 1 item 3 Step 2 (hold round): ticked opt-in flags the configured engine does not support, omitted from its command line (see _note_engine_flags_ignored)
         self.best_so_far_path = None  # #61: checkpoint output artifact (backend runs set this; None = hook off, e.g. local runs)
@@ -1082,6 +1083,17 @@ class Pipeline:
         self._record('native_kernel', k)
         if 'python' in (k.get('search'), k.get('stamp')):
             self.log('Native kernel: search %s, grid stamping %s (%s) -- repair steps will be slower' % (k.get('search'), k.get('stamp'), k.get('reason')))
+
+    def _note_memory(self, state):
+        # #368: did any engine run of this job use its memory of
+        # earlier runs?  used > not_confirmed > off; None: no engine ran.
+        rank = [None, 'off', 'not_confirmed', 'used']
+        if state in rank and rank.index(state) > rank.index(getattr(self, 'engine_memory', None)):
+            self.engine_memory = state
+            if state != 'off':
+                self.log('Engine memory: %s' % ('used; earlier runs on this machine can change this result' if state == 'used' else
+                                                'on, but the engine left no trace of using it (is its file readable and writable?)'))
+        return state
 
     def _worker(self, cmd, *args, timeout=1800):
         py = kicad_tools.python_exe()
@@ -3027,6 +3039,7 @@ class Pipeline:
         if _rem is not None:
             _timeout = min(_timeout, max(_rem, 0.0) + 300)
         _oom_base = oom_probe.oom_kill_count()  # (#311): baseline for engine_error SIGKILL wording below
+        _t0 = time.time()
         try:
             with open(log_path, 'w') as lf:
                 p = subprocess.run(cmdline, stdout=lf, stderr=subprocess.STDOUT, timeout=_timeout, **child_registry.spawn_kwargs())
@@ -3132,6 +3145,7 @@ class Pipeline:
         self.last_route['stopped_by'] = rj.get('stopped_by')
         self.last_route['route_open_only'] = bool(rj.get('route_open_only'))
         self.last_route['open_at_start'] = rj.get('open_at_start')
+        self.last_route['engine_memory'] = self._note_memory(engine_run.memory_state(self.cfg, rj.get('kb_used'), _t0))
         self.last_route['exit_reason'] = rj.get('exit_reason')  # Phase 1 item 3 Step 2: the engine's own reason the pass ended ('complete', 'open_connections', 'unconnected_after_refill', ...). The phase-4-end engine emits it; the phase-2-end engine does not -- None records absent, never an invented value
         if rj.get('stopped_by'):
             self.log('Pass %d: engine stopped: %s' % (self.pass_no, engine_run.stopped_by_text(rj.get('stopped_by'))))
@@ -3294,6 +3308,7 @@ class Pipeline:
                 # backstop, so a true here proves a bound -- not
                 # the tournament -- decided the endpoint.
                 _rt = oc.get('route') or {}
+                e['engine_memory'] = self._note_memory(_rt.get('engine_memory'))
                 for _k in ('stopped_by', 'time_limited', 'rounds'):
                     if _rt.get(_k) is not None:
                         e[_k] = _rt[_k]
@@ -3717,6 +3732,7 @@ class Pipeline:
             _vtimeout = min(_vtimeout, max(_rem, 0.0) + 300)
         log_path = outp + '.tm.log'
         _oom_base = oom_probe.oom_kill_count()  # (#311): baseline for engine_error SIGKILL wording below
+        _t0 = time.time()
         try:
             with open(log_path, 'w') as lf:
                 _rc = subprocess.run(cmdline, stdout=lf, stderr=subprocess.STDOUT, timeout=_vtimeout, **child_registry.spawn_kwargs()).returncode
@@ -3776,6 +3792,7 @@ class Pipeline:
                 'time_limited': _rj.get('time_limited'),
                 'route_open_only': bool(_rj.get('route_open_only')),
                 'open_at_start': _rj.get('open_at_start'),
+                'engine_memory': self._note_memory(engine_run.memory_state(self.cfg, _rj.get('kb_used'), _t0)),
                 'exit_reason': _rj.get('exit_reason')}  # Phase 1 item 3 Step 2: as in tool_route -- None records absent
         if eng == 'tm_relax':
             # #52: record the round budget this leg ran under;
@@ -4363,6 +4380,7 @@ class Pipeline:
         log_path = os.path.join(self.workdir, 'tm-rw-%d.log' % self._oseq)
         _oom_base = oom_probe.oom_kill_count()  # (#311): baseline for engine_error SIGKILL wording below
         _rc = None
+        _t0 = time.time()
         try:
             with open(log_path, 'w') as lf:
                 _rc = subprocess.run(cmdline, stdout=lf, stderr=subprocess.STDOUT, timeout=engine_run.scaled_timeout(1900, self.cfg.get('work', 40000000)), **child_registry.spawn_kwargs()).returncode  # v1.12.2 (#176)
@@ -4386,6 +4404,7 @@ class Pipeline:
         _rwj = {}
         try: _rwj = json.load(open(os.path.join(self.workdir, 'route-rw-%d.json' % self._oseq), encoding='utf-8', errors='replace'))
         except Exception: pass
+        _mem = self._note_memory(engine_run.memory_state(self.cfg, _rwj.get('kb_used'), _t0))
         _err = engine_run.engine_error(_rc, _rwj, oom_baseline=_oom_base)
         if _err:
             if (_rc == -9 or _rwj.get('exit_code') == -9) and oom_probe.oom_confirmed(_oom_base):
@@ -4427,7 +4446,7 @@ class Pipeline:
         else:
             self.last_gate = before
             st = 'reverted'
-        self._record('reroute_window', {'net': net, 'status': st, 'key_before': kb, 'key_after': ka, 'window': res.get('window'), 'exit_reason': _rwj.get('exit_reason'), 'accept': str(self.cfg.get('reroute_accept', _CFG_DEFAULTS.get('reroute_accept', 'connectivity')))})
+        self._record('reroute_window', {'net': net, 'status': st, 'key_before': kb, 'key_after': ka, 'window': res.get('window'), 'exit_reason': _rwj.get('exit_reason'), 'engine_memory': _mem, 'accept': str(self.cfg.get('reroute_accept', _CFG_DEFAULTS.get('reroute_accept', 'connectivity')))})
         self.log('reroute_window %s: %s (key %s -> %s)' % (net, st, kb, ka))
         return {'status': st, 'net': net, 'gate': after}
 

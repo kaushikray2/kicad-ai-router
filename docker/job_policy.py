@@ -33,7 +33,8 @@ applies the same list again to the record it reads from disk."""
 OVERRIDE_KEYS = ('mode', 'max_passes', 'no_tracks_on', 'layer_cost',
                  'strip_existing', 'max_tool_calls',
                  'deterministic', 'route_open_only',
-                 'finish_rip_walls', 'pair_negotiate', 'engineered_nets',
+                 'finish_rip_walls', 'pair_negotiate', 'engine_memory',
+                 'engineered_nets',
                  'time_limit_s')
 MODES = ('auto', 'llm')
 LLM_REFUSED = ("LLM mode is not allowed on this backend -- use AUTO, or ask an admin "

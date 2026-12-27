@@ -62,17 +62,17 @@ def test_route_flags_relax_default_mode():
     # the shipped default leg: the floored rounds budget, with
     # --time kept as the backstop limit it finishes well inside
     flags = er.route_flags({}, 40000000, 1800, relax=True)
-    assert flags == ['--work', '40000000', '--round-work', '20000000',
+    assert flags == ['--work', '40000000', '--no-kb', '--round-work', '20000000',
                      '--rounds', '50', '--time', '1800'], flags
     # route_open_only still composes ahead of the budget
     flags = er.route_flags({'route_open_only': True}, 40000000, 1800, relax=True)
-    assert flags == ['--work', '40000000', '--route-open-only',
+    assert flags == ['--work', '40000000', '--no-kb', '--route-open-only',
                      '--round-work', '20000000', '--rounds', '50', '--time', '1800'], flags
     # an unusable budget keeps the historical line (loud via the
     # engine's own behaviour, never a silent unbounded relax)
-    assert er.route_flags({}, 0, 1800, relax=True) == ['--work', '0', '--time', '1800']
+    assert er.route_flags({}, 0, 1800, relax=True) == ['--work', '0', '--no-kb', '--time', '1800']
     # non-relax lines are byte-identical to before #52
-    assert er.route_flags({}, 40000000, 1800) == ['--work', '40000000', '--time', '1800']
+    assert er.route_flags({}, 40000000, 1800) == ['--work', '40000000', '--no-kb', '--time', '1800']
     assert er.route_flags({'deterministic': True}, 40000000, relax=True) == \
         ['--work', '40000000', '--round-work', '20000000', '--rounds', '50', '--deterministic']
 
