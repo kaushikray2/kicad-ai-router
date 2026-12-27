@@ -10,6 +10,28 @@ open-schematics) are named as published by their authors.
 
 Entries below are in a single descending order, newest first (the pre-version dated records from 2026-11-21 close the file).  The README-style sections that used to sit here (Install / Use / Modes / Honest limits) moved to the README appendix on 2026-11-25 (#149 D10).
 
+## Unreleased
+
+**Automatic placement (Phase 3).** "Place parts..." in the plugin window,
+and `POST /api/place` on a backend.
+
+- `ai_router/place/cluster.py` finds what belongs together from the
+  netlist (names, values, pin functions, sheets; never positions). The
+  design intent's anchors, clusters, separations, rooms and capacitor
+  assignments win over it.
+- `solver.py` hands this to TraceMaker's placer as a `--constraints`
+  file, with free space round chips with many pins. The placer must be
+  a version that has this option.
+- `gate.py` judges each try: KiCad's DRC between parts, the limits, the
+  placement audit (#42) with the footprints' AIRule fields, and a test
+  route with the flags of AUTO's main leg. Order: placement faults,
+  broken rules, connections left open, suggestions missed, length, vias.
+- `review.py` and `place_dialog.py`: findings with their place on the
+  board, a map of crowded areas, keep parts and place the rest again,
+  save as a new board. The user's board is never written.
+- Backend: job kind `place` with the options `keep`, `scratch` and
+  `tries`; report at `GET /api/runs/<id>/place` and on the job page.
+
 ## v1.13.0 -- 2026-12-27
 
 The main changes; each has its own section below.

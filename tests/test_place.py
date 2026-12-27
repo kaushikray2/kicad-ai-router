@@ -203,6 +203,11 @@ def test_rows_are_in_plain_words_worst_first():
     assert any(x['text'].startswith('C2 is ') and 'mm from U1; up to 3 mm is good (decoupling)' in x['text'] for x in r)
 
 
+def test_connectors_the_placer_moved_are_pointed_out():
+    r = {'faults': [], 'findings': [], 'connectors': ['J1', 'J2']}; n = review.rows(r)[-1]; assert n['level'] == 'note' and n['refs'] == ['J1', 'J2'] and '2 connectors were free' in n['text']
+    assert review.rows(dict(r, connectors=[])) == [] and review.rows(dict(r, connectors=['J1']))[0]['text'].startswith('A connector was')
+
+
 def test_the_picture_and_the_crowding_map():
     p = review.picture(FULL); assert len(p['outline']) == 4 and p['box'] == (0, 0, 80, 60) and p['parts']['U1']['side'] == 'top'
     c = review.crowding(FULL, .4, 2.0); assert (c['nx'], c['ny']) == (40, 30) and len(c['use']) == 1200 and max(c['use']) > 0 and c['use'][-1] == 0

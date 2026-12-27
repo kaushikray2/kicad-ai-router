@@ -60,7 +60,7 @@ def crowding(text, pitch=0.4, cell=2.0):
 
 def rows(result):
     """[{kind, level, refs, text, x, y}], worst first; level is 'fault',
-    'broken' (a rule of the design intent or the library) or 'wish'."""
+    'broken' (a rule of the design intent or the library), 'wish' or 'note'."""
     out = [{'kind': 'fault', 'level': 'fault', 'refs': f['refs'], 'text': '%s: %s' % (' and '.join(f['refs']), FAULT_TEXT.get(f['kind'], f['text'])), 'x': f['x'], 'y': f['y']} for f in result['faults']]
     for f in sorted(result['findings'], key=lambda f: (not f['hard'], -((f['mm'] or 0) - (f['limit'] or 0)))):
         r = f['refs']
@@ -71,6 +71,8 @@ def rows(result):
              'edge': lambda: '%s is %.1f mm from the board edge; its footprint asks for at least %g mm' % (r[0], f['mm'], f['limit']),
              'room': lambda: '%s is outside its area (%s)' % (r[0], f['why'])}[f['kind']]()
         out.append({'kind': f['kind'], 'level': 'broken' if f['hard'] else 'wish', 'refs': r, 'text': t, 'x': f['x'], 'y': f['y']})
+    c = result.get('connectors')
+    if c: out.append({'kind': 'note', 'level': 'note', 'refs': c, 'text': '%s free to move. Only you know where your enclosure needs a connector: put it there, lock it in KiCad and place again (%s%s)' % ('%d connectors were' % len(c) if len(c) > 1 else 'A connector was', ', '.join(c[:8]), ', ...' if len(c) > 8 else ''), 'x': None, 'y': None})
     return out
 
 

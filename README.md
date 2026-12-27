@@ -58,6 +58,19 @@ The limits add to the ones your project has: an error KiCad gives for your board
 
 Old `.ai-router-markings.json` files are still read. Length matches, switching loops, thermal pads and test points are checked and reported; the router does not yet build them.
 
+### Automatic placement
+
+**Place parts…** in the plugin window places the parts of a board and lets you review the result before anything is saved:
+
+1. **Place.** The parts that belong together are found from the netlist: a capacitor at its supply pin, a crystal at its oscillator pins, the loop of a switching regulator, protection parts at their connector. The placement limits of your design intent come first. Fields in your footprints count too: `AIRuleDecapMm`, `AIRuleEdgeClearanceMm` and keepout areas. TraceMaker's placer then makes several tries.
+2. **Judge.** Each try is checked by KiCad's DRC, checked against the limits above, and test-routed. The try with the fewest placement faults wins, then the one that breaks the fewest rules, then the one the test route leaves the fewest connections open on.
+3. **Review.** The window lists what is wrong or could be better and shows where it is, with a map of where tracks will be crowded. Click the parts you like to keep them where they are, then place the rest again.
+4. **Save as a new board.** Your own board is never changed. The new board has the new positions and no tracks, except locked ones.
+
+Put connectors, mounting holes and anything else your enclosure fixes in place first, and lock them: locked parts do not move. Parts stay on the side of the board they are on. Copper zones and drawings stay where they are, so check pours drawn round a part. Two parts with the same reference are left without limits of their own.
+
+Placing runs on your backend or on this computer. Both need the program `tracemaker-place` beside TraceMaker, in a version that takes `--constraints`. A backend whose TraceMaker has none says so.
+
 ### Multi-engine portfolio and full-board passes
 
 Full-board routing runs in `AUTO` mode (the default, measured path):
@@ -456,12 +469,14 @@ A job may override only these settings: `mode`, `max_passes`,
 `deterministic`, `route_open_only`, `finish_rip_walls`,
 `pair_negotiate`, `engine_memory`, `engineered_nets` and `time_limit_s`. `POST /api/runs` refuses any
 other key with a 400 that names it; everything else comes from the
-backend's own settings.
+backend's own settings. A placement job (`POST /api/place`) takes only
+`keep` (parts that stay), `scratch` and `tries` (1 to 8); its report is
+at `GET /api/runs/<id>/place`.
 
 The plugin is unaffected on the routes it uses -- but the
 token is no longer an admin credential (#310).
 `Authorization: Bearer <auth_token>` is scoped to the plugin's
-own surface -- `/health` and `/api/runs*` --
+own surface -- `/health`, `/api/runs*` and `/api/place` --
 and is refused (403) on everything else: users, sessions,
 API-token rotation, the audit log, the config and TraceMaker
 administration all require signing in as a user with the role

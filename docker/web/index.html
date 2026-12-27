@@ -473,7 +473,7 @@ SPDX-License-Identifier: GPL-3.0-or-later
               <template x-if="placeReport"><div>
                 <p class="mb-2" x-text="placeReport.headline"></p>
                 <ul class="list-unstyled small mb-0">
-                  <template x-for="(row, ri) in (placeReport.rows || []).slice(0, 20)" :key="ri"><li :class="row.level === 'wish' ? 'text-body-secondary' : 'text-danger'" x-text="row.text"></li></template>
+                  <template x-for="(row, ri) in (placeReport.rows || []).slice(0, 20)" :key="ri"><li :class="row.level === 'fault' || row.level === 'broken' ? 'text-danger' : 'text-body-secondary'" x-text="row.text"></li></template>
                 </ul>
                 <p class="small text-body-secondary mb-0" x-show="(placeReport.rows || []).length > 20" x-text="'and ' + ((placeReport.rows || []).length - 20) + ' more'"></p>
               </div></template>

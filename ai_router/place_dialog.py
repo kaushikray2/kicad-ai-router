@@ -30,7 +30,7 @@ except ImportError:   # loaded as a loose file
     _here = os.path.dirname(os.path.abspath(__file__)); sys.path.append(os.path.dirname(_here)); _p = os.path.basename(_here)
     backend_client, I, kicad_tools, ui_model, R, solver = (importlib.import_module('%s.%s' % (_p, m)) for m in ('backend_client', 'intent', 'kicad_tools', 'ui_model', 'place.review', 'place.solver'))
 
-LEVEL = {'fault': ('Fault', wx.Colour(200, 0, 0)), 'broken': ('Rule', wx.Colour(170, 100, 0)), 'wish': ('Suggestion', wx.Colour(90, 90, 90))}
+LEVEL = {'fault': ('Fault', wx.Colour(200, 0, 0)), 'broken': ('Rule', wx.Colour(170, 100, 0)), 'wish': ('Suggestion', wx.Colour(90, 90, 90)), 'note': ('Note', wx.Colour(20, 90, 190))}
 
 
 class Stopped(Exception):
@@ -136,7 +136,7 @@ class PlaceDialog(wx.Dialog):
         if r: self.rev.toggle(r); self._kept(); self._buttons()
 
     def keep_good(self):
-        bad = {r for f in self.pic.found if f['level'] != 'wish' for r in f['refs']}; self.rev.keep = set(self.pic.pic['parts']) & set(self.rev.start) - bad; self._kept(); self._buttons()
+        bad = {r for f in self.pic.found if f['level'] in ('fault', 'broken') for r in f['refs']}; self.rev.keep = set(self.pic.pic['parts']) & set(self.rev.start) - bad; self._kept(); self._buttons()
 
     def keep_none(self): self.rev.keep = set(); self._kept(); self._buttons()
 
