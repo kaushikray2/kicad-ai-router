@@ -46,6 +46,8 @@ try:
     from . import board_index
     from . import markings_model as eng_model
     from . import markings_dialog
+    from . import intent_dialog
+    from .llm_client import LLMClient
     from . import engine_run
 except ImportError:
     import config as cfgmod
@@ -59,6 +61,8 @@ except ImportError:
     import board_index
     import markings_model as eng_model
     import markings_dialog
+    import intent_dialog
+    from llm_client import LLMClient
     import engine_run
 
 class Cancelled(Exception):
@@ -1029,16 +1033,20 @@ class RouterDialog(wx.Dialog):
         self.eng_honesty.Wrap(560)
         s.Add(self.eng_honesty, 0, wx.EXPAND | wx.TOP, 4)
         btns = wx.BoxSizer(wx.HORIZONTAL)
+        self.eng_intent_btn = wx.Button(box, label='Design intent\u2026')
+        self.eng_intent_btn.SetToolTip('Fab, stackup, special nets and their limits, step by step')
         self.eng_markings_btn = wx.Button(box, label='Markings\u2026')
         self.eng_repair_btn = wx.Button(box, label='Repair in editor\u2026')
         self.eng_open_btn = wx.Button(box, label='Open JSON\u2026')
         self.eng_repair_btn.Hide(); self.eng_open_btn.Hide()
+        btns.Add(self.eng_intent_btn, 0, wx.RIGHT, 6)
         btns.Add(self.eng_markings_btn, 0, wx.RIGHT, 6)
         btns.Add(self.eng_repair_btn, 0, wx.RIGHT, 6)
         btns.Add(self.eng_open_btn, 0)
         s.Add(btns, 0, wx.TOP, 6)
-        self._config_controls += [self.eng_enable, self.eng_markings_btn]
+        self._config_controls += [self.eng_enable, self.eng_intent_btn, self.eng_markings_btn]
         self.eng_enable.Bind(wx.EVT_CHECKBOX, self._on_eng_toggle)
+        self.eng_intent_btn.Bind(wx.EVT_BUTTON, lambda e: self._open_intent_wizard())
         self.eng_markings_btn.Bind(wx.EVT_BUTTON, lambda e: self._open_markings_editor())
         self.eng_repair_btn.Bind(wx.EVT_BUTTON, lambda e: self._open_markings_editor())
         self.eng_open_btn.Bind(wx.EVT_BUTTON, self._on_open_sidecar_json)
@@ -1052,11 +1060,12 @@ class RouterDialog(wx.Dialog):
         fname = os.path.basename(state['path']) if state['path'] else '(board).ai-router-markings.json'
         if state['state'] == 'valid':
             counts = eng_model.section_counts(state['data'])
-            self.eng_file_label.SetLabel('Sidecar: %s — %d markings' % (fname, sum(counts.values())))
+            more = state.get('other') or 0
+            self.eng_file_label.SetLabel('Sidecar: %s — %d markings%s' % (fname, sum(counts.values()), ' and %d other limits' % more if more else ''))
         elif state['state'] == 'invalid':
             self.eng_file_label.SetLabel('Sidecar: %s — INVALID' % fname)
         else:
-            self.eng_file_label.SetLabel('Sidecar: %s — none yet; Markings… creates it' % fname)
+            self.eng_file_label.SetLabel('Sidecar: %s — none yet; Design intent… or Markings… creates it' % fname)
         invalid = state['state'] == 'invalid'
         if invalid:
             self.eng_banner.SetLabel('⚠ This sidecar will not load: %s — the board will route unmarked until repaired.' % state['error'])
@@ -1105,6 +1114,28 @@ class RouterDialog(wx.Dialog):
         conditions = eng_model.evaluate_conditions(board, data)
         dlg = markings_dialog.MarkingsEditorDialog(self, board, data, index,
                                                    banned_layers=ban, conditions=conditions)
+        try:
+            dlg.ShowModal()
+            saved = dlg.saved
+        finally:
+            dlg.Destroy()
+        if saved:
+            self._refresh_eng_group()
+            self._on_settings_changed()
+
+    def _open_intent_wizard(self):
+        board = self.board_ctrl.GetValue().strip()
+        if not board or not os.path.exists(board):
+            wx.MessageBox('Board file not found: %s' % board, 'AI Router', wx.OK | wx.ICON_ERROR)
+            return
+        cfg = dict(self.cfg, endpoint=self.endpoint_ctrl.GetValue().strip(), model=self.model_ctrl.GetValue().strip(), api_key=self.key_ctrl.GetValue())
+        client = LLMClient(cfg['endpoint'], cfg['model'], cfg['api_key'], 120) if cfg['endpoint'] and cfg['model'] else None
+        ban, _cost = self._current_law()
+        try:
+            dlg = intent_dialog.IntentWizard(self, board, index=board_index.load_index(board), banned=ban, cfg=cfg, client=client)
+        except (ValueError, OSError) as e:
+            wx.MessageBox('The design intent of this board could not be opened: %s' % e, 'AI Router', wx.OK | wx.ICON_ERROR)
+            return
         try:
             dlg.ShowModal()
             saved = dlg.saved

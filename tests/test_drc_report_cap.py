@@ -171,7 +171,8 @@ def test_14_worker_census_rejects_at_the_cap():
 def test_15_module_ships_in_the_plugin_zip():
     # the package takes every ai_router/*.py
     assert os.path.exists(os.path.join(AI, 'drc_caps.py'))
-    assert "_glob.glob(os.path.join(pkg_src, '*.py'))" in open(os.path.join(ROOT, 'build_package.py'), encoding='utf-8').read()
+    src = open(os.path.join(ROOT, 'build_package.py'), encoding='utf-8').read()
+    assert "for ext in ('*.py', '*.json') for f in _glob.glob(os.path.join(pkg_src, ext))" in src
 
 def _X(g, **exact):
     g['classes'].update(exact); g['exact_counts'] = exact

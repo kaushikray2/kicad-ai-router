@@ -112,6 +112,17 @@ SKELETON_SLACK_MM = 0.1  # skeleton width = zone min-thickness + slack
 # pads.  Empty when no materialise markings are in force.
 DOMAINS_RAW = None
 DOMAINS = []
+ROLES = {}   # #266: {'ground' | 'power': net names the design intent confirms}
+
+
+def _is_ground(net):
+    """Never a victim: its re-bridge would cut the return path."""
+    return net == 'GND' or net in ROLES.get('ground', ())
+
+
+def _is_power(net):
+    """Priced as an expensive victim: a rail, by its name or its role."""
+    return net.startswith('+') or net in ('V_BAT+', '3V3') or net.endswith('+') or net in ROLES.get('power', ())
 _DOMAIN_LAYER_WARNED = set()   # #110: warn once per unresolvable domains layer name
 
 def _layer_id_from_name(n):
@@ -1992,10 +2003,10 @@ class Grid:
         # along the whole corridor, yet ripping ONE of them frees it.
         # Now every touching net is in the cell's mask and cutset_astar
         # charges phi for each newly touched net.
-        nets = sorted(n for n in nets_here if n not in ignore_nets and n != 'GND')
+        nets = sorted(n for n in nets_here if n not in ignore_nets and not _is_ground(n))
         bit_of = {n: 1 << k for k, n in enumerate(nets)}
         order = list(nets)
-        if 'GND' in nets_here and 'GND' not in ignore_nets: order.append('GND')
+        order += sorted(n for n in nets_here if _is_ground(n) and n not in ignore_nets)
         for n in order:
             tm = np.zeros((NL, NY, NX), dtype=bool)
             vm = np.zeros((NY, NX), dtype=bool)
@@ -2003,7 +2014,7 @@ class Grid:
                 if net == n: stamp_seg(tm, vm, li, x1, y1, x2, y2, hr)
             for net, cx, cy, r in self.vias:
                 if net == n: stamp_disc(tm, vm, range(NL), cx, cy, r)
-            if n == 'GND':
+            if _is_ground(n):
                 hard |= tm; vhard |= vm
                 continue
             bn = bit_of[n]
@@ -2569,9 +2580,9 @@ def _plan_attempts(board_path, net, diag=None):
         return grid0.astar(blocked, via_block, start_xy, goal_xy, tuple(A[3]), tuple(Bp[3]))
     cands = set()
     for row in grid0.segs:
-        if row[0] != net and row[0] != 'GND': cands.add(row[0])
+        if row[0] != net and not _is_ground(row[0]): cands.add(row[0])
     for row in grid0.vias:
-        if row[0] != net and row[0] != 'GND': cands.add(row[0])
+        if row[0] != net and not _is_ground(row[0]): cands.add(row[0])
     # victim policy (learned the hard way): A* cost alone once picked
     # V_BAT+ -- a 10-pad 0.5 mm power net -- and the re-bridge failed,
     # leaving it split. Prefer short local signal victims: penalise
@@ -2586,7 +2597,7 @@ def _plan_attempts(board_path, net, diag=None):
     def victim_score(cand, c2):
         sc = c2 + 10.0 * pads_of.get(cand, 0)
         if width_of.get(cand, 0) >= 0.4: sc += 1000.0
-        if cand.startswith('+') or cand in ('V_BAT+', '3V3', 'GND') or cand.endswith('+'): sc += 1000.0
+        if _is_power(cand) or _is_ground(cand): sc += 1000.0
         return sc
     singles = []
     for cand in sorted(cands):
@@ -2603,7 +2614,7 @@ def _plan_attempts(board_path, net, diag=None):
     def phi_of(v):
         sc = 100.0 + 10.0 * pads_of.get(v, 0)
         if width_of.get(v, 0) >= 0.4: sc += 1000.0
-        if v.startswith('+') or v in ('V_BAT+', '3V3') or v.endswith('+'): sc += 1000.0
+        if _is_power(v): sc += 1000.0
         return sc
     # Scoped to the case it exists for: when the singles probe found
     # candidates, the legacy order already covers k=1 and pairs from
@@ -4353,7 +4364,7 @@ def _phi_maps(b0):
 def _phi_of(v, width_of, pads_of):
     sc = 100.0 + 10.0 * pads_of.get(v, 0)
     if width_of.get(v, 0) >= 0.4: sc += 1000.0
-    if v.startswith('+') or v in ('V_BAT+', '3V3') or v.endswith('+'): sc += 1000.0
+    if _is_power(v): sc += 1000.0
     return sc
 
 
@@ -6922,6 +6933,9 @@ def main():
         global DOMAINS_RAW, DOMAINS
         DOMAINS_RAW = a.domains
         with open(a.domains) as _f: DOMAINS = json.load(_f)
+        ROLES.clear()
+        for _e in DOMAINS:
+            if _e.get('kind') == 'role': ROLES[_e['name']] = set(_e['nets'])
     if getattr(a, 'tabu_file', None):
         global TABU_FILE
         TABU_FILE = a.tabu_file

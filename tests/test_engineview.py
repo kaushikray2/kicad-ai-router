@@ -155,3 +155,49 @@ def test_an_unmarked_board_goes_in_as_it_is(tmp_path):
     p = str(tmp_path / 'b.kicad_pcb'); S._build_board(p)
     pipe = pl.Pipeline({'strip_existing': False, 'tracemaker_path': '/bin/true'}, p, lambda m: None)
     assert pipe._engine_view(pipe.base, str(tmp_path / 'o.kicad_pcb')) == (pipe.base, None)
+
+
+# ---- the design intent's rules, put so that the engine keeps its fast search
+
+GAPS = """(version 1)
+(rule "AIR-FAB-pad_annular"
+  (constraint annular_width (min 0.18mm))
+  (condition "A.Type == 'Pad' && A.isPlated()"))
+(rule "AIR-GAP-c"
+  (severity warning)
+  (constraint clearance (min 0.4mm))
+  (condition "A.Type == 'Track' && B.Type == 'Track' && (A.NetName == 'CK1' || A.NetName == 'CK2') && B.NetName != 'G' && !B.hasNetclass('HV')"))
+(rule "AIR-GAP-d"
+  (constraint clearance (min 0.5mm))
+  (condition "A.Type == 'Track' && B.Type == 'Track' && (A.NetName == 'CK2')"))
+(rule "mine" (constraint track_width (min 0.2mm)))
+"""
+
+
+def _ns():
+    return {'classes': [{'name': 'Default', 'clearance': .2, 'track_width': .2}, {'name': 'Fast', 'clearance': .15, 'track_width': .15, 'priority': 0}],
+            'netclass_patterns': [{'netclass': 'Fast', 'pattern': 'CK2'}], 'netclass_assignments': None}
+
+
+def test_spacing_by_class_means_the_same():
+    from ai_router import netclasses as nc
+    ns = _ns(); dru, n = V.simplify(GAPS, ns, nc); assert n == 2 and 'NetName' not in dru and 'AIR-FAB' not in dru and '(rule "mine"' in dru
+    def classes(net):          # every class of a net, first the one that gives its values (the engine's rule)
+        return [q['netclass'] for q in ns['netclass_patterns'] if q['pattern'] == net] or ['Default']
+    assert "!B.hasNetclass('AIRGAP1B') && A.hasNetclass('AIRGAP1A') && !B.hasNetclass('HV')" in dru and "A.hasNetclass('AIRGAP2A')" in dru
+    assert {t for t in classes('CK1') if t[-1] in 'AB'} == {'AIRGAP1A'} and {t for t in classes('CK2') if t[-1] in 'AB'} == {'AIRGAP1A', 'AIRGAP2A'} and 'Fast' in classes('CK2')
+    assert {t for t in classes('G') if t[-1] in 'AB'} == {'AIRGAP1B'} and classes('X') == ['Default']
+    first = {net: next(c for c in ns['classes'] if c['name'] == classes(net)[0]) for net in ('CK1', 'CK2', 'G')}
+    assert len({c['name'] for c in first.values()}) == 3, 'nets with other limits must not share a class'
+    assert [first[k]['clearance'] for k in ('CK1', 'CK2', 'G')] == [.2, .15, .2] and first['CK2']['track_width'] == .15
+
+
+@pytest.mark.parametrize('more', ['(rule "x" (constraint clearance (min 1mm)) (condition "A.NetClass == \'Fast\'"))', '(rule "x" (constraint clearance (min 1mm)) (condition "A.hasNetclass(\'Default\')"))'])
+def test_a_rule_about_class_names_keeps_the_net_names(more):
+    from ai_router import netclasses as nc
+    ns = _ns(); dru, n = V.simplify(GAPS + more, ns, nc); assert n == 0 and "A.NetName == 'CK1'" in dru and ns == _ns()
+
+
+def test_the_intents_rules_alone_make_a_view(tmp_path):
+    board, view = _files(tmp_path, GAPS); assert V.prepare(board, view, [], []) is not None
+    (tmp_path / 'in.kicad_dru').write_text('(version 1)\n(rule "mine" (constraint clearance (min 1mm)))\n'); assert V.prepare(board, view, [], []) is None

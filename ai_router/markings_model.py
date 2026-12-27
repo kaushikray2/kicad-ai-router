@@ -86,12 +86,19 @@ def load_sidecar_state(board_path):
         return {'state': 'invalid', 'path': path, 'data': None, 'error': str(e)}
     if mk is None:
         return {'state': 'none', 'path': path, 'data': None, 'error': None}
-    return {'state': 'valid', 'path': path, 'data': mk.data, 'error': None}
+    it = getattr(mk, 'intent', None)
+    return {'state': 'valid', 'path': path, 'data': mk.data, 'error': None, 'other': other_limits(it.data if it else None)}
 
 
 def section_counts(data):
     data = data or {}
     return {s: len(data.get(s) or []) for s in SECTIONS}
+
+
+def other_limits(data):
+    """How many limits of the design intent are not markings."""
+    pl = (data or {}).get('placement') or {}
+    return sum(len((data or {}).get(k) or []) for k in ('spacing', 'xnets', 'kelvin', 'hot_loops', 'thermal_pads', 'testpoints')) + sum(len(v) for v in pl.values() if isinstance(v, list))
 
 
 def evaluate_conditions(board_path, data):

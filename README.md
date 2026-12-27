@@ -43,6 +43,19 @@ Only the gate's result matters.
 
 ## What it can do
 
+### Design intent wizard
+
+**Design intent…** in the plugin window asks, in six steps, for what a board has to respect:
+
+1. **Fab:** JLCPCB, PCBWay, OSH Park or generic IPC class 2/3 limits.
+2. **Stackup:** the board's own or a fab preset, with the track widths it gives.
+3. **Net roles:** proposed from net and part names, the engine's part rules and, only if you ask, your AI model. The model sees net and part names, can only name roles, and nothing counts until you confirm it.
+4. **Limits:** impedance, pairs, lengths, power, high voltage, quiet nets, clock spacing, nets through series parts, Kelvin sense, switching loops, thermal pads, test points and placement, in one table.
+5. **Checks** before routing: fab limits, stackup, courtyards, custom rules, ERC when there is a schematic, and the engine's own checks when it is on this computer.
+6. **Write:** saves `<board>.ai-router-intent.json` and writes a copy of the board, project and rules in `<board>-constrained/`, where KiCad's own DRC checks the limits. Your own board is not changed.
+
+Old `.ai-router-markings.json` files are still read. Length matches, switching loops, thermal pads and test points are checked and reported; the router does not yet build them.
+
 ### Multi-engine portfolio and full-board passes
 
 Full-board routing runs in `AUTO` mode (the default, measured path):
@@ -526,6 +539,9 @@ dark mode live in `docs/ui-screenshots/`.
 ai_router/                the KiCad plugin and the routing pipeline
 ├── ai_router_plugin.py   KiCad entry point
 ├── dialog.py, ui_model.py
+├── intent.py, intent_model.py, intent_dialog.py   design intent and its wizard
+├── kicad_writer.py       writes the intent into KiCad's own rules
+├── rolecheck.py          checks what KiCad cannot
 ├── backend_client.py     talks to a remote backend
 ├── orchestrator.py       AUTO and LLM strategy
 ├── pipeline.py           routing stages and the gate

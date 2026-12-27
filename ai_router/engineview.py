@@ -8,6 +8,11 @@ Two markings never reached the main routing pass (refs #326):
   Net-(J5-D-) was routed as two separate nets.
 * Quiet keepouts were only given to the finishing and repair steps.
 
+* The design intent's rules are written for KiCad.  One that names nets
+  makes the engine give up its precomputed clearances (ondras12345 with four
+  clock limits: 486 s in the engine against 186 s), and one for plated pads only is
+  kept round every via.
+
 prepare() writes a copy of the board in which such pairs have names the
 engine knows and each quiet keepout is a rule area with a rule in the
 .kicad_dru; restore() takes both out of the engine's output again.
@@ -21,6 +26,7 @@ import shutil
 
 PAIR = 'AIRPAIR'
 AREA = 'AIRQUIET'
+GAP = 'AIRGAP'
 
 
 def pair_suffix(name):
@@ -124,7 +130,7 @@ class View:
         # the engine carries the project and rules along with its board
         for ext in ('.kicad_pro', '.kicad_dru'):
             p = os.path.splitext(outp)[0] + ext
-            if os.path.exists(p) and any(t in _read(p) for t in (PAIR, AREA)):
+            if os.path.exists(p) and any(t in _read(p) for t in (PAIR, AREA, GAP)):
                 os.remove(p)
         for group, enc in ((reports, _js), (logs, str)):
             for p in group:
@@ -134,6 +140,54 @@ class View:
                     for old, new in self.names.items():
                         s = s.replace(enc(new), enc(old))
                     _write(p, s)
+
+
+_RULE = re.compile(r'\(rule "AIR-(GAP-|FAB-pad_)')
+
+
+def rules_of_intent(dru):
+    """Whether a rules file has rules simplify() can put better."""
+    return bool(_RULE.search(dru or ''))
+
+
+def simplify(dru, ns, nc):
+    """The rules as the engine is better asked them, in the same words
+    otherwise; ns (net_settings) gets the classes they name.  Only what
+    means the same is changed: a rule about pairs, or a board whose rules
+    compare a net's class name, keeps its net names."""
+    out, last, gaps = [], 0, []
+    for m in _RULE.finditer(dru):
+        if m.start() < last: continue
+        end = _span(dru, m.start()); rule = dru[m.start():end]; new = rule
+        if m.group(1) != 'GAP-': new = ''      # pads do not move while routing; KiCad's own check still has the rule
+        elif not re.search(r'isCoupledDiffPair', rule) and not re.search(r"\.NetClass\b|'Default'", dru):
+            who = re.search(r"\((?:A\.NetName == '[^']*'(?: \|\| )?)+\)", rule)
+            if who:
+                k = len(gaps) + 1; allow = re.findall(r" && B\.NetName != '([^']*)'", rule)
+                gaps.append((re.findall(r"== '([^']*)'", who.group(0)), allow))
+                new = rule.replace(who.group(0), "A.hasNetclass('%s%dA')" % (GAP, k))
+                new = re.sub(r" && B\.NetName != '[^']*'", '', new).replace("B.Type == 'Track'", "B.Type == 'Track'" + (" && !B.hasNetclass('%s%dB')" % (GAP, k) if allow else ''), 1)
+        out += [dru[last:m.start()], new]; last = end
+    tokens = {}
+    for k, (nets, allow) in enumerate(gaps, 1):
+        for n in nets: tokens.setdefault(n, []).append('%s%dA' % (GAP, k))
+        for n in allow: tokens.setdefault(n, []).append('%s%dB' % (GAP, k))
+    # the engine judges all nets of one class alike, so nets that differ in
+    # any limit or value get a class of their own, listed first; the classes
+    # the rules name come last and give no values
+    groups = {}
+    for n, t in tokens.items():
+        v = nc._nc_effective(ns, n); own = sorted({q.get('netclass') for q in ns['netclass_patterns'] if nc._nc_match(str(q.get('pattern') or ''), n)} | set(_as_list((ns.get('netclass_assignments') or {}).get(n))))
+        groups.setdefault(json.dumps([t, v, own], sort_keys=True), (v, []))[1].append(n)
+    for v, nets in groups.values(): nc._nc_add(ns, GAP + 'C', v, nets)
+    for t in sorted({t for ts in tokens.values() for t in ts}):
+        nets = [n for n, ts in tokens.items() if t in ts]
+        ns['classes'].append(dict(nc._nc_effective(ns, nets[0]), name=t, priority=2147483646))
+        ns['netclass_patterns'] += [{'netclass': t, 'pattern': n} for n in nets]
+    return ''.join(out) + dru[last:], len(gaps)
+
+
+def _as_list(v): return [v] if isinstance(v, str) else list(v or [])
 
 
 def prepare(board, outp, pairs, keepouts):
@@ -148,13 +202,13 @@ def prepare(board, outp, pairs, keepouts):
             used |= {a, b}
             k = len(names) // 2 + 1
             names[a], names[b] = '%s%d+' % (PAIR, k), '%s%d-' % (PAIR, k)
-    if not names and not keepouts:
-        return None
-    text = _read(board)
     stem, src = os.path.splitext(outp)[0], os.path.splitext(board)[0]
     dru = _read(src + '.kicad_dru') if os.path.exists(src + '.kicad_dru') else '(version 1)\n'
-    if any(t in s for t in (PAIR, AREA) for s in (text, dru)):
-        raise ValueError('the board already uses the names %s / %s' % (PAIR, AREA))
+    if not names and not keepouts and not rules_of_intent(dru):
+        return None
+    text = _read(board)
+    if any(t in s for t in (PAIR, AREA, GAP) for s in (text, dru)):
+        raise ValueError('the board already uses the names %s / %s' % (PAIR, '%s / %s' % (AREA, GAP)))
     for old, new in names.items():
         text = _swap(text, old, new)
         dru = dru.replace("'%s'" % old, "'%s'" % new)

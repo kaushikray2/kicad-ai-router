@@ -176,8 +176,10 @@ Commit this table into `docs/pivot-inventory.md`. Every implemented feature is m
    - Merge behind the `engineered_nets` switch.
 2. **Intent JSON v2** (`<project>.ai-router-intent.json`).
    - Versioned schema; migrates the markings sidecar.
+   - **Status (2026-12-26): built on branch phase2-design-intent (a9e7f18), not merged.** ai_router/intent.py; markings files are read and migrated, the backend gets both forms. tests/test_design_intent.py.
    - Sections: fab_profile, stackup_ref, roles, xnets, currents, hv, quiet, rf, thermal_pads, testpoints, placement{anchors, clusters, rooms, separations, decap_assign}, stitch{return, fences}.
 3. **KiCad-native writer.** Writes to a working copy and is idempotent. It emits:
+   - **Status (2026-12-26): built on branch phase2-design-intent (9070523), not merged.** ai_router/kicad_writer.py. Writing twice gives the same files and taking everything out gives the first board back byte for byte. Length groups over a net split by a series part are checked by the report, not by KiCad.
    - netclasses with per-layer widths;
    - KiCad 10 tuning profiles and time-domain rules;
    - custom `.kicad_dru` rules (clearance, HV, quiet, 3W);
@@ -186,12 +188,14 @@ Commit this table into `docs/pivot-inventory.md`. Every implemented feature is m
    - component classes;
    - IPC-4761 via protection.
 4. **The wizard flow** (it evolves the markings editor):
+   - **Status (2026-12-26): built on branch phase2-design-intent, not merged.** ai_router/intent_model.py and intent_dialog.py; tests/test_intent_model.py and the window test tests/test_dialog_intent_smoke.py. refs #266: ground and power roles replace the literal names in worker.py's victim choice (tests/test_net_roles_266.py). Not covered: `footprint-check` needs a folder of reference land patterns (setting `footprint_refs`) and was not run on a real one; the AI model proposer was tested with canned answers only; ERC was not run on a real schematic, because the dev boards have none.
    1. Fab profile. JLCPCB, PCBWay, OSH Park and generic class 2/3 ship as JSON. It writes the rule minima.
    2. Stackup. Use KiCad's, or offer fab presets if missing. Impedance profiles are solved by `tlcalc` and cross-checked against `tracemaker rules`.
    3. Net-role proposals. Sources: `suggest.py`, engine `tracemaker rules --json`, and an optional LLM proposer (roles and groups only, never values or coordinates). The user confirms each one. This resolves #266 by replacing literal names with roles.
    4. Constraints per role, as forms plus a spreadsheet view (constraint-manager style).
    5. Pre-checks: engine `footprint-check`, courtyard presence, ERC, `.kicad_dru` preflight (#245).
 5. **New roles** (schema + form + verification; routing enforcement in later phases):
+   - **Status (2026-12-26): built on branch phase2-design-intent (9070523 and the wizard), not merged.** ai_router/rolecheck.py, tests/test_rolecheck.py.
    - xNet through series R/C;
    - clock/aggressor 3W;
    - Kelvin sense / net tie;
@@ -202,8 +206,11 @@ Commit this table into `docs/pivot-inventory.md`. Every implemented feature is m
 
 **Exit:**
 - 5 dev boards round-trip through the wizard.
+  - **Met on the branch (2026-12-26, KiCad 10.0.9, engine a013f365, agent-runs/phase2-merge/intent/five2, routes, routes2, routes3):** SK21, ondras12345, ANYB0DYTH3R3, screwbreaker, gabrielpgagne. The source board is unchanged, the copy opens and re-saves in KiCad with its locks and groups and the same DRC totals, and undoing it gives the source text back. Without intent all five route item for item as plugin 65cda95. With test limits all five are complete; clock spacing holds, length limits are reported and not routed (Phase 4), and SK21's 90 ohm pair needs 2.47 mm tracks at 0.45 mm pads and fails.
 - `kicad-cli pcb drc` enforces each native constraint type: one planted violation per type is caught.
+  - **Met on the branch (2026-12-26, KiCad 10.0.9):** tests/test_kicad_writer_native.py, 18 planted cases with clean counterparts.
 - Engineered-net verification reports reproduce the branch's functional proof (4 PASS / 3 FAIL / 2 CONDITIONAL fixture).
+  - **Not met as written (2026-12-26, KiCad 10.0.9, agent-runs/phase2-merge/intent/fx3); needs the owner's ruling.** The fixture now gives 2 PASS / 4 FAIL / 1 WARN / 2 CONDITIONAL, the same nine rows and the same copper from the old markings file, from the intent file and from the branch's starting point b89ac18. Two rows differ from 2026-11: RF_FAIL (30 ohm, routed at 0.2 mm instead of 6.08) was a false PASS until PR #379; the CLK pair was already WARN before #379, and which earlier change did that was not traced.
 
 **Kill:** none — this phase is foundational. If the rebase is unworkable, cherry-pick by module in this order: markings → tlcalc → hvdomains → quietnets → powertree → lengthmatch → rfcheck → GUI.
 

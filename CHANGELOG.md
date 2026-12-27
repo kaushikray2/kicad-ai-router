@@ -10,6 +10,25 @@ open-schematics) are named as published by their authors.
 
 Entries below are in a single descending order, newest first (the pre-version dated records from 2026-11-21 close the file).  The README-style sections that used to sit here (Install / Use / Modes / Honest limits) moved to the README appendix on 2026-11-25 (#149 D10).
 
+## Unreleased -- design intent wizard (2026-12-26)
+
+- New **Design intent…** window: fab limits, stackup, net roles, limits,
+  checks and a KiCad copy that enforces them. One file per project,
+  `<board>.ai-router-intent.json`; markings files are read and carried over.
+- The limits are written as KiCad netclasses, tuning profiles, custom
+  rules, rule areas, groups, locks, component classes and via protection.
+  Each kind of rule was checked with a planted violation in KiCad 10.0.9.
+- New limits: clock and aggressor spacing, nets through series parts,
+  Kelvin sense, switching loops, thermal pads, test points, vias in pads
+  and placement. What KiCad cannot check is in the run's report.
+- Ground and power nets confirmed in the wizard are protected in the
+  repair steps whatever they are called (#266). Without roles the old
+  names decide, as before.
+- The engine is given clock spacing by netclass in its private copy: a
+  rule that names nets turns off its precomputed clearances. ondras12345
+  with four clock limits: 486 s in the engine before, 186 s after, 51 s
+  without limits.
+
 ## Unreleased -- engine memory off by default (2026-12-26)
 
 - **Changed default:** the engine no longer uses what it learned from

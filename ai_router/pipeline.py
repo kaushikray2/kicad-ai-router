@@ -140,8 +140,10 @@ except Exception:
     import drc_caps
 
 try:
+    from . import netclasses as _netclasses
     from .netclasses import _ENG_DEFAULT_CLASS, _nc_priority, _nc_open, _nc_match, _nc_effective, _nc_add, _nc_label, _nc_save
 except Exception:
+    import netclasses as _netclasses
     from netclasses import _ENG_DEFAULT_CLASS, _nc_priority, _nc_open, _nc_match, _nc_effective, _nc_add, _nc_label, _nc_save
 
 # Engineered nets (#67 Step 1, branch-only): markings sidecar + TL
@@ -805,6 +807,8 @@ class Pipeline:
                 except Exception as e:
                     self.log('HV netclass setup failed (%s) -- '
                              'continuing report-only' % e)
+            if self._intent is not None and self.cfg.get('engineered_nets', True):
+                self._role_setup()
         except Exception as e:
             self.log('Domain setup failed (%s) -- continuing' % e)
 
@@ -2301,6 +2305,23 @@ class Pipeline:
             len(pairs), sum(len(p['violations']) for p in pairs)))
         return rep
 
+    def _role_setup(self):
+        """#266: the ground and power nets the user confirmed, for the
+        repair legs, which otherwise know them by a few names only."""
+        roles = [{'kind': 'role', 'name': n, 'nets': nets, 'rects': []}
+                 for n, nets in (('ground', self._intent.nets_with_role('ground')),
+                                 ('power', self._intent.nets_with_role('power', 'high_voltage'))) if nets]
+        if not roles:
+            return
+        entries = []
+        if self._domains_path:
+            with open(self._domains_path) as f:
+                entries = json.load(f)
+        self._domains_path = os.path.join(self.workdir, 'domains.json')
+        with open(self._domains_path, 'w') as f:
+            json.dump(entries + roles, f)
+        self._record('net_roles', {r['name']: r['nets'] for r in roles})
+
     def _domain_setup(self, mk):
         # #80 (supersedes the #70/#71 materialise step): markings
         # flagged materialise used to be written onto the board as
@@ -2725,10 +2746,15 @@ class Pipeline:
             with open(self._domains_path) as f:
                 kos = [{'rect': r['rect'], 'allowed': sorted(set(e['nets']) | set(r.get('near') or []))}
                        for e in json.load(f) if e['kind'] == 'quiet' for r in e['rects']]
-        if _engineview is None or not (pairs or kos):
+        if _engineview is None or not (pairs or kos or getattr(self, '_intent', None) is not None):
             return inp, None
         try:
             self._sidecars(inp)
+            dru = os.path.splitext(inp)[0] + '.kicad_dru'; ours = False
+            if getattr(self, '_intent', None) is not None and os.path.exists(dru):
+                with open(dru, encoding='utf-8') as f: ours = _engineview.rules_of_intent(f.read())
+            if not (pairs or kos or ours):
+                return inp, None
             view = _engineview.prepare(inp, os.path.splitext(outp)[0] + '.engine.kicad_pcb', pairs, kos)
             if view is None:
                 return inp, None
@@ -2738,13 +2764,21 @@ class Pipeline:
                     data, ns = _nc_open(pro, '\0')
                     _engineview.alias_netclasses(ns, view.names, _nc_match)
                     _nc_save(pro, data)
+            by_class = 0
+            if ours:
+                vs = os.path.splitext(view.path)[0]; data, ns = _nc_open(vs + '.kicad_pro', '\0')
+                with open(vs + '.kicad_dru', encoding='utf-8') as f: text = f.read()
+                text, by_class = _engineview.simplify(text, ns, _netclasses)
+                with open(vs + '.kicad_dru', 'w', encoding='utf-8') as f: f.write(text)
+                _nc_save(vs + '.kicad_pro', data)
         except Exception as e:
             self.log('Marked pairs and quiet areas could not be given to the engine (%s): routing without them' % e)
             self._record('engine_view', {'error': str(e)[:200]})
             return inp, None
-        rec = {'pairs': len(view.names) // 2, 'quiet_areas': view.areas, 'quiet_skipped': view.skipped}
+        rec = {'pairs': len(view.names) // 2, 'quiet_areas': view.areas, 'quiet_skipped': view.skipped, 'spacing_by_class': by_class}
         self._record('engine_view', rec)
-        self.log('Engine input: %d marked pair(s) named as pairs, %d quiet area(s) kept clear%s' % (rec['pairs'], rec['quiet_areas'],
+        if by_class: self.log('Engine input: %d spacing limit(s) given by netclass, so the engine keeps its fast search' % by_class)
+        if pairs or kos: self.log('Engine input: %d marked pair(s) named as pairs, %d quiet area(s) kept clear%s' % (rec['pairs'], rec['quiet_areas'],
                  ', %d left out (a net name with a quote or backslash)' % view.skipped if view.skipped else ''))
         return view.path, view
 
