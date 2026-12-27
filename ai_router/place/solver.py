@@ -28,7 +28,7 @@ import subprocess
 from .. import naming
 
 SOFT_MOAT_MIN, SOFT_MOAT_MAX = 1.0, 4.5     # mm
-MOAT, OWN_GAP = 1.0, 1.2     # scale of the free space round a big chip; mm to the parts tied to it, which else lie across the pins beside their own
+MOAT, OWN_GAP = 2.0, 2.0     # scale of the free space round a big chip; mm to the parts tied to it, which else lie across the pins beside their own
 BETA = 1                     # mm of wire one mm of crowding is worth
 
 
