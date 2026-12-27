@@ -210,6 +210,37 @@ def pair_required_alt_symmetric_mm(delta_v, surface, dom_a, dom_b,
 
 
 # ------------------------------------------------------------ geometry
+def worst_pair_req_mm(d, doms, terminations=True):
+    """#200: the worst IPC-2221B spacing (mm) domain `d` must keep
+    against the whole declared domain set -- every other declared
+    domain AND the implicit rest-of-board domain at 0 V (coating
+    'uncoated', altitude the max over the declared set) -- with
+    each pair evaluated from BOTH sides (hvdomains'
+    pair_required_symmetric_mm) so the governing side's coating /
+    altitude wins.  terminations=True (the default) applies the
+    A6/A7 termination columns alongside the conductor columns:
+    the materialise paths stamp around PADS, and pads are
+    terminations, not conductors (at 30 V uncoated the conductor
+    column B2 reads 0.10 mm where terminations require 0.25 mm).
+    Shared by _domain_setup, _eng_patch_pro_hv and (through the
+    symmetric primitive) the tool_hv_domains check path, so all
+    three HV paths agree on the domain set and the requirement."""
+    implicit = {'peak_v': 0.0, 'voltage_v': 0.0,
+                'coating': 'uncoated',
+                'altitude_m': max([float(x.get('altitude_m') or 0)
+                                   for x in doms] or [0])}
+    req = 0.0
+    for o in list(doms) + [implicit]:
+        if o is d:
+            continue
+        dv = pair_delta_v(d, o)  # #323: AC peaks add
+        if dv <= 0:
+            continue
+        req = max(req, pair_required_symmetric_mm(
+            dv, True, d, o, terminations)[0])
+    return req
+
+
 def _pt_seg(px, py, ax, ay, bx, by):
     dx, dy = bx - ax, by - ay
     l2 = dx * dx + dy * dy

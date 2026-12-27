@@ -263,9 +263,17 @@ def _put_v1(out, v1):
         if k in out and not out[k]: del out[k]
 
 
+def _xnet_groups(data):
+    """Length groups that match extended nets, by name or by member.  The
+    v1 checks measure single nets, so rolecheck.py has these."""
+    names = {n for x in data.get('xnets') or [] for n in [x['name']] + x['nets']}
+    return [g for g in (data.get('rf') or {}).get('length_groups') or [] if names & set(g.get('nets') or [])]
+
+
 def markings_view(data, expand=True):
     """The v1 markings dict this intent stands for.  With `expand`, an
-    impedance target on one part of an extended net holds for the rest."""
+    impedance target on one part of an extended net holds for the rest,
+    and length groups over extended nets are left out."""
     out = {'version': 1, 'tool': 'ai-router-intent'}
     if data.get('board'): out['board'] = data['board']
     for k, v in (data.get('markings_extra') or {}).items(): out.setdefault(k, copy.deepcopy(v))
@@ -274,6 +282,8 @@ def markings_view(data, expand=True):
         for k in where: node = (node or {}).get(k) if isinstance(node, dict) else None
         if node: out[a] = copy.deepcopy(node)
     if expand:
+        away = _xnet_groups(data)
+        if away: out['length_groups'] = [g for g in out['length_groups'] if g not in away]
         have = {e.get('net') for e in out.get('impedance') or []}
         for x in data.get('xnets') or []:
             lead = next((e for e in out.get('impedance') or [] if e.get('net') in x['nets']), None)
@@ -289,6 +299,8 @@ def with_markings(data, v1):
     v1 = copy.deepcopy(v1)
     # entries that only stand for an extended net are not the user's
     if v1.get('impedance'): v1['impedance'] = [e for e in v1['impedance'] if not e.get('via_xnet')]
+    away = _xnet_groups(out)   # not shown to the v1 editor, so not its to drop
+    if away: v1['length_groups'] = [g for g in v1.get('length_groups') or [] if g not in away] + away
     _put_v1(out, v1)
     if v1.get('board'): out['board'] = v1['board']
     extra = {k: v for k, v in v1.items() if k not in _V1_KEYS}

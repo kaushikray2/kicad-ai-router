@@ -46,10 +46,11 @@ def _nc_priority(c):
 
 
 def _nc_open(pro_path, prefix):
-    """(project data, its net_settings) ready for `prefix` classes: a
+    """(project data, its net_settings) of a project file, or of one already
+    loaded, ready for `prefix` classes: a
     Default is present and this step's earlier classes are gone."""
-    data = None
-    if os.path.exists(pro_path):
+    data = pro_path if isinstance(pro_path, dict) else None
+    if data is None and os.path.exists(pro_path):
         try:
             with open(pro_path, encoding='utf-8') as fh:
                 data = json.load(fh)
@@ -60,7 +61,7 @@ def _nc_open(pro_path, prefix):
     if not isinstance(data.get('net_settings'), dict):
         data['net_settings'] = {}
     ns = data['net_settings']
-    mine = lambda n: str(n or '').startswith(prefix)
+    mine = lambda n: prefix is not None and str(n or '').startswith(prefix)
     ns['classes'] = [c for c in ns.get('classes') or [] if isinstance(c, dict) and not mine(c.get('name'))]
     ns['netclass_patterns'] = [q for q in ns.get('netclass_patterns') or []
                                if isinstance(q, dict) and not mine(q.get('netclass'))]

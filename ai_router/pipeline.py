@@ -152,6 +152,7 @@ _ENG_IMPORT_ERROR = None
 try:
     from ai_router import markings as _markings
     from ai_router import tlcalc as _tlcalc
+    from ai_router import linesize as _linesize
     from ai_router import rfcheck as _rfcheck
     from ai_router import engineview as _engineview
     from ai_router import powertree as _powertree
@@ -163,6 +164,9 @@ try:
     from ai_router import lengthmatch as _lengthmatch
     from ai_router import hvdomains as _hvdomains
     from ai_router import quietnets as _quietnets
+    from ai_router import intent as _intent_mod
+    from ai_router import kicad_writer as _kicad_writer
+    from ai_router import rolecheck as _rolecheck
 except Exception as _e:
     # #140 (B14): the old flat-import fallback could never
     # succeed -- five of these modules use relative imports, so
@@ -172,8 +176,9 @@ except Exception as _e:
     # for the loud failure in setup() (#150), and every handle is
     # defined either way.
     _ENG_IMPORT_ERROR = repr(_e)
-    _markings = None
+    _markings = _rolecheck = None
     _tlcalc = None
+    _linesize = None
     _rfcheck = None
     _engineview = None
     _powertree = None
@@ -580,36 +585,7 @@ def _router_added(cur, base):
 
 
 def _hv_worst_pair_req_mm(d, doms, terminations=True):
-    """#200: the worst IPC-2221B spacing (mm) domain `d` must keep
-    against the whole declared domain set -- every other declared
-    domain AND the implicit rest-of-board domain at 0 V (coating
-    'uncoated', altitude the max over the declared set) -- with
-    each pair evaluated from BOTH sides (hvdomains'
-    pair_required_symmetric_mm) so the governing side's coating /
-    altitude wins.  terminations=True (the default) applies the
-    A6/A7 termination columns alongside the conductor columns:
-    the materialise paths stamp around PADS, and pads are
-    terminations, not conductors (at 30 V uncoated the conductor
-    column B2 reads 0.10 mm where terminations require 0.25 mm).
-    Shared by _domain_setup, _eng_patch_pro_hv and (through the
-    symmetric primitive) the tool_hv_domains check path, so all
-    three HV paths agree on the domain set and the requirement."""
-    if _hvdomains is None:
-        return 0.0
-    implicit = {'peak_v': 0.0, 'voltage_v': 0.0,
-                'coating': 'uncoated',
-                'altitude_m': max([float(x.get('altitude_m') or 0)
-                                   for x in doms] or [0])}
-    req = 0.0
-    for o in list(doms) + [implicit]:
-        if o is d:
-            continue
-        dv = _hvdomains.pair_delta_v(d, o)  # #323: AC peaks add
-        if dv <= 0:
-            continue
-        req = max(req, _hvdomains.pair_required_symmetric_mm(
-            dv, True, d, o, terminations)[0])
-    return req
+    return 0.0 if _hvdomains is None else _hvdomains.worst_pair_req_mm(d, doms, terminations)
 
 
 def dru_preflight_findings(text):
@@ -751,6 +727,8 @@ class Pipeline:
             # first would delete the copper the mode exists to keep.
             self.cfg['strip_existing'] = False
             self.log('route_open_only: strip_existing forced off (existing copper is kept)')
+        self._intent = None
+        self._intent_prepare()
         if self.cfg.get('strip_existing', True):
             self.base = os.path.join(self.workdir, 'base.kicad_pcb')
             r = self._worker('strip', '--board', src_copy, '--out', self.base)
@@ -829,6 +807,34 @@ class Pipeline:
                              'continuing report-only' % e)
         except Exception as e:
             self.log('Domain setup failed (%s) -- continuing' % e)
+
+    def _intent_prepare(self):
+        """Phase 2: the design intent's keepouts, stackup and fab minimums
+        go into the working copy before anything is measured or routed.
+        Without them, and with a markings file alone, nothing changes."""
+        if _markings is None or not self.cfg.get('engineered_nets', True):
+            return
+        try:
+            mk = _markings.load_markings(self.board_path)
+        except _markings.MarkingsError:
+            return   # reported by _engineered_setup
+        self._intent = getattr(mk, 'intent', None)
+        if self._intent is None:
+            return
+        old = _intent_mod.stale_markings(self.board_path)
+        if old:
+            self.log('Design intent: %s was changed after it was taken over; those changes are not used' % old)
+        try:
+            rec = _kicad_writer.prepare_route(os.path.join(self.workdir, 'input.kicad_pcb'), os.path.join(self.workdir, 'input.kicad_pro'), self._intent)
+        except Exception as e:
+            self.log('Design intent: the working copy could not be prepared (%s) -- continuing without its keepouts and fab limits' % e)
+            self._record('intent', {'error': str(e)})
+            return
+        if rec:
+            self._record('intent', rec)
+            self.log('Design intent: %s' % '; '.join('%s (%s)' % (x['what'], x['how']) for x in rec['done']))
+            for x in rec['skipped']:
+                self.log('Design intent: %s left out -- %s' % (x['what'], x['why']))
 
     # ------------------------------------------------------------ internals
     def _record(self, step, data):
@@ -1206,100 +1212,18 @@ class Pipeline:
         self.log('Engineered nets: sized %s'
                  % {n: r['width_mm'] for n, r in sized.items()})
 
+    # one model for sizing, checking and writing: linesize.py
     def _eng_layer_model(self, entry, cu, ncu):
-        """Build the tlcalc model for ONE copper layer of an
-        impedance marking: {'fn': w -> TLResult, 'model': name,
-        'flags': [...]} or an {'error': ...} dict (with model/
-        flags where the original solver path carried them).
-        Extracted verbatim from _eng_layer_width so the width
-        solver and the per-layer Z0 band check (#67 tol_pct,
-        rfcheck GATE-13) share ONE model and can never drift."""
-        target = entry['z0_ohm']
-        f = entry.get('freq_hz') or 0.0
-        t = cu.get('thickness_mm')
-        flags = []
-        if t is None:
-            t = 0.035
-            flags.append('cu_thickness_assumed_0.035')
-        cls = cu.get('class')
-        if cls in ('surface_top', 'surface_bottom'):
-            diel = cu.get('diel_below') if cls == 'surface_top' else cu.get('diel_above')
-            if not diel or not diel.get('thickness_mm'):
-                return {'error': 'no dielectric inside the surface layer'}
-            h = diel['thickness_mm']
-            er = entry.get('dk') or diel.get('er')
-            if not er:
-                return {'error': 'dielectric er unknown and no dk in marking'}
-            tand = diel.get('loss_tangent') or 0.0
-            if entry.get('model') == 'coplanar':
-                gap = entry.get('gap_mm')
-                if not gap:
-                    return {'error': 'coplanar marking needs gap_mm'}
-                fn = lambda w: _tlcalc.coplanar(w, gap, h, t, er, f_hz=f,
-                                                grounded=ncu > 1, tand=tand)
-                model = 'coplanar'
-            else:
-                mask = None
-                want = entry.get('mask')
-                sm = cu.get('mask')
-                if want == 'covered' or (want is None and sm):
-                    if sm and sm.get('thickness_mm'):
-                        mask = (sm['thickness_mm'], sm.get('er') or 3.5)
-                        if not sm.get('er'):
-                            flags.append('mask_er_assumed_3.5')
-                    else:
-                        mask = (0.02, 3.5)
-                        flags.append('mask_assumed_0.02mm_er3.5')
-                fn = lambda w: _tlcalc.microstrip(w, h, t, er, f_hz=f,
-                                                  tand=tand, mask=mask)
-                model = 'microstrip'
-        elif cls == 'inner':
-            da, db = cu.get('diel_above'), cu.get('diel_below')
-            if (not da or not db or not da.get('thickness_mm')
-                    or not db.get('thickness_mm')):
-                return {'error': 'inner layer lacks dielectric on both sides'}
-            h1 = db['thickness_mm']  # gap from strip face to the lower plane
-            h2 = da['thickness_mm']
-            b = h1 + t + h2
-            if entry.get('dk'):
-                er = entry['dk']
-            elif da.get('er') and db.get('er'):
-                er = (da['er'] * h2 + db['er'] * h1) / (h1 + h2)
-                if abs(da['er'] - db['er']) > 0.05:
-                    flags.append('mixed_dielectric_er_weighted')
-            else:
-                er = da.get('er') or db.get('er')
-            if not er:
-                return {'error': 'dielectric er unknown and no dk in marking'}
-            tand = da.get('loss_tangent') or db.get('loss_tangent') or 0.0
-            fn = lambda w: _tlcalc.stripline(w, b, t, er, a=h1, f_hz=f, tand=tand)
-            model = 'stripline'
-        else:
-            return {'error': 'unknown layer class %r' % (cls,)}
-        return {'fn': fn, 'model': model, 'flags': flags}
+        return _linesize.layer_model(entry, cu, ncu)
 
     def _eng_layer_width(self, entry, cu, ncu):
-        m = self._eng_layer_model(entry, cu, ncu)
-        if m.get('error'):
-            return m
-        fn, model, flags = m['fn'], m['model'], m['flags']
-        target = entry['z0_ohm']
-        try:
-            w = _tlcalc.solve_width(lambda ww: fn(ww).z0, target)
-        except ValueError as e:
-            # #145 (B20 row 4): one unsolvable geometry (e.g. a
-            # coplanar gap the thickness correction consumes) must
-            # fail THIS net, not the whole sizing stage
-            return {'model': model, 'flags': flags,
-                    'error': 'geometry unsolvable: %s' % e}
-        if w is None:
-            return {'model': model, 'flags': flags,
-                    'error': 'target z0 unreachable in width range'}
-        res = fn(w)
-        return {'model': model, 'width_mm': round(w, 4),
-                'z0_at_width': round(res.z0, 3), 'eps_eff': round(res.eps_eff, 4),
-                'in_range': res.in_range, 'flags': flags + list(res.flags),
-                'loss_db_per_mm': res.loss_db_per_mm}
+        return _linesize.layer_width(entry, cu, ncu)
+
+    def _eng_diff_model(self, pair, cu):
+        return _linesize.diff_model(pair, cu)
+
+    def _eng_diff_layer(self, pair, cu, ncu):
+        return _linesize.diff_layer(pair, cu, ncu)
 
     def _eng_patch_pro(self, sized, su):
         # Write one AI-IMP-* netclass per sized net into the WORKDIR copy
@@ -1380,66 +1304,6 @@ class Pipeline:
                 v['not_applied'] = bad
                 self.log('HV spacing for %s (%.3f mm) is NOT in force on %s -- '
                          'another netclass overrides it' % (name, v['clearance_mm'], bad))
-
-    def _eng_diff_model(self, pair, cu):
-        # #67 Step 3: edge-coupled pair geometry for one layer.  Surface
-        # layers use tlcalc's IPC-2141A / AN-905 differential microstrip
-        # form, inner layers the Cohn differential stripline; the
-        # single-ended companion is the same layer's Step 1 model.
-        # Solder mask is not modelled for pairs in this draft (flagged).
-        t = cu.get('thickness_mm') or 0.035
-        cls = cu.get('class')
-        flags = ['diff_mask_not_modelled'] if cls in ('surface_top', 'surface_bottom') else []
-        if cls in ('surface_top', 'surface_bottom'):
-            diel = cu.get('diel_below') if cls == 'surface_top' else cu.get('diel_above')
-            if not diel or not diel.get('thickness_mm'):
-                return {'error': 'no dielectric inside the surface layer'}
-            h = diel['thickness_mm']
-            er = pair.get('dk') or diel.get('er')
-            if not er:
-                return {'error': 'dielectric er unknown and no dk in marking'}
-            diff_of = lambda w, s: _tlcalc.diff_microstrip(w, s, h, t, er)
-            single_of = lambda w: _tlcalc.microstrip(w, h, t, er, f_hz=pair.get('freq_hz') or 0.0)
-            model = 'diff_microstrip'
-        elif cls == 'inner':
-            da, db = cu.get('diel_above'), cu.get('diel_below')
-            if (not da or not db or not da.get('thickness_mm')
-                    or not db.get('thickness_mm')):
-                return {'error': 'inner layer lacks dielectric on both sides'}
-            h1 = db['thickness_mm']
-            h2 = da['thickness_mm']
-            b = h1 + t + h2
-            if pair.get('dk'):
-                er = pair['dk']
-            elif da.get('er') and db.get('er'):
-                er = (da['er'] * h2 + db['er'] * h1) / (h1 + h2)
-            else:
-                er = da.get('er') or db.get('er')
-            if not er:
-                return {'error': 'dielectric er unknown and no dk in marking'}
-            if da.get('er') and db.get('er') and not pair.get('dk') and abs(da['er'] - db['er']) > 0.05:
-                flags.append('mixed_dielectric_er_weighted')
-            diff_of = lambda w, s: _tlcalc.diff_stripline(w, s, b, t, er, a=h1)
-            single_of = lambda w: _tlcalc.stripline(w, b, t, er, a=h1)
-            model = 'diff_stripline'
-        else:
-            return {'error': 'unknown layer class %r' % (cls,)}
-        return {'diff_of': diff_of, 'single_of': single_of, 'model': model, 'flags': flags}
-
-    def _eng_diff_layer(self, pair, cu, ncu):
-        m = self._eng_diff_model(pair, cu)
-        if m.get('error'):
-            return m
-        model, flags = m['model'], m['flags']
-        r = _tlcalc.solve_diff_geometry(m['diff_of'], m['single_of'], pair['zdiff_ohm'],
-                                        gap_mm=pair.get('gap_mm'),
-                                        width_mm=pair.get('width_mm'))
-        if 'error' in r:
-            return {'model': model, 'flags': flags, 'error': r['error']}
-        r = dict(r)
-        r['model'] = model
-        r['flags'] = flags + list(r.get('flags') or [])
-        return r
 
     def _eng_patch_pro_diff(self, dsized, su):
         # #67 Step 3: one AI-DIFF-* netclass per pair in the workdir
@@ -2660,6 +2524,14 @@ class Pipeline:
                   if e2.get('step') in ('rf_vias', 'rf_fence', 'rf_smooth')]
         if treats:
             rep['treatments'] = treats
+        if self._intent is not None and _rolecheck is not None:
+            try:
+                with open(final_board, encoding='utf-8') as fh:
+                    roles = _rolecheck.check(fh.read(), self._intent)
+            except Exception as exc:
+                roles = {'error': str(exc)}
+            if roles:
+                rep['roles'] = roles
         plan = getattr(self, '_eng_power_plan', None)
         if plan is not None:
             rep['power'] = plan
@@ -4594,6 +4466,15 @@ class Pipeline:
             self._locks_protected = False
             self._input_census = None
             self._record('lock_restore', {'locks_file': self._locks_file})
+        if self._intent is not None:
+            try:
+                n = _kicad_writer.finish_route(final, self._intent)
+                if n:
+                    self.log('Design intent: %d vias in pads marked with their protection' % n)
+                    self._record('intent_vias', {'marked': n})
+            except Exception as e:
+                self.log('Design intent: vias in pads could not be marked (%s)' % e)
+                self._record('intent_vias', {'error': str(e)})
         pro = os.path.join(self.workdir, 'input.kicad_pro')
         if os.path.exists(pro):
             shutil.copy(pro, os.path.join(self.workdir, 'final.kicad_pro'))
