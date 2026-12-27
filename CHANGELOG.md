@@ -10,7 +10,34 @@ open-schematics) are named as published by their authors.
 
 Entries below are in a single descending order, newest first (the pre-version dated records from 2026-11-21 close the file).  The README-style sections that used to sit here (Install / Use / Modes / Honest limits) moved to the README appendix on 2026-11-25 (#149 D10).
 
-## Unreleased -- engine memory off by default (2026-12-26)
+## v1.12.6 -- 2026-12-26
+
+The main changes; each has its own section below.
+
+- **New engine:** TraceMaker phase-4-end is the pinned build.
+- **Engineered nets** (impedance, pairs, high voltage, quiet areas,
+  power) are part of the plugin and the backend, with a report that
+  measures the routed copper.
+- **Backend web UI** with user accounts, and a hardened backend.
+- **Windows and macOS** desktop fixes.
+- **Repeatable results:** routing is limited by work instead of time,
+  and the engine's memory of earlier runs is off by default.
+
+**When you upgrade a backend**
+
+- Point `TRACEMAKER_URL` at the new engine release (README, "Upgrading
+  the engine"). `/health` shows `engine_pin_missing: false` when it
+  worked.
+- A submitted job may override only the settings the plugin sends plus
+  `time_limit_s`; other keys get a 400.
+- LLM jobs need an admin to allow them, unless the backend's saved
+  default is already LLM.
+- Engine memory is off until you turn it on.
+
+A plugin can be updated before its backend: it still works with an older
+one, without the new features that need a newer backend.
+
+### engine memory off by default (2026-12-26)
 
 - **Changed default:** the engine no longer uses what it learned from
   earlier runs, so the same board does not come out differently
@@ -22,7 +49,7 @@ Entries below are in a single descending order, newest first (the pre-version da
 - `status.json` and the ledger record whether it was really used. The
   engine's own `kb_used` also reads true for a file it cannot use.
 
-## Unreleased -- engineered nets: pairs and quiet areas in the main pass (2026-12-26)
+### engineered nets: pairs and quiet areas in the main pass (2026-12-26)
 
 - The engine is asked to route a marked pair as a coupled pair whatever
   its nets are called, once a width could be computed for it. The engine knows a pair by names ending in +/- or P/N, so
@@ -33,7 +60,7 @@ Entries below are in a single descending order, newest first (the pre-version da
 - Both are done in a private copy of the board; the delivered board,
   its project and its rules are not changed.
 
-## Unreleased -- engineered nets: the report measures the copper (2026-12-26)
+### engineered nets: the report measures the copper (2026-12-26)
 
 Found by routing four marked dev boards.
 
@@ -53,7 +80,7 @@ Found by routing four marked dev boards.
 - A power rail with unknown loads is reported as not sized, with the
   parts whose current is missing; unmarked rails are no longer listed.
 
-## Unreleased -- engineered nets: smaller findings (2026-12-26)
+### engineered nets: smaller findings (2026-12-26)
 
 refs #326.
 
@@ -75,7 +102,7 @@ refs #326.
   store. It used to save them, and the next load then refused the whole
   markings file.
 
-## Unreleased -- engineered nets merged with main (2026-12-26)
+### engineered nets merged with main (2026-12-26)
 
 refs #322, #323, #324, #325, #326.
 
@@ -109,7 +136,7 @@ refs #322, #323, #324, #325, #326.
 - Without markings, seven dev boards route to the same copper as main
   (KiCad 10.0.9, engine memory off).
 
-## Unreleased -- small pipeline fixes from the fourth review (2026-12-26)
+### small pipeline fixes from the fourth review (2026-12-26)
 
 refs #321, pipeline area.
 
@@ -130,7 +157,7 @@ refs #321, pipeline area.
   Add server already did; both now use the same check.
 - A package built on Windows ships LF files, and its index hashes match.
 
-## Unreleased -- small backend fixes from the fourth review (2026-12-26)
+### small backend fixes from the fourth review (2026-12-26)
 
 refs #321, server area. Each has a test that fails on the old code.
 
@@ -155,7 +182,7 @@ refs #321, server area. Each has a test that fails on the old code.
   auth.trust_proxy stays off by default: without a proxy in front it
   would let a client choose its own address.
 
-## Unreleased -- tests that can fail, and answers that arrive (2026-12-26)
+### tests that can fail, and answers that arrive (2026-12-26)
 
 - A client the backend refuses can always read the answer (refs #320).
   The server closed the connection with the request unread, which
@@ -174,7 +201,7 @@ refs #321, server area. Each has a test that fails on the old code.
 - CI also runs the suite on Windows. The 19 known Windows failures are
   fixed, two of them by a skip with a reason (refs #305).
 
-## Unreleased -- desktop fixes for Windows and macOS (2026-12-26)
+### desktop fixes for Windows and macOS (2026-12-26)
 
 - "Open result board" opens the board in the running KiCad's own PCB
   editor. It used to need `pcbnew` on PATH, which standard Windows and
@@ -187,7 +214,7 @@ refs #321, server area. Each has a test that fails on the old code.
   folder. A local run without it says so before doing any work.
 - The README states which platforms are supported.
 
-## Unreleased -- native kernel fails safely (2026-12-26)
+### native kernel fails safely (2026-12-26)
 
 - Running out of memory in the native A* kernel no longer crashes the
   worker or corrupts its memory: it frees its workspace and the Python
@@ -209,7 +236,7 @@ refs #321, server area. Each has a test that fails on the old code.
 - Mapone AUTO is byte-identical (2bb6cbd0..., KiCad 10.0.9); same speed
   and same answers on 18 large searches.
 
-## Unreleased -- DRC counts at KiCad's report limit (2026-12-26)
+### DRC counts at KiCad's report limit (2026-12-26)
 
 - KiCad stops listing a violation type at 199 items (499 for clearance
   and unconnected items), so a step that added faults behind the limit
@@ -235,7 +262,7 @@ refs #321, server area. Each has a test that fails on the old code.
   run gives the same keep/reject decision at every repair step.
   Mapone AUTO is byte-identical (2bb6cbd0...), KiCad 10.0.9.
 
-## Unreleased -- job override allowlist (2026-12-26)
+### job override allowlist (2026-12-26)
 
 - docker/job_policy.py (new, refs #335): the one list of settings a
   submitted job may override -- the keys the plugin dialog sends plus
@@ -260,7 +287,7 @@ refs #321, server area. Each has a test that fails on the old code.
 - CONTRACT: scripts that post other override keys now get a 400. No
   released plugin version sends any.
 
-## Unreleased -- Phase 1 item 3: phase-4-end engine adoption (2026-12-18)
+### Phase 1 item 3: phase-4-end engine adoption (2026-12-18)
 
 - docker/Dockerfile: the pinned TraceMaker engine moves from
   phase-2-end (commit 598c4e51c2938eaf784a433afc2451a432652399)
@@ -317,7 +344,7 @@ refs #321, server area. Each has a test that fails on the old code.
   a server fault) are now skipped there with that reason;
   they still run on Linux.
 
-## Unreleased -- KiCad base image (2026-12-14)
+### KiCad base image (2026-12-14)
 
 - docker/Dockerfile.kicad-base (new): the KiCad layer of the
   backend image (Ubuntu 24.04, the KiCad 10.0 PPA, the pinned
@@ -342,7 +369,7 @@ refs #321, server area. Each has a test that fails on the old code.
   Assertions unchanged; verified on Linux CI only (no native
   Windows run claimed).
 
-## Unreleased -- Phase 1 item 3 Step 2 wiring (2026-12-14)
+### Phase 1 item 3 Step 2 wiring (2026-12-14)
 
 - exit_reason: the engine's route.json exit_reason is now read into
   the run record and the ledger for every engine pass, portfolio
@@ -361,7 +388,7 @@ refs #321, server area. Each has a test that fails on the old code.
   byte-identical to the Step 1 arm-B (phase-4-end) deliveries under
   KiCad 10.0.9. Record: agent-runs/phase1-item3/RESULTS-ITEM3-STEP2.md.
 
-## Unreleased -- KiCad 10.0.9 pin (2026-12-14)
+### KiCad 10.0.9 pin (2026-12-14)
 
 - docker/Dockerfile: the KiCad pin moves from 10.0.8~ubuntu24.04.1 to
   10.0.9~ubuntu24.04.1 (kicad, kicad-footprints, kicad-symbols). The
@@ -380,7 +407,7 @@ refs #321, server area. Each has a test that fails on the old code.
   b406ff0d76e4ab130e504230bca0e9328dc125319183fe741af0da3e0b308367).
   Record: agent-runs/fix-356/RESULTS-356.md.
 
-## Unreleased -- backend web UI & accounts (branch backend-ui, 2026-11-29)
+### backend web UI & accounts (branch backend-ui, 2026-11-29)
 
 The Docker backend grew a real operator UI with user accounts,
 built to one hard constraint: the plugin's HTTP API is
@@ -458,7 +485,7 @@ docker/web/THIRD_PARTY_NOTICES.md), no CDN, no build step.
 Suites: pytest 287 -> 367, standalone files 73 -> 82 (base
 3b3823f). No version bump; rides the next release.
 
-## Unreleased -- routing, diagnostics and backend work since v1.12.5 (2026-11-26 to 2026-12-14)
+### routing, diagnostics and backend work since v1.12.5 (2026-11-26 to 2026-12-14)
 
 Work merged after v1.12.5 that the dated sections above do not
 cover, grouped here on 2026-12-26 (refs #327, D17). Detail is in

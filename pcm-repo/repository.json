@@ -9,8 +9,8 @@
   },
   "packages": {
     "url": "https://raw.githubusercontent.com/kaushikray2/kicad-ai-router/main/pcm-repo/packages.json",
-    "sha256": "4034b26366a9a6b48392cd0bcb43b8399a7b77612ec1390683480b72da678997",
-    "update_timestamp": 1795736772,
-    "update_time_utc": "2026-11-26 23:46:12"
+    "sha256": "5b6cf641ea7c6791b659e722e880520f9895aff46bf6209b2e014599b655c1f1",
+    "update_timestamp": 1798337355,
+    "update_time_utc": "2026-12-27 02:09:15"
   }
 }
