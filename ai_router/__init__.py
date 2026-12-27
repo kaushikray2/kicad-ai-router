@@ -17,6 +17,12 @@
 #
 # SPDX-License-Identifier: GPL-3.0-or-later
 
+# #140 (B14): importing this package for its modules (backend
+# jobs, tests, tooling) must not run the GUI plugin registration
+# -- in a headless context the plugin import can fail outright
+# (no wx), which used to take every engineered module down with
+# it.  Under KiCad's plugin loader the registration below runs
+# exactly as before.
 try:
     from .ai_router_plugin import AIRouterPlugin
     import wx
@@ -37,7 +43,7 @@ try:
     # the PCM entrypoint test asserts is unchanged.
     if wx.GetApp() is not None:
         _plugin.register()
-except ImportError as e:
+except Exception as e:
     # v1.11.1 (#76): outside KiCad's Python (unit tests, CI, backend
     # tooling) pcbnew/wx are absent -- the package's pure-Python
     # modules must stay importable. Inside KiCad the import succeeds

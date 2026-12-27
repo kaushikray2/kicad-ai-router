@@ -43,7 +43,7 @@ class _FakePipe:
         self.calls = []
         self.base = 'base.kicad_pcb'; self.current = 'cur.kicad_pcb'
         self.last_gate = None; self.last_stuck = None; self.last_route = None
-        self.deadline_hit = False
+        self.deadline_hit = False; self.cfg = {}
     def __getattr__(self, name):
         if name.startswith('tool_') or name in ('finalize',):
             def f(*a, **kw):

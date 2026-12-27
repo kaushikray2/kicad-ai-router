@@ -139,6 +139,146 @@ try:
 except Exception:
     import drc_caps
 
+# Engineered nets (#67 Step 1, branch-only): markings sidecar + TL
+# calculator.  Defensive import in the config pattern -- a run without
+# markings must behave byte-identically to before, so any failure here
+# simply disables the feature.
+_ENG_IMPORT_ERROR = None
+try:
+    from ai_router import markings as _markings
+    from ai_router import tlcalc as _tlcalc
+    from ai_router import rfcheck as _rfcheck
+    from ai_router import powertree as _powertree
+    from ai_router import powerplan as _powerplan
+    from ai_router import wcca as _wcca
+    from ai_router import kbclient as _kbclient
+    from ai_router import library_rules as _library_rules
+    from ai_router import placement_audit as _placement_audit
+    from ai_router import lengthmatch as _lengthmatch
+    from ai_router import hvdomains as _hvdomains
+    from ai_router import quietnets as _quietnets
+except Exception as _e:
+    # #140 (B14): the old flat-import fallback could never
+    # succeed -- five of these modules use relative imports, so
+    # the fallback always collapsed to all-None after partially
+    # binding names, indistinguishable from a real failure.  It
+    # is gone: package import or nothing, the exception is kept
+    # for the loud failure in setup() (#150), and every handle is
+    # defined either way.
+    _ENG_IMPORT_ERROR = repr(_e)
+    _markings = None
+    _tlcalc = None
+    _rfcheck = None
+    _powertree = None
+    _powerplan = None
+    _wcca = None
+    _kbclient = None
+    _library_rules = None
+    _placement_audit = None
+    _lengthmatch = None
+    _hvdomains = None
+    _quietnets = None
+
+# KiCad's built-in Default netclass values (what LoadBoard synthesises
+# when a board has no .kicad_pro); used as the clone source for an
+# engineered-net class when there is no project class to clone.
+_ENG_DEFAULT_CLASS = {'bus_width': 12, 'clearance': 0.2, 'diff_pair_gap': 0.2,
+                      'diff_pair_via_gap': 0.25, 'diff_pair_width': 0.25,
+                      'line_style': 0, 'microvia_diameter': 0.3,
+                      'microvia_drill': 0.1, 'name': 'Default',
+                      'pcb_color': 'rgba(0, 0, 0, 0.000)', 'priority': 2147483647,
+                      'schematic_color': 'rgba(0, 0, 0, 0.000)',
+                      'track_width': 0.2, 'tuning_profile': '',
+                      'via_diameter': 0.8, 'via_drill': 0.4, 'wire_width': 6}
+
+
+# ---- engineered netclasses (#325)
+# Two readers resolve a net's class differently.  KiCad 10 merges every
+# matching class field by field, LOWEST priority number first (Default is
+# INT_MAX).  The pinned engine takes the first match only, assignments
+# before patterns, and fills gaps from Default.  An engineered class
+# therefore carries every value the net already had, takes a priority
+# below all others, and is listed first.
+def _nc_priority(c):
+    p = c.get('priority')
+    return p if isinstance(p, int) else -1  # absent: assume it could outrank 0
+
+
+def _nc_open(pro_path, prefix):
+    """(project data, its net_settings) ready for `prefix` classes: a
+    Default is present and this step's earlier classes are gone."""
+    data = None
+    if os.path.exists(pro_path):
+        try:
+            with open(pro_path, encoding='utf-8') as fh:
+                data = json.load(fh)
+        except Exception:
+            data = None
+    if not isinstance(data, dict):
+        data = {}
+    if not isinstance(data.get('net_settings'), dict):
+        data['net_settings'] = {}
+    ns = data['net_settings']
+    mine = lambda n: str(n or '').startswith(prefix)
+    ns['classes'] = [c for c in ns.get('classes') or [] if isinstance(c, dict) and not mine(c.get('name'))]
+    ns['netclass_patterns'] = [q for q in ns.get('netclass_patterns') or []
+                               if isinstance(q, dict) and not mine(q.get('netclass'))]
+    if isinstance(ns.get('netclass_assignments'), dict):
+        for net, v in ns['netclass_assignments'].items():
+            if isinstance(v, list): ns['netclass_assignments'][net] = [n for n in v if not mine(n)]
+    if not any(c.get('name') == 'Default' for c in ns['classes']):
+        ns['classes'].insert(0, dict(_ENG_DEFAULT_CLASS))
+    return data, ns
+
+
+def _nc_match(pattern, net):
+    # KiCad's matcher: a wildcard match, or a regular expression for the whole name
+    wild = ''.join('.*' if ch == '*' else '.' if ch == '?' else re.escape(ch) for ch in pattern)
+    if re.fullmatch(wild, net, re.S): return True
+    try: return re.fullmatch(pattern, net) is not None
+    except re.error: return False
+
+
+def _nc_effective(ns, net):
+    """The class values a net has now, merged the way KiCad does."""
+    got = (ns.get('netclass_assignments') or {}).get(net) or []
+    names = set([got] if isinstance(got, str) else got)
+    names |= {q.get('netclass') for q in ns['netclass_patterns'] if _nc_match(str(q.get('pattern') or ''), net)}
+    found = sorted((c for c in ns['classes'] if c.get('name') in names and c.get('name') != 'Default'),
+                   key=lambda c: (_nc_priority(c), str(c.get('name'))))
+    out = dict(_ENG_DEFAULT_CLASS)
+    for c in [c for c in ns['classes'] if c.get('name') == 'Default'] + found[::-1]:
+        out.update({k: v for k, v in c.items()
+                    if v not in (None, '', 'rgba(0, 0, 0, 0.000)') and k not in ('name', 'priority')})
+    return out
+
+
+def _nc_add(ns, base_name, values, nets):
+    """Add one engineered class for `nets`; returns its name."""
+    used = {c.get('name') for c in ns['classes']}
+    name, k = base_name, 2
+    while name in used:
+        name = '%s_%d' % (base_name, k)
+        k += 1
+    low = min([0] + [_nc_priority(c) for c in ns['classes']])
+    ns['classes'].append(dict(values, name=name, priority=low - 1))
+    ns['netclass_patterns'][:0] = [{'netclass': name, 'pattern': n} for n in nets]
+    asg = ns.get('netclass_assignments')
+    for n in nets:
+        if isinstance(asg, dict) and asg.get(n):
+            asg[n] = [name] + ([asg[n]] if isinstance(asg[n], str) else list(asg[n]))
+    return name
+
+
+def _nc_label(prefix, text, fallback):
+    return prefix + (re.sub(r'[^A-Za-z0-9]+', '_', text).strip('_') or fallback)
+
+
+def _nc_save(pro_path, data):
+    with open(pro_path, 'w', encoding='utf-8') as fh:
+        json.dump(data, fh, indent=1)
+
+
 def resolve_ban_names(raw, aliases):
     # v1.10.1 (#49): the ONE layer-law resolution point. raw config
     # names (canonical, board-specific, any case) -> canonical names
@@ -298,6 +438,26 @@ def _accept_key(g):
     _intr = int((g or {}).get('skeleton_intrusions') or 0)
     return (fault_count(g), 10 ** 9 if (g or {}).get('unconnected_total') is None else int(g['unconnected_total']),
             len((g or {}).get('split_nets') or []), starved_delta(g), _intr, cost_tail(g))
+
+# Treatments that add vias or pours extend the pour skeleton itself (it
+# runs through every joined via), so copper that was there all along
+# starts to count as an intrusion: 11 on the RF fixture, from four
+# ground vias beside the line.  They are not judged on that count.
+_GROWS_POUR = ('rf_vias', 'rf_fence', 'power_vias', 'audit_zones')
+
+
+def _treatment_key(g, intrusions=True):
+    # v1.11.5 (#133): engineered treatments (meanders, power
+    # widening, RF fences/vias, audit zones) are judged on the
+    # acceptance key without its last element, the cost tail. That
+    # tail (layer-cost-weighted wirelength) measures routing cost: a
+    # length-adding treatment increases it BY DESIGN, so on the full
+    # key every meander would revert whenever a layer cost is set.
+    # #326 (G10): only the tail goes. Cutting the key to three also
+    # dropped starved thermals and skeleton intrusions, and a
+    # treatment that starved six thermals was adopted.
+    k = _accept_key(g)[:-1]
+    return k if intrusions else k[:-1]
 
 def _unc_key(g):
     # v1.8.2 (#13): None-safe -- 'unconnected_total or 9999' mapped a
@@ -512,6 +672,39 @@ def _router_added(cur, base):
     return [f for i, f in enumerate(cur) if i not in matched]
 
 
+def _hv_worst_pair_req_mm(d, doms, terminations=True):
+    """#200: the worst IPC-2221B spacing (mm) domain `d` must keep
+    against the whole declared domain set -- every other declared
+    domain AND the implicit rest-of-board domain at 0 V (coating
+    'uncoated', altitude the max over the declared set) -- with
+    each pair evaluated from BOTH sides (hvdomains'
+    pair_required_symmetric_mm) so the governing side's coating /
+    altitude wins.  terminations=True (the default) applies the
+    A6/A7 termination columns alongside the conductor columns:
+    the materialise paths stamp around PADS, and pads are
+    terminations, not conductors (at 30 V uncoated the conductor
+    column B2 reads 0.10 mm where terminations require 0.25 mm).
+    Shared by _domain_setup, _eng_patch_pro_hv and (through the
+    symmetric primitive) the tool_hv_domains check path, so all
+    three HV paths agree on the domain set and the requirement."""
+    if _hvdomains is None:
+        return 0.0
+    implicit = {'peak_v': 0.0, 'voltage_v': 0.0,
+                'coating': 'uncoated',
+                'altitude_m': max([float(x.get('altitude_m') or 0)
+                                   for x in doms] or [0])}
+    req = 0.0
+    for o in list(doms) + [implicit]:
+        if o is d:
+            continue
+        dv = _hvdomains.pair_delta_v(d, o)  # #323: AC peaks add
+        if dv <= 0:
+            continue
+        req = max(req, _hvdomains.pair_required_symmetric_mm(
+            dv, True, d, o, terminations)[0])
+    return req
+
+
 def dru_preflight_findings(text):
     # Section B (#245): .kicad_dru integrity scan. KiCad's .kicad_dru
     # parser accepts `#` comments only and silently drops rules it
@@ -674,6 +867,59 @@ class Pipeline:
             self.current = self.base
             self._record('lock_protect', {'items': _lr.get('items'), 'newly_locked': _lr.get('newly_locked')})
             self.log('route_open_only: %s pre-existing items locked for the run (original lock flags are restored at finalize)' % _lr.get('items'))
+        self._eng = None
+        if _markings is None or _tlcalc is None or _hvdomains is None or _quietnets is None:
+            # v1.11.5 (#150): a markings sidecar exists but the
+            # engineered modules failed to import (e.g. a PCM zip
+            # that does not ship them) -- fail LOUDLY. Silently
+            # running unmarked would route the board as if it had
+            # no markings at all.
+            _sc = naming.project_sidecar_path(self.board_path, '.ai-router-markings.json')
+            if os.path.exists(_sc):
+                raise RuntimeError('markings sidecar present (%s) but the engineered-nets '
+                                   'modules failed to import (%s) -- refusing to run unmarked'
+                                   % (_sc, _ENG_IMPORT_ERROR))
+        self._domains_path = None  # #80: set by _domain_setup when materialise markings exist
+        try:
+            self._engineered_setup()
+        except Exception as e:
+            # Markings must never break a route: surface it and continue.
+            self._eng = {'error': 'engineered setup failed: %s' % e}
+            self.log('Engineered nets: setup failed (%s) -- continuing unmarked' % e)
+            self._record('engineered_nets', {'error': str(e)})
+        self._audit = None
+        self._audit_apply = False
+        try:
+            self.tool_placement_audit()
+        except Exception as e:
+            # The audit must never break a route either.
+            self.log('Placement audit failed (%s) -- continuing without it' % e)
+            self._record('placement_audit', {'error': str(e)})
+        if self.current != self.base:
+            # v1.11.5 (#132): a gate-adopted audit materialisation
+            # becomes part of the base every pass starts from.
+            self.base = self.current
+        try:
+            _mk = _markings.load_markings(self.board_path)
+            # #138 (B13): domain setup is an engineered stage too
+            if _mk is not None and (_mk.hv_domains or _mk.quiet)                     and self.cfg.get('engineered_nets', True):
+                self._domain_setup(_mk)
+            if _mk is not None and _mk.hv_domains                     and self.cfg.get('engineered_nets', True):
+                # #148 (B24): HV spacing must bind the ENGINE, not
+                # only the finisher grid and a post-route report.
+                try:
+                    self._eng_hv_classes = self._eng_patch_pro_hv(_mk)
+                    if self._eng_hv_classes:
+                        self._eng_verify_hv(self._eng_hv_classes)
+                        self.log('HV netclasses enforced: %s'
+                                 % ', '.join('%s=%.3f mm' % (
+                                     v['class'], v['clearance_mm'])
+                                     for v in self._eng_hv_classes.values()))
+                except Exception as e:
+                    self.log('HV netclass setup failed (%s) -- '
+                             'continuing report-only' % e)
+        except Exception as e:
+            self.log('Domain setup failed (%s) -- continuing' % e)
 
     # ------------------------------------------------------------ internals
     def _record(self, step, data):
@@ -882,11 +1128,1706 @@ class Pipeline:
             raise PipelineError('worker %s bad output: %s' % (cmd, marked[-1][:300]))
 
     # ------------------------------------------------------------ tools
+    # ------------------------------------------------- engineered nets (#67)
+    def _engineered_first_nets(self):
+        eng = getattr(self, '_eng', None)
+        if isinstance(eng, dict):
+            base = list(eng.get('first_nets') or [])
+        else:
+            base = []
+        # v1.11.5 (#132): the audit's extras join ONLY when the audit
+        # is in apply mode (markings present, or placement_audit =
+        # 'apply'). By default the audit is report-only: an unmarked
+        # board's routing order must not change because a library
+        # footprint happened to classify as an RF module.
+        extra = []
+        if getattr(self, '_audit_apply', False):
+            extra = ((getattr(self, '_audit', None) or {}).get('first_nets_extra') or [])
+        return base + [n for n in extra if n not in base]
+
+    def _engineered_setup(self):
+        # #67 Step 1: when a markings sidecar exists for the input board,
+        # size its impedance-marked nets from the board stackup, write
+        # the computed widths into the working copy's project netclasses
+        # (one AI-IMP-* class per net, cloned from the net's current
+        # class), and remember the nets so tool_route puts them first.
+        # No sidecar -> self._eng stays False and nothing changes.
+        if _markings is None or _tlcalc is None:
+            self._eng = False
+            return
+        if not self.cfg.get('engineered_nets', True):
+            self._eng = False
+            return
+        try:
+            mk = _markings.load_markings(self.board_path)
+        except _markings.MarkingsError as e:
+            self._eng = {'error': str(e), 'first_nets': []}
+            self.log('Engineered nets: %s -- continuing unmarked' % e)
+            self._record('engineered_nets', {'error': str(e)})
+            return
+        if mk is None:
+            self._eng = False
+            return
+        nets = mk.impedance_nets()
+        pairs = mk.differential
+        legs = [n for p in pairs for n in p['nets']]
+        all_marked = nets + [l for l in legs if l not in nets]
+        state = {'markings_file': os.path.basename(mk.path or ''),
+                 'first_nets': all_marked, 'nets': {},
+                 'entries': {e['net']: e for e in mk.impedance},
+                 'diff_entries': {p['name']: p for p in pairs}, 'diff': {}}
+        self._eng = state
+        if not nets and not pairs:
+            self._record('engineered_nets',
+                         {'note': 'sidecar present, no impedance or differential markings'})
+            return
+        su = self._worker('stackup', '--board', self.base, '--nets', ','.join(all_marked))
+        state['stackup_defined'] = bool(su.get('defined'))
+        state['stackup_placeholder'] = bool(su.get('placeholder'))
+        state['placeholder_reasons'] = su.get('placeholder_reasons') or []
+        if not su.get('defined'):
+            self.log('Engineered nets: no stackup in the board file -- marked '
+                     'nets %s join first_nets but cannot be sized' % all_marked)
+            self._record('engineered_nets',
+                         {'stackup_defined': False,
+                          'placeholder_reasons': state['placeholder_reasons'],
+                          'first_nets': all_marked})
+            return
+        copper = {c['name']: c for c in su.get('copper') or []}
+        sized = {}
+        for entry in mk.impedance:
+            net = entry['net']
+            info = (su.get('nets') or {}).get(net) or {}
+            cand = [c for c in (entry.get('layers') or info.get('pad_layers') or [])
+                    if c in copper]
+            per_layer = {lname: self._eng_layer_width(entry, copper[lname], len(copper))
+                         for lname in cand}
+            primary = next((l for l in cand if per_layer[l].get('width_mm')), None)
+            rec = {'target_z0': entry['z0_ohm'], 'freq_hz': entry.get('freq_hz'),
+                   'dk_basis': entry.get('dk_basis') or 'stackup',
+                   'candidate_layers': cand, 'per_layer': per_layer,
+                   'primary_layer': primary,
+                   'width_mm': per_layer[primary]['width_mm'] if primary else None,
+                   'pads': info.get('pads', 0)}
+            if not cand:
+                rec['warning'] = 'net has no pads on any copper layer (not on board?)'
+            elif primary is None:
+                rec['warning'] = 'no layer produced a solvable width'
+            sized[net] = rec
+            state['nets'][net] = rec
+        dsized = {}
+        for pair in pairs:
+            pname = pair['name']
+            pad_layers = sorted({l for n in pair['nets']
+                                 for l in (((su.get('nets') or {}).get(n) or {}).get('pad_layers') or [])})
+            cand = [c for c in (pair.get('layers') or pad_layers) if c in copper]
+            per_layer = {lname: self._eng_diff_layer(pair, copper[lname], len(copper))
+                         for lname in cand}
+            primary = next((l for l in cand if per_layer[l].get('width_mm')), None)
+            rec = {'nets': pair['nets'], 'target_zdiff': pair['zdiff_ohm'],
+                   'freq_hz': pair.get('freq_hz'), 'candidate_layers': cand,
+                   'per_layer': per_layer, 'primary_layer': primary,
+                   'width_mm': per_layer[primary]['width_mm'] if primary else None,
+                   'gap_mm': per_layer[primary]['gap_mm'] if primary else None}
+            if not cand:
+                rec['warning'] = 'pair legs have no pads on any copper layer (not on board?)'
+            elif primary is None:
+                rec['warning'] = 'no layer produced a solvable pair geometry'
+            dsized[pname] = rec
+            state['diff'][pname] = rec
+        applied = self._eng_patch_pro(sized, su)
+        dapplied = self._eng_patch_pro_diff(dsized, su) if dsized else {}
+        su2 = self._worker('stackup', '--board', self.base, '--nets', ','.join(all_marked))
+        for net, rec in sized.items():
+            got = ((su2.get('nets') or {}).get(net) or {}).get('netclass_width_mm')
+            rec['applied_class'] = applied.get(net)
+            rec['applied_width_mm'] = got
+            rec['width_verified'] = bool(
+                got is not None and rec['width_mm'] is not None
+                and abs(got - rec['width_mm']) < 0.001)
+        for pname, rec in dsized.items():
+            rec['applied_class'] = dapplied.get(pname)
+            ok = bool(rec.get('width_mm') and rec.get('gap_mm'))
+            rec['applied_per_leg'] = {}
+            for leg in rec['nets']:
+                li = (su2.get('nets') or {}).get(leg) or {}
+                gw, gs = li.get('netclass_diff_width_mm'), li.get('netclass_diff_gap_mm')
+                rec['applied_per_leg'][leg] = {'diff_width_mm': gw, 'diff_gap_mm': gs}
+                ok = bool(ok and gw is not None and gs is not None
+                          and abs(gw - rec['width_mm']) < 0.001
+                          and abs(gs - rec['gap_mm']) < 0.001)
+            rec['verified'] = ok
+        self._record('engineered_nets', {
+            'stackup_defined': True, 'placeholder': state['stackup_placeholder'],
+            'sized': {n: {'primary_layer': r['primary_layer'],
+                          'width_mm': r['width_mm'],
+                          'verified': r.get('width_verified')}
+                      for n, r in sized.items()},
+            'diff_sized': {p: {'primary_layer': r['primary_layer'],
+                               'width_mm': r['width_mm'], 'gap_mm': r['gap_mm'],
+                               'verified': r.get('verified')}
+                           for p, r in dsized.items()}})
+        self.log('Engineered nets: sized %s'
+                 % {n: r['width_mm'] for n, r in sized.items()})
+
+    def _eng_layer_model(self, entry, cu, ncu):
+        """Build the tlcalc model for ONE copper layer of an
+        impedance marking: {'fn': w -> TLResult, 'model': name,
+        'flags': [...]} or an {'error': ...} dict (with model/
+        flags where the original solver path carried them).
+        Extracted verbatim from _eng_layer_width so the width
+        solver and the per-layer Z0 band check (#67 tol_pct,
+        rfcheck GATE-13) share ONE model and can never drift."""
+        target = entry['z0_ohm']
+        f = entry.get('freq_hz') or 0.0
+        t = cu.get('thickness_mm')
+        flags = []
+        if t is None:
+            t = 0.035
+            flags.append('cu_thickness_assumed_0.035')
+        cls = cu.get('class')
+        if cls in ('surface_top', 'surface_bottom'):
+            diel = cu.get('diel_below') if cls == 'surface_top' else cu.get('diel_above')
+            if not diel or not diel.get('thickness_mm'):
+                return {'error': 'no dielectric inside the surface layer'}
+            h = diel['thickness_mm']
+            er = entry.get('dk') or diel.get('er')
+            if not er:
+                return {'error': 'dielectric er unknown and no dk in marking'}
+            tand = diel.get('loss_tangent') or 0.0
+            if entry.get('model') == 'coplanar':
+                gap = entry.get('gap_mm')
+                if not gap:
+                    return {'error': 'coplanar marking needs gap_mm'}
+                fn = lambda w: _tlcalc.coplanar(w, gap, h, t, er, f_hz=f,
+                                                grounded=ncu > 1, tand=tand)
+                model = 'coplanar'
+            else:
+                mask = None
+                want = entry.get('mask')
+                sm = cu.get('mask')
+                if want == 'covered' or (want is None and sm):
+                    if sm and sm.get('thickness_mm'):
+                        mask = (sm['thickness_mm'], sm.get('er') or 3.5)
+                        if not sm.get('er'):
+                            flags.append('mask_er_assumed_3.5')
+                    else:
+                        mask = (0.02, 3.5)
+                        flags.append('mask_assumed_0.02mm_er3.5')
+                fn = lambda w: _tlcalc.microstrip(w, h, t, er, f_hz=f,
+                                                  tand=tand, mask=mask)
+                model = 'microstrip'
+        elif cls == 'inner':
+            da, db = cu.get('diel_above'), cu.get('diel_below')
+            if (not da or not db or not da.get('thickness_mm')
+                    or not db.get('thickness_mm')):
+                return {'error': 'inner layer lacks dielectric on both sides'}
+            h1 = db['thickness_mm']  # gap from strip face to the lower plane
+            h2 = da['thickness_mm']
+            b = h1 + t + h2
+            if entry.get('dk'):
+                er = entry['dk']
+            elif da.get('er') and db.get('er'):
+                er = (da['er'] * h2 + db['er'] * h1) / (h1 + h2)
+                if abs(da['er'] - db['er']) > 0.05:
+                    flags.append('mixed_dielectric_er_weighted')
+            else:
+                er = da.get('er') or db.get('er')
+            if not er:
+                return {'error': 'dielectric er unknown and no dk in marking'}
+            tand = da.get('loss_tangent') or db.get('loss_tangent') or 0.0
+            fn = lambda w: _tlcalc.stripline(w, b, t, er, a=h1, f_hz=f, tand=tand)
+            model = 'stripline'
+        else:
+            return {'error': 'unknown layer class %r' % (cls,)}
+        return {'fn': fn, 'model': model, 'flags': flags}
+
+    def _eng_layer_width(self, entry, cu, ncu):
+        m = self._eng_layer_model(entry, cu, ncu)
+        if m.get('error'):
+            return m
+        fn, model, flags = m['fn'], m['model'], m['flags']
+        target = entry['z0_ohm']
+        try:
+            w = _tlcalc.solve_width(lambda ww: fn(ww).z0, target)
+        except ValueError as e:
+            # #145 (B20 row 4): one unsolvable geometry (e.g. a
+            # coplanar gap the thickness correction consumes) must
+            # fail THIS net, not the whole sizing stage
+            return {'model': model, 'flags': flags,
+                    'error': 'geometry unsolvable: %s' % e}
+        if w is None:
+            return {'model': model, 'flags': flags,
+                    'error': 'target z0 unreachable in width range'}
+        res = fn(w)
+        return {'model': model, 'width_mm': round(w, 4),
+                'z0_at_width': round(res.z0, 3), 'eps_eff': round(res.eps_eff, 4),
+                'in_range': res.in_range, 'flags': flags + list(res.flags),
+                'loss_db_per_mm': res.loss_db_per_mm}
+
+    def _eng_patch_pro(self, sized, su):
+        # Write one AI-IMP-* netclass per sized net into the WORKDIR copy
+        # of the project file (never the user's own): the net's current
+        # values with the track width replaced.  _sidecars() propagates
+        # the patched file beside every board the workers/engine touch.
+        pro_path = os.path.join(self.workdir, 'input.kicad_pro')
+        data, ns = _nc_open(pro_path, 'AI-IMP-')
+        applied = {}
+        for net, rec in sized.items():
+            if not rec.get('width_mm'):
+                continue
+            v = _nc_effective(ns, net)
+            v['track_width'] = round(rec['width_mm'], 4)
+            applied[net] = _nc_add(ns, _nc_label('AI-IMP-', net, 'NET'), v, [net])
+        _nc_save(pro_path, data)
+        return applied
+
+    def _eng_patch_pro_hv(self, mk):
+        # #148 (B24): one AI-HV-* netclass per HV domain in the
+        # WORKDIR project copy, clearance = the domain's required
+        # spacing against its worst neighbour (every other declared
+        # domain, plus the implicit rest-of-board at 0 V), taking
+        # the larger of the conductor/termination requirements.
+        # Netclasses are net-selective (the property rule areas
+        # lacked, #80), the engine reads them (the same channel
+        # the impedance classes use), and the kicad-cli gate scores
+        # netclass clearance violations as faults -- so the spacing
+        # is enforced during routing, not just reported after it.
+        if _hvdomains is None:
+            return {}
+        doms = list(mk.hv_domains or [])
+        if not doms:
+            return {}
+        # #200: one shared worst-pair computation (both sides of
+        # every pair + the implicit 0 V rest-of-board domain),
+        # shared with _domain_setup so the netclass path and the
+        # finisher-rect path can never disagree again.
+        reqs = [max(_hv_worst_pair_req_mm(d, doms, terminations=True),
+                    d.get('min_clearance_mm') or 0.0)
+                for d in doms]
+        pro_path = os.path.join(self.workdir, 'input.kicad_pro')
+        data, ns = _nc_open(pro_path, 'AI-HV-')
+        applied = {}
+        for d, req in zip(doms, reqs):
+            if req <= 0:
+                continue
+            # One class per set of values the domain's nets have now, so
+            # each keeps its own width and vias; a clearance the user
+            # already set higher is never lowered.
+            groups = []
+            for net in d['nets']:
+                v = _nc_effective(ns, net)
+                v['clearance'] = max(round(req, 4), float(v.get('clearance') or 0.0))
+                for vals, nets in groups:
+                    if vals == v: nets.append(net); break
+                else: groups.append((v, [net]))
+            base = _nc_label('AI-HV-', d['name'], 'DOMAIN')
+            names = [_nc_add(ns, base, v, nets) for v, nets in groups]
+            applied[d['name']] = {'class': names[0],
+                                  'clearance_mm': round(req, 4),
+                                  'nets': list(d['nets'])}
+            if len(names) > 1: applied[d['name']]['classes'] = names
+        if applied:
+            _nc_save(pro_path, data)
+        return applied
+
+    def _eng_verify_hv(self, applied):
+        """#325: read back what KiCad really applies to each net."""
+        nets = sorted({n for v in applied.values() for n in v['nets']})
+        if not nets: return
+        got = self._worker('stackup', '--board', self.base, '--nets', ','.join(nets)).get('nets') or {}
+        for name, v in applied.items():
+            bad = [n for n in v['nets']
+                   if ((got.get(n) or {}).get('netclass_clearance_mm') or 0.0) < v['clearance_mm'] - 0.001]
+            v['verified'] = not bad
+            if bad:
+                v['not_applied'] = bad
+                self.log('HV spacing for %s (%.3f mm) is NOT in force on %s -- '
+                         'another netclass overrides it' % (name, v['clearance_mm'], bad))
+
+    def _eng_diff_layer(self, pair, cu, ncu):
+        # #67 Step 3: edge-coupled pair geometry for one layer.  Surface
+        # layers use tlcalc's IPC-2141A / AN-905 differential microstrip
+        # form, inner layers the Cohn differential stripline; the
+        # single-ended companion is the same layer's Step 1 model.
+        # Solder mask is not modelled for pairs in this draft (flagged).
+        t = cu.get('thickness_mm') or 0.035
+        cls = cu.get('class')
+        flags = ['diff_mask_not_modelled'] if cls in ('surface_top', 'surface_bottom') else []
+        if cls in ('surface_top', 'surface_bottom'):
+            diel = cu.get('diel_below') if cls == 'surface_top' else cu.get('diel_above')
+            if not diel or not diel.get('thickness_mm'):
+                return {'error': 'no dielectric inside the surface layer'}
+            h = diel['thickness_mm']
+            er = pair.get('dk') or diel.get('er')
+            if not er:
+                return {'error': 'dielectric er unknown and no dk in marking'}
+            diff_of = lambda w, s: _tlcalc.diff_microstrip(w, s, h, t, er)
+            single_of = lambda w: _tlcalc.microstrip(w, h, t, er, f_hz=pair.get('freq_hz') or 0.0)
+            model = 'diff_microstrip'
+        elif cls == 'inner':
+            da, db = cu.get('diel_above'), cu.get('diel_below')
+            if (not da or not db or not da.get('thickness_mm')
+                    or not db.get('thickness_mm')):
+                return {'error': 'inner layer lacks dielectric on both sides'}
+            h1 = db['thickness_mm']
+            h2 = da['thickness_mm']
+            b = h1 + t + h2
+            if pair.get('dk'):
+                er = pair['dk']
+            elif da.get('er') and db.get('er'):
+                er = (da['er'] * h2 + db['er'] * h1) / (h1 + h2)
+            else:
+                er = da.get('er') or db.get('er')
+            if not er:
+                return {'error': 'dielectric er unknown and no dk in marking'}
+            if da.get('er') and db.get('er') and not pair.get('dk') and abs(da['er'] - db['er']) > 0.05:
+                flags.append('mixed_dielectric_er_weighted')
+            diff_of = lambda w, s: _tlcalc.diff_stripline(w, s, b, t, er, a=h1)
+            single_of = lambda w: _tlcalc.stripline(w, b, t, er, a=h1)
+            model = 'diff_stripline'
+        else:
+            return {'error': 'unknown layer class %r' % (cls,)}
+        r = _tlcalc.solve_diff_geometry(diff_of, single_of, pair['zdiff_ohm'],
+                                        gap_mm=pair.get('gap_mm'),
+                                        width_mm=pair.get('width_mm'))
+        if 'error' in r:
+            return {'model': model, 'flags': flags, 'error': r['error']}
+        r = dict(r)
+        r['model'] = model
+        r['flags'] = flags + list(r.get('flags') or [])
+        return r
+
+    def _eng_patch_pro_diff(self, dsized, su):
+        # #67 Step 3: one AI-DIFF-* netclass per pair in the workdir
+        # project file, same discipline as _eng_patch_pro: the first
+        # leg's current values with track width, diff-pair width and
+        # diff-pair gap replaced; both legs share it.
+        pro_path = os.path.join(self.workdir, 'input.kicad_pro')
+        data, ns = _nc_open(pro_path, 'AI-DIFF-')
+        applied = {}
+        for pname, rec in dsized.items():
+            if not rec.get('width_mm') or not rec.get('gap_mm'):
+                continue
+            legs = [_nc_effective(ns, n) for n in rec['nets']]
+            v = dict(legs[0], clearance=max(float(x.get('clearance') or 0.0) for x in legs),
+                     track_width=round(rec['width_mm'], 4),
+                     diff_pair_width=round(rec['width_mm'], 4),
+                     diff_pair_gap=round(rec['gap_mm'], 4))
+            applied[pname] = _nc_add(ns, _nc_label('AI-DIFF-', pname, 'PAIR'), v, list(rec['nets']))
+        _nc_save(pro_path, data)
+        return applied
+
+    # ---- #67 Step 2: RF checks + treatments (branch-only) ----
+    # Annex band conventions: thresholds are evaluated at the band TOP,
+    # loss estimates at the band-centre frequency listed here; the
+    # return-via ceiling is 2.54 mm up to 3 GHz and 1.5 mm above it
+    # (annex GATE-4/GEN-3, from the Keysight via-design note).
+    _BAND_TOP_HZ = {'SUB': 1e9, 'MID': 3e9, 'HIGH': 6e9}
+    _BAND_MID_HZ = {'SUB': 5e8, 'MID': 2e9, 'HIGH': 4.5e9}
+    _BAND_CEILING_MM = {'SUB': 2.54, 'MID': 2.54, 'HIGH': 1.5}
+
+    def _eng_rf_spec(self, board):
+        """Build the rfgeom spec + rfcheck contexts for every marked net
+        from the markings state and a fresh stackup read of `board`.
+        Returns (spec, ctxs).  The reference map mirrors the adjacency
+        logic of engineered_report; h is the dielectric thickness
+        between the routed layer and that reference."""
+        eng = self._eng
+        entries = eng.get('entries') or {}
+        su = self._worker('stackup', '--board', board,
+                          '--nets', ','.join(entries.keys()))
+        copper = su.get('copper') or []
+        order = [c['name'] for c in copper]
+        by_name = {c['name']: c for c in copper}
+        spec, ctxs = {'nets': {}}, {}
+        for net, entry in entries.items():
+            info = (su.get('nets') or {}).get(net) or {}
+            routed = sorted((info.get('track_layers') or {}).keys())
+            # #145 (B20 row 1): the ground net for this entry --
+            # its own declaration, else the board's pour evidence
+            # ('GND' if it pours anywhere, else the sole pour net,
+            # else 'GND').  Never a bare hardcoded 'GND': on AGND /
+            # GND_RF / VSS boards every corridor read as severed.
+            all_pours = {pn for c in copper
+                         for pn in (c.get('pour_nets') or [])}
+            gnd = entry.get('gnd_net') or (
+                'GND' if 'GND' in all_pours else
+                next((p for p in sorted(all_pours) if _hvdomains.ground_like(p)), None) or
+                (next(iter(all_pours)) if len(all_pours) == 1 else 'GND'))
+            refs, refs_any = {}, {}
+            for lname in routed:
+                if lname not in by_name:
+                    continue
+                k = order.index(lname)
+                cls = by_name[lname].get('class')
+                cu = by_name[lname]
+                cand = []
+                if cls == 'surface_top':
+                    cand = [(order[k + 1], (cu.get('diel_below') or {}).get('thickness_mm'))] if k + 1 < len(order) else []
+                elif cls == 'surface_bottom':
+                    cand = [(order[k - 1], (cu.get('diel_above') or {}).get('thickness_mm'))] if k > 0 else []
+                else:
+                    if k > 0:
+                        cand.append((order[k - 1], (cu.get('diel_above') or {}).get('thickness_mm')))
+                    if k + 1 < len(order):
+                        cand.append((order[k + 1], (cu.get('diel_below') or {}).get('thickness_mm')))
+                # #145 (B20 row 3): a neighbouring layer is a
+                # reference plane only if it actually carries a
+                # pour of the ground net -- a neighbouring SIGNAL
+                # layer is not a plane, however close it sits.
+                refs[lname] = [{'ref_layer': a, 'h_mm': h}
+                               for (a, h) in cand if h
+                               and gnd in (by_name[a].get('pour_nets') or [])]
+                # The rfcheck reference map (ctx['refs']) is the
+                # PHYSICAL plane: the first candidate that pours
+                # ANY net.  #145 row 3 still holds -- a layer with
+                # no pour is not a plane -- but a layer pouring a
+                # DIFFERENT net (+3V3 under B.Cu) is a real plane
+                # and exactly what GATE-12 must catch; filtering
+                # ctx refs to GND pours made GATE-12 unreachable
+                # for the case it exists for.  The corridor spec
+                # keeps the GND-only refs above.
+                refs_any[lname] = [{'ref_layer': a, 'h_mm': h}
+                                   for (a, h) in cand if h
+                                   and (by_name[a].get('pour_nets') or [])]
+            band = _tlcalc.band_of(entry.get('freq_hz') or 0)
+            if band not in self._BAND_TOP_HZ:
+                # #145 (B20 row 5): tlcalc's band contract says
+                # callers must REFUSE above 6 GHz (and for unknown
+                # bands) -- the old .get(band, 3e9) silently sized
+                # them against the 3 GHz limits
+                spec.setdefault('refused', {})[net] = (
+                    'frequency band %r is outside the validated '
+                    'range (max 6 GHz); refusing to size' % (band,))
+                continue
+            sized = (eng.get('nets') or {}).get(net) or {}
+            prim = (sized.get('per_layer') or {}).get(sized.get('primary_layer') or '') or {}
+            eps_eff = prim.get('eps_eff')
+            f_top = self._BAND_TOP_HZ.get(band, 3e9)
+            lam_top = _tlcalc.lambda_g_mm(eps_eff, f_top) if eps_eff else None
+            lam_f = _tlcalc.lambda_g_mm(eps_eff, entry['freq_hz']) if eps_eff and entry.get('freq_hz') else None
+            ceiling = self._BAND_CEILING_MM.get(band, 2.54)
+            pi = entry.get('pi') or {}
+            pi_refs = list(pi.get('radio') or []) + list(pi.get('antenna') or [])
+            spec['nets'][net] = {'gnd_net': gnd, 'ceiling_mm': ceiling,
+                                 'refs': refs, 'pi_refs': pi_refs}
+            layer_z0 = {}
+            # #237: every copper layer in the stackup, not only
+            # the layers the sizing pass solved widths for (the
+            # marking's candidate layers). GATE-13 skipped any
+            # segment on an unsolved layer, so a net detouring
+            # there at the primary width was never band-checked
+            # -- the same width is a different impedance as
+            # stripline. The model builder is shared with the
+            # solver (_eng_layer_model), so an unsolved layer's
+            # model cannot drift from the solved ones.
+            for lname in by_name:
+                lm = self._eng_layer_model(entry, by_name[lname],
+                                            len(copper))
+                if lm.get('fn'):
+                    layer_z0[lname] = lm['fn']
+            ctxs[net] = {
+                'band': band, 'freq_hz': entry.get('freq_hz'),
+                'stub_limit_mm': (lam_top / 20.0) if lam_top else None,
+                'return_ceiling_mm': ceiling,
+                'width_mm': sized.get('width_mm'),
+                'w_over_lambda_g': (round(sized['width_mm'] / lam_f, 4)
+                                    if lam_f and sized.get('width_mm') else None),
+                'est_loss_db': (round(prim['loss_db_per_mm'] * (info.get('length_mm') or 0.0), 3)
+                                if prim.get('loss_db_per_mm') is not None else None),
+                'length_mm': round(info.get('length_mm') or 0.0, 2),
+                'finish': su.get('copper_finish'), 'eps_eff': eps_eff,
+                'gnd_net': gnd, 'gnd_declared': entry.get('gnd_net'),
+                # #145 (B20 row 6): the user's loss budget reaches
+                # rfcheck (it read ctx['loss_budget_db'] all along;
+                # the pipeline never passed it)
+                'loss_budget_db': entry.get('loss_budget_db'),
+                'refs': {ln: {'ref_layer': rl[0]['ref_layer'],
+                              'pour_nets': by_name[rl[0]['ref_layer']].get('pour_nets') or []}
+                         for ln, rl in refs_any.items() if rl},
+                # #67 tol_pct band (rfcheck GATE-13): the target,
+                # the tolerance (marking's own, else the markings
+                # default) and the per-layer stackup models.
+                'z0_ohm': entry.get('z0_ohm'),
+                'tol_pct': entry.get('tol_pct') or
+                    (_markings.DEFAULT_TOL_PCT if _markings else 10.0),
+                'layer_z0': layer_z0}
+        return spec, ctxs
+
+    def _eng_gate_try(self, cmd, args, label, extra_ok=None):
+        """Run a worker command on a copy of the current board and adopt
+        the copy only if the TREATMENT key does not regress (and an
+        optional extra predicate on the after-gate holds). The
+        treatment key is _accept_key without its cost tail -- see _treatment_key (#133)."""
+        before = self.last_gate if self.last_gate is not None else self.tool_gate()
+        priced = cmd not in _GROWS_POUR
+        kb = _treatment_key(before, priced)
+        outp = self._out(label)
+        shutil.copy(self.current, outp)
+        r = self._worker(cmd, '--board', outp, *args)
+        adopted = False
+        if os.path.exists(outp):
+            prev = self.current
+            self.current = outp
+            after = self.tool_gate()
+            ka = _treatment_key(after, priced)
+            # #134 (B9): DOMINANCE, not lexicographic order -- a
+            # treatment is adopted only if it is no worse in EVERY
+            # component of the treatment key.  The old
+            # lexicographic comparison adopted a treatment that
+            # removed one fault while adding unconnected items,
+            # and no later stage could recover them (the N17
+            # pattern, cf. #58).
+            dominated = all(a <= b for a, b in zip(ka, kb))
+            bad = not dominated or (extra_ok is not None and not extra_ok(before, after))
+            if bad:
+                self.current = prev
+                self.last_gate = before
+                r = dict(r)
+                r['status'] = ('reverted_dominance'
+                               if dominated is False and ka <= kb
+                               else 'reverted_faults')
+            else:
+                self.last_gate = after
+                adopted = True
+                if _accept_key(after) > _accept_key(before):
+                    # v1.11.5 (#133): adopted on the treatment key
+                    # although the FULL key regressed -- that
+                    # regression is the stripped cost tail alone,
+                    # recorded distinctly as 'reverted_cost' (what
+                    # the pre-fix full-key gate would have done),
+                    # never conflated with a fault rejection.
+                    r = dict(r); r['full_key_status'] = 'reverted_cost'
+        r = dict(r); r['adopted'] = adopted
+        return r
+
+    def tool_rf_treatments(self):
+        # #67 Step 2 treatments: return-path vias for every marked net,
+        # then GCPW ground-tying fences for coplanar nets that asked.
+        # Each command is admitted as a unit through the gate.
+        eng = getattr(self, '_eng', None)
+        if not isinstance(eng, dict) or eng.get('error') or _rfcheck is None:
+            return {'status': 'skipped'}
+        entries = eng.get('entries') or {}
+        if not entries:
+            return {'status': 'no_markings'}
+        spec, ctxs = self._eng_rf_spec(self.current)
+        out = {'status': 'ok'}
+        vspec = {'nets': {n: {'gnd_net': ctxs[n].get('gnd_net') or 'GND',
+                              'ceiling_mm': ctxs[n]['return_ceiling_mm']}
+                          for n in spec['nets']}}
+        p = os.path.join(self.workdir, 'rf_vias_spec.json')
+        with open(p, 'w') as fh:
+            json.dump(vspec, fh)
+        r = self._eng_gate_try('rf_vias', ['--spec', p], 'rf_vias')
+        out['return_vias'] = r
+        self._record('rf_vias', {'placed': len(r.get('placed') or []),
+                                 'unplaced': r.get('unplaced'),
+                                 'adopted': r.get('adopted')})
+        self.log('rf_vias: %d placed, %d unplaced, adopted=%s'
+                 % (len(r.get('placed') or []), len(r.get('unplaced') or []), r.get('adopted')))
+        fence_nets = {}
+        for n, e in entries.items():
+            if e.get('model') == 'coplanar' and e.get('fence') and ctxs.get(n, {}).get('eps_eff'):
+                band = ctxs[n]['band']
+                lam = _tlcalc.lambda_g_mm(ctxs[n]['eps_eff'], self._BAND_TOP_HZ.get(band, 3e9))
+                if lam:
+                    fence_nets[n] = {'gnd_net': ctxs[n].get('gnd_net') or 'GND',
+                                     'pitch_mm': round(lam / (10.0 if band == 'HIGH' else 20.0), 3),
+                                     'gap_mm': e.get('gap_mm')}
+        if fence_nets:
+            p = os.path.join(self.workdir, 'rf_fence_spec.json')
+            with open(p, 'w') as fh:
+                json.dump({'nets': fence_nets}, fh)
+            r = self._eng_gate_try('rf_fence', ['--spec', p], 'rf_fence')
+            out['fence'] = r
+            self._record('rf_fence', {'placed': len(r.get('placed') or []),
+                                      'adopted': r.get('adopted')})
+            self.log('rf_fence: %d placed, adopted=%s' % (len(r.get('placed') or []), r.get('adopted')))
+        return out
+
+    def tool_smooth_marked(self):
+        # #67 Step 2 smoothing: one net per gated call; a net is kept
+        # only if the acceptance key AND the clearance class both hold.
+        eng = getattr(self, '_eng', None)
+        if not isinstance(eng, dict) or eng.get('error'):
+            return {'status': 'skipped'}
+        entries = eng.get('entries') or {}
+        targets = [n for n, e in entries.items() if e.get('smooth')]
+        if not targets:
+            return {'status': 'no_marked_smooth'}
+        agg = {'status': 'ok', 'per_net': {}}
+        for net in targets:
+            def _clr_ok(b4, af):
+                return ((af.get('classes') or {}).get('clearance', 0)
+                        <= (b4.get('classes') or {}).get('clearance', 0))
+            r = self._eng_gate_try('smooth', ['--net', net], 'smooth', extra_ok=_clr_ok)
+            agg['per_net'][net] = r
+            self._record('rf_smooth', {'net': net,
+                                       'smoothed': len(r.get('smoothed') or []),
+                                       'skipped': len(r.get('skipped') or []),
+                                       'adopted': r.get('adopted')})
+            self.log('smooth[%s]: %d joints, adopted=%s'
+                     % (net, len(r.get('smoothed') or []), r.get('adopted')))
+        return agg
+
+    def tool_placement_audit(self):
+        # #42: pre-routing placement audit + library-rule
+        # materialisation.  Runs on the working copy after strip,
+        # before any route pass.  The audit never moves a part; it
+        # reports placement facts.  v1.11.5 (#132): REPORT-ONLY by
+        # default -- library rule-area zones are written (through
+        # the gate, with provenance in the ledger) and first_nets
+        # advice for RF-class parts is contributed ONLY when a
+        # markings sidecar exists or placement_audit == 'apply'.
+        if _placement_audit is None or _library_rules is None:
+            return {'status': 'unavailable'}
+        if not self.cfg.get('placement_audit', True):
+            return {'status': 'disabled'}
+        facts = self._worker('auditgeom', '--board', self.current) or {}
+        libs = {}
+        try:
+            libs = _library_rules.load_library_rules(self.board_path)
+        except Exception as e:
+            self.log('placement audit: library tables unreadable: %s' % e)
+        library = {}
+        for fp in facts.get('footprints') or []:
+            fpid = fp.get('fpid')
+            if not fpid or fpid in library:
+                continue
+            p = _library_rules.library_footprint_path(libs, fpid)
+            if p:
+                try:
+                    library[fpid] = _library_rules.parse_footprint_rules(open(p, encoding='utf-8').read())  # v1.11.5 (#132): utf-8, as the tables
+                except Exception:
+                    library[fpid] = None
+            else:
+                library[fpid] = None
+        rep = _placement_audit.audit(facts, library)
+        rep['status'] = 'ok'
+        self._audit = rep
+        # v1.11.5 (#132): REPORT-ONLY by default. The audit runs on
+        # every board and its report is always recorded, but writing
+        # zones into the base and reordering first_nets are side
+        # effects an unmarked board never asked for: they apply only
+        # when a markings sidecar exists for the board, or the
+        # placement_audit setting explicitly says 'apply'.
+        apply = (self.cfg.get('placement_audit') == 'apply')
+        if not apply and _markings is not None                 and self.cfg.get('engineered_nets', True):
+            # #203: sidecar PRESENCE alone must not apply -- with
+            # the engineered_nets switch off the audit stays
+            # report-only on local runs, exactly as on backend
+            # runs (where the gated upload means no sidecar is
+            # present).  The explicit placement_audit == 'apply'
+            # opt-in above stays independent of the switch.
+            try:
+                apply = _markings.load_markings(self.board_path) is not None
+            except Exception:
+                apply = False
+        self._audit_apply = bool(apply)
+        rep['applied'] = self._audit_apply
+        rep['materialised'] = []
+        if rep.get('materialise') and self._audit_apply:
+            p = os.path.join(self.workdir, 'audit_zones.json')
+            with open(p, 'w') as fh:
+                json.dump(rep['materialise'], fh)
+            # Through the gate, like every other board mutation: the
+            # zones land on a candidate and are adopted only if the
+            # acceptance key does not regress.
+            r = self._eng_gate_try('audit_zones', ['--spec', p], 'audit_zones')
+            if r.get('adopted'):
+                rep['materialised'] = r.get('added') or []
+                for m in rep['materialise']:
+                    self._record('placement_materialise',
+                                 {'ref': m['ref'], 'provenance': m['provenance'],
+                                  'layers': m['layers'], 'keepout': m['keepout']})
+                self.log('placement audit: materialised %d library rule zones (gate-adopted)'
+                         % len(rep['materialised']))
+            else:
+                self.log('placement audit: zone materialisation reverted by the gate (%s)'
+                         % r.get('status'))
+        elif rep.get('materialise'):
+            self.log('placement audit: %d library rule zones reported only '
+                     '(no markings, placement_audit not "apply")' % len(rep['materialise']))
+        bad = sum(1 for it in rep['footprints'].values()
+                  for c in it['checks'] if c.get('ok') is False
+                  or c['kind'] == 'keepout_intrusion')
+        self._record('placement_audit',
+                     {'footprints': len(rep['footprints']),
+                      'failed_checks': bad,
+                      'applied': self._audit_apply,
+                      'gaps': [g['ref'] for g in rep['gaps']],
+                      'first_nets_extra': rep['first_nets_extra']})
+        self.log('placement audit: %d footprints, %d failed checks, %d library gaps'
+                 % (len(rep['footprints']), bad, len(rep['gaps'])))
+        return rep
+
+    def _eng_layer_delay_info(self):
+        su = self._worker('stackup', '--board', self.current)
+        layers = {}
+        for c in ((su or {}).get('copper') or []):
+            cls = c.get('class')
+            diel = (c.get('diel_below') if cls != 'surface_bottom'
+                    else c.get('diel_above')) or c.get('diel_above') or c.get('diel_below') or {}
+            # #152 (B23): key by the BOARD's layer name, as #84 did
+            # for the power stage -- routed segments carry board
+            # names, so canonical keys silently missed renamed
+            # layers and member_stats fell back to er 4.5 stripline.
+            layers[c.get('board_name') or c['name']] = {'class': cls,
+                                 'er': diel.get('er') or 4.5,
+                                 'h_mm': diel.get('thickness_mm') or 0.2,
+                                 'thickness_mm': c.get('thickness_mm') or 0.035}
+        return layers
+
+    def _eng_member_stats(self, nets, layers):
+        facts = self._worker('powergeom', '--board', self.current,
+                             '--nets', ','.join(nets)) or {}
+        out = {}
+        for net in nets:
+            segs = []
+            for t in (facts.get(net) or {}).get('tracks', []):
+                if t.get('arc'):
+                    segs.append({'layer': t['layer'], 'length_mm': t['length_mm'],
+                                 'width_mm': t['w']})
+                else:
+                    import math as _m
+                    segs.append({'layer': t['layer'],
+                                 'length_mm': _m.hypot(t['x2'] - t['x1'], t['y2'] - t['y1']),
+                                 'width_mm': t['w']})
+            out[net] = _lengthmatch.member_stats(segs, layers)
+        return out
+
+    def tool_length_match(self):
+        # #69: length-matched groups -- evaluate, meander the short
+        # members through the exact-checker gate, re-evaluate, and
+        # report per member with shortfalls stated.
+        if _lengthmatch is None:
+            return {'status': 'unavailable'}
+        try:
+            mk = _markings.load_markings(self.board_path)
+        except Exception as e:
+            return {'status': 'markings_error', 'error': str(e)}
+        if mk is None or not mk.length_groups:
+            return {'status': 'no_length_groups'}
+        layers = self._eng_layer_delay_info()
+        diff_by_name = {p['name']: p for p in mk.differential}
+        groups = []
+        for entry in mk.length_groups:
+            nets = entry.get('nets')
+            if not nets and entry.get('pair'):
+                pair = diff_by_name.get(entry['pair'])
+                if pair is None:
+                    groups.append({'name': entry['name'], 'error':
+                                   'pair %r not in differential markings' % entry['pair']})
+                    continue
+                nets = pair['nets']
+            stats = self._eng_member_stats(nets, layers)
+            ev = _lengthmatch.evaluate_group(entry, stats)
+            ev['assumptions'] = [
+                'delay from geometry + stackup eps_eff (microstrip form on '
+                'surface layers, eps_r on inner layers); no field solver',
+                'meander legs are spaced >= max(3W, 3H_diel, 2*clr + 0.2) '
+                'against self-coupling (H_diel = dielectric to the nearest '
+                'pour plane, 0 when no stackup/pour); residual coupling '
+                'beyond the spacing rule is not modelled',
+                'via barrel length is not counted in member length']
+            for net, m in ev['members'].items():
+                if m['within_tolerance']:
+                    continue
+                # #99: the need comes from whichever criteria
+                # actually FAIL.  #152 (B23): it now aims at the
+                # CENTRE of the tolerance band (lengthmatch.
+                # meander_need), not the edge -- edge-aimed tuning
+                # could round to just outside the band.
+                st = stats[net]
+                rate = (st['delay_ps'] / st['length_mm']) if st['length_mm'] else 6.0
+                need = _lengthmatch.meander_need(m, entry, rate)
+                if need is None or need <= 0:
+                    continue
+                r = self._eng_gate_try('meander', ['--net', net, '--add-mm', '%.3f' % need],
+                                       'meander')
+                if r.get('added_mm') == 0:
+                    # a no-op meander (the worker found no legal
+                    # site) is not an adoption, whatever the gate
+                    # said about the unchanged board (#69 closure)
+                    r = dict(r); r['adopted'] = False
+                m['meander'] = r
+                self._record('length_meander', {'group': entry['name'], 'net': net,
+                                                'requested_mm': round(need, 3),
+                                                'adopted': r.get('adopted')})
+                self.log('meander[%s/%s]: +%.2f mm requested, adopted=%s'
+                         % (entry['name'], net, need, r.get('adopted')))
+            stats2 = self._eng_member_stats(nets, layers)
+            ev['after'] = _lengthmatch.evaluate_group(entry, stats2)['members']
+            for net, m in ev['members'].items():
+                m['after'] = ev['after'].get(net)
+                if m['after'] and not m['after']['within_tolerance']:
+                    m['failed'] = True
+                    m['shortfall_mm'] = m['after']['delta_mm']
+                    m['shortfall_ps'] = m['after']['delta_ps']
+            groups.append(ev)
+        self._eng_length_plan = {'groups': groups}
+        self._record('length_match', {'groups': [g['name'] for g in groups]})
+        return {'status': 'ok', 'groups': len(groups)}
+
+    def _eng_power_netlist(self):
+        # #68 Step 2: the schematic netlist joins the run inputs.
+        # Order: explicit config path, a sibling <board>.net export,
+        # then kicad-cli export from a sibling .kicad_sch.  Returns a
+        # path or None (the power stage then reports unavailable --
+        # it never guesses a tree).
+        p = self.cfg.get('power_netlist')
+        if p and os.path.exists(p):
+            return p
+        net = naming.project_sidecar_path(self.board_path, '.net')
+        if os.path.exists(net):
+            return net
+        sch = naming.project_sidecar_path(self.board_path, '.kicad_sch')
+        cli = shutil.which('kicad-cli')
+        if os.path.exists(sch) and cli:
+            out = os.path.join(self.workdir, 'power_netlist.net')
+            try:
+                subprocess.run([cli, 'sch', 'export', 'netlist', '--format',
+                                'kicadsexpr', '-o', out, sch],
+                               capture_output=True, timeout=180)
+            except Exception as e:
+                self.log('power: netlist export failed: %s' % e)
+                return None
+            if os.path.exists(out):
+                return out
+        return None
+
+    def tool_power(self):
+        # #68 Step 2: per-segment WCCA sizing on the routed board.
+        # Plan first (pure), then widen-only + via arrays, each
+        # admitted through the exact checker like every other
+        # engineered stage; the plan is kept for the report.
+        if _powertree is None or _powerplan is None:
+            return {'status': 'unavailable'}
+        try:
+            mk = _markings.load_markings(self.board_path)
+        except Exception as e:
+            return {'status': 'markings_error', 'error': str(e)}
+        if mk is None or not mk.power:
+            return {'status': 'no_power_markings'}
+        marked_nets = [e.get('net') for e in mk.power]
+        netlist = self._eng_power_netlist()
+        if netlist is None:
+            self._eng_power_plan = {'status': 'netlist_unavailable',
+                                    'marked_nets': marked_nets,
+                                    'note': 'no schematic netlist found beside '
+                                            'the board and kicad-cli export '
+                                            'unavailable; power analysis skipped'}
+            self._record('power', {'status': 'netlist_unavailable'})
+            return self._eng_power_plan
+        try:
+            parsed = _powertree.parse_netlist(open(netlist).read())
+            entries = mk.power
+            resolutions = []
+            if _kbclient is not None and any(
+                    'kb' in s for e in entries
+                    for s in (e.get('loads') or {}).values()):
+                cache_path = self.cfg.get('kb_cache') or (
+                    os.path.splitext(self.board_path)[0] + '.ai-router-kb-cache.json')
+                cache = _kbclient.KbCache(cache_path)
+                kb = None
+                if self.cfg.get('kb_endpoint'):
+                    try:
+                        kb = _kbclient.HttpKb(self.cfg['kb_endpoint'])
+                    except Exception as e:
+                        self.log('power: KB endpoint unusable: %s' % e)
+                entries, resolutions = _kbclient.resolve_loads(entries, cache, kb)
+            tree = _powertree.compute_currents(
+                _powertree.build_tree(parsed, entries))
+        except Exception as e:
+            self._eng_power_plan = {'status': 'tree_failed', 'error': str(e),
+                                    'marked_nets': marked_nets}
+            self._record('power', {'status': 'tree_failed', 'error': str(e)})
+            return self._eng_power_plan
+        su = self._worker('stackup', '--board', self.current)
+        if not (su or {}).get('copper'):
+            # #136 (B11): the board file carries no stackup -- say
+            # so and skip, instead of sizing against an empty layer
+            # set and dying downstream with KeyError 'F.Cu'.
+            self._eng_power_plan = {
+                'status': 'needs_stackup',
+                'marked_nets': marked_nets,
+                'note': 'board file carries no stackup (worker '
+                        'reasons: %s); power sizing skipped rather '
+                        'than sized against an invented stackup'
+                        % ((su or {}).get('reasons') or 'no copper layers')}
+            self._record('power', {'status': 'needs_stackup'})
+            return self._eng_power_plan
+        layers = {}
+        cu_total = 0.0
+        for c in ((su or {}).get('copper') or []):
+            t = c.get('thickness_mm') or 0.035
+            # #84: key by the BOARD's layer name -- cmd_powergeom
+            # facts (and _build_graph's pad attachment) use board
+            # names, so canonical keys (In1.Cu for a layer the board
+            # calls GND) silently detached every pad on that layer.
+            layers[c.get('board_name') or c['name']] = {'type': 'copper', 'thickness_mm': t}
+            cu_total += t
+        bt = (su or {}).get('board_thickness_mm') or 0.0
+        if bt > cu_total:
+            layers['__dielectric__'] = {'type': 'dielectric',
+                                        'thickness_mm': bt - cu_total}
+        corners = dict(_wcca.DEFAULT_CORNERS)
+        corners.update(mk.power_corners())
+        nets_wanted = sorted(set(tree['rails']) | {tree['return_net']})
+        facts = self._worker('powergeom', '--board', self.current,
+                             '--nets', ','.join(nets_wanted)) or {}
+        entries_by_net = {e['net']: e for e in entries}
+        plan = _powerplan.plan_power(tree, parsed, facts, layers, corners,
+                                     entries_by_net)
+        plan['status'] = 'ok'
+        plan['netlist'] = os.path.basename(netlist)
+        if resolutions:
+            plan['kb_resolutions'] = resolutions
+        self._eng_power_plan = plan
+        applied = {}
+        if plan.get('widen'):
+            p = os.path.join(self.workdir, 'power_widen.json')
+            with open(p, 'w') as fh:
+                json.dump(plan['widen'], fh)
+            r = self._eng_gate_try('power_widen', ['--spec', p], 'power_widen')
+            applied['widen'] = r
+            self._record('power_widen', {'applied': len(r.get('applied') or []),
+                                         'adopted': r.get('adopted')})
+            self.log('power_widen: %d applied, adopted=%s'
+                     % (len(r.get('applied') or []), r.get('adopted')))
+        if plan.get('via_adds'):
+            p = os.path.join(self.workdir, 'power_vias.json')
+            with open(p, 'w') as fh:
+                json.dump(plan['via_adds'], fh)
+            r = self._eng_gate_try('power_vias', ['--spec', p], 'power_vias')
+            applied['vias'] = r
+            self._record('power_vias', {'placed': len(r.get('placed') or []),
+                                        'adopted': r.get('adopted')})
+            self.log('power_vias: %d placed, adopted=%s'
+                     % (len(r.get('placed') or []), r.get('adopted')))
+        plan['applied'] = applied
+        # #136 (B11): the plan was stored before the gates ran --
+        # mark every widened segment with its gate outcome so the
+        # report shows adopted vs reverted per segment, not only
+        # in aggregate under 'applied'.
+        _outcome = ('adopted' if (applied.get('widen') or {}).get('adopted')
+                    else 'reverted')
+        for _net, _uuids in (plan.get('widen') or {}).items():
+            for _seg in (plan['rails'].get(_net) or {}).get('segments', []):
+                if _seg.get('uuid') in _uuids:
+                    _seg['widen_outcome'] = _outcome
+        self._record('power', {'status': 'ok',
+                               'rails': sorted(plan['rails']),
+                               'widen_segments': sum(len(v) for v in plan['widen'].values()),
+                               'via_adds': len(plan['via_adds'])})
+        return {'status': 'ok', 'applied': applied}
+
+    @staticmethod
+    def _pad_shape_items(p):
+        """hvdomains items for one pad's REAL shape (#146 (B21)).
+        Facts exported before the SDF fields existed fall back to
+        the old inscribed disc.  Rects become their four edges
+        (corner radius ignored -- the rect overstates the copper,
+        the safe direction for a minimum-gap check); ovals become
+        their capsule spine."""
+        import math
+        kind = p.get('skind')
+        if not kind:
+            return [('disc', p['x'], p['y'], max(p['w'], p['h']) / 2.0)]
+        x, y, sx, sy, rot = p['x'], p['y'], p['sx'], p['sy'], p.get('rot', 0.0)
+        if kind == 'disc':
+            return [('disc', x, y, sx)]
+        if kind == 'oval':
+            r = min(sx, sy)
+            d = abs(sx - sy)
+            if sx >= sy:
+                ux, uy = math.cos(rot), math.sin(rot)
+            else:
+                ux, uy = -math.sin(rot), math.cos(rot)
+            return [('seg', x - d * ux, y - d * uy,
+                     x + d * ux, y + d * uy, r)]
+        cs = []
+        for (lx, ly) in ((sx, sy), (sx, -sy), (-sx, -sy), (-sx, sy)):
+            cs.append((x + lx * math.cos(rot) - ly * math.sin(rot),
+                       y + lx * math.sin(rot) + ly * math.cos(rot)))
+        return [('seg', cs[i][0], cs[i][1], cs[(i + 1) % 4][0],
+                 cs[(i + 1) % 4][1], 0.0) for i in range(4)]
+
+    def _hv_items(self, facts, net, layer, zones=True):
+        """Copper items of one net on one layer, hvdomains shapes."""
+        items, filled = [], []
+        nf = facts.get('nets', {}).get(net)
+        if not nf:
+            return items, filled
+        for t in nf.get('tracks', []):
+            if t['layer'] == layer:
+                items.append(('seg', t['x1'], t['y1'], t['x2'], t['y2'],
+                              t['w'] / 2.0))
+        for p in nf.get('pads', []):
+            if layer in (p.get('layers') or []):
+                items += self._pad_shape_items(p)
+        for v in nf.get('vias', []):
+            items.append(('disc', v['x'], v['y'], v['d'] / 2.0))
+        for z in nf.get('zones', []) if zones else ():
+            if z['layer'] == layer:
+                pts = [tuple(q) for q in z['pts']]
+                filled.append(pts)
+                for i in range(len(pts)):
+                    x1, y1 = pts[i]
+                    x2, y2 = pts[(i + 1) % len(pts)]
+                    items.append(('seg', x1, y1, x2, y2, 0.0))
+        return items, filled
+
+    def _hv_pad_items(self, facts, net, layer):
+        """Pad geometry of one net on one layer (terminations,
+        for the #127 A6/A7 rule; real shapes since #146)."""
+        nf = facts.get('nets', {}).get(net)
+        if not nf:
+            return []
+        out = []
+        for p in nf.get('pads', []):
+            if layer in (p.get('layers') or []):
+                out += self._pad_shape_items(p)
+        return out
+
+    def _hv_foreign(self, facts, layer, skip):
+        """Copper of every net outside `skip` on one layer, for
+        hvdomains.creepage: each pour is one piece, the rest singly."""
+        out = []
+        for net, nf in facts.get('nets', {}).items():
+            if net in skip:
+                continue
+            loose, _f = self._hv_items(facts, net, layer, zones=False)
+            out += [(net, [it], None) for it in loose]
+            for z in nf.get('zones', []):
+                if z['layer'] == layer:
+                    its, poly = self._hv_items({'nets': {net: {'zones': [z]}}}, net, layer)
+                    out.append((net, its, poly[0]))
+        return out
+
+    def tool_hv_domains(self):
+        """#70: per domain pair, required (IPC-2221B Table 6-1) vs
+        measured clearance and surface creepage, with the limiting
+        geometry located.  Report-only: never moves copper."""
+        if _hvdomains is None:
+            return None
+        try:
+            mk = _markings.load_markings(self.board_path)
+        except Exception as e:
+            return {'error': 'markings_error: %s' % e}
+        if mk is None or not mk.hv_domains:
+            return None
+        H = _hvdomains
+        facts = self._worker('hvgeom', '--board', self.current)
+        if not facts:
+            return {'error': 'hvgeom_failed'}
+        layers = facts.get('layers') or []
+        if not layers:
+            return {'error': 'no_copper_layers'}
+        surface = {layers[0], layers[-1]}
+        outline = [tuple(p) for p in (facts.get('outline') or [])]
+        cutouts = [[tuple(p) for p in c]
+                   for c in (facts.get('cutouts') or [])]
+        doms = mk.hv_domains
+        # #146 (B21): verify every declared net exists -- a
+        # mistyped name used to pass silently with zero pairs.
+        all_nets = set(facts.get('nets', {}))
+        missing_nets = [{'domain': d['name'], 'net': n}
+                        for d in doms for n in d['nets']
+                        if n not in all_nets]
+        # #146 (B21): copper outside every declared domain is a
+        # domain too -- the implicit rest-of-board at 0 V.  Without
+        # it, declaring just the HV net (the natural minimal
+        # marking) checked nothing at all.
+        declared = {n for d in doms for n in d['nets']}
+        rest_nets = sorted(all_nets - declared)
+        doms_ext = list(doms)
+        if rest_nets:
+            doms_ext.append({'name': '(rest of board)', 'nets': rest_nets,
+                             'voltage_v': 0.0, 'peak_v': 0.0,
+                             'coating': 'uncoated', 'altitude_m': 0,
+                             'implicit': True})
+        items, filled = {}, {}
+        for layer in layers:
+            for net in facts.get('nets', {}):
+                items[(net, layer)], filled[(net, layer)] = self._hv_items(facts, net, layer)
+        pairs = []
+        for i in range(len(doms_ext)):
+            for j in range(i + 1, len(doms_ext)):
+                da, db = doms_ext[i], doms_ext[j]
+                dv = H.pair_delta_v(da, db)  # #323: AC peaks add
+                pair = {'a': da['name'], 'b': db['name'],
+                        'delta_v': dv, 'layers': [], 'violations': []}
+                if dv <= 0:
+                    pair['note'] = ('same declared potential; no spacing '
+                                    'requirement')
+                    pairs.append(pair)
+                    continue
+                for layer in layers:
+                    surf = layer in surface
+                    ia = [it for n in da['nets']
+                          for it in items.get((n, layer), [])]
+                    ib = [it for n in db['nets']
+                          for it in items.get((n, layer), [])]
+                    if not ia or not ib:
+                        continue
+                    gap, pa, pb = H.min_clearance(ia, ib)
+                    # #127 (B1): a termination (pad) is judged by
+                    # the A6/A7 column alongside the conductor
+                    # column (pads are openings in solder mask --
+                    # never B4).  #323: that holds for EVERY pad,
+                    # not only when a pad is the pair's nearest
+                    # point, so the closest pad gets its own check
+                    # and the tighter of the two is reported.
+                    pad_near, pads_a, pads_b = None, [], []
+                    if surf:
+                        pads_a = [it for n in da['nets'] for it in
+                                  self._hv_pad_items(facts, n, layer)]
+                        pads_b = [it for n in db['nets'] for it in
+                                  self._hv_pad_items(facts, n, layer)]
+                        cand = []
+                        if pads_a:
+                            cand.append(H.min_clearance(pads_a, ib))
+                        if pads_b:
+                            cand.append(H.min_clearance(ia, pads_b))
+                        if cand:
+                            pad_near = min(cand, key=lambda r: r[0])
+                    # #200: the shared symmetric primitive --
+                    # both sides evaluated, the larger governs
+                    # (identical semantics to the open-coded pair
+                    # this replaces; the materialise paths now
+                    # use the same primitive via
+                    # _hv_worst_pair_req_mm).
+                    req, col, cond_col = H.pair_required_symmetric_mm(
+                        dv, surf, da, db, False)
+                    preq, pcol = req, col
+                    if pad_near is not None:
+                        preq, pcol, _ = H.pair_required_symmetric_mm(
+                            dv, surf, da, db, True)
+                    # Tier 1 explicit overrides (#70 follow-up):
+                    # a declared min_clearance_mm /
+                    # min_creepage_mm on EITHER side governs its
+                    # comparison in place of the table value --
+                    # the override is the design's own IEC
+                    # 62368-1/60664-1 determination.  Creepage
+                    # never requires less than the (possibly
+                    # overridden) clearance in this single-table
+                    # model.
+                    clr_ov = max([v for v in (da.get('min_clearance_mm'),
+                                              db.get('min_clearance_mm'))
+                                  if v], default=None)
+                    crp_ov = max([v for v in (da.get('min_creepage_mm'),
+                                              db.get('min_creepage_mm'))
+                                  if v], default=None)
+                    if clr_ov is not None:
+                        req, col = clr_ov, 'explicit override'
+                        preq, pcol = req, col
+                    # #236: the spec comment above is explicit
+                    # -- creepage never requires less than the
+                    # (possibly overridden) clearance -- so a
+                    # smaller creepage override is floored at
+                    # req, not substituted for it.
+                    req_crp = max(crp_ov, req) if crp_ov is not None else req
+                    preq_crp = max(crp_ov, preq) if crp_ov is not None else preq
+                    pad_first = pad_near is not None and pad_near[0] <= gap + 1e-9
+                    faults = []
+                    if gap < req - 1e-9 and not (pad_first and preq > req):
+                        faults.append((req, gap, pa, pb, pad_first))
+                    if preq > req and pad_near[0] < preq - 1e-9:
+                        faults.append((preq,) + tuple(pad_near) + (True,))
+                    # the entry shows whichever has less room to spare
+                    term = pad_first or (pad_near is not None and
+                                         pad_near[0] - preq < gap - req)
+                    all_gap = gap
+                    if term:
+                        (gap, pa, pb), req, col = pad_near, preq, pcol
+                    entry = {'layer': layer, 'column': col,
+                             'conductor_column': cond_col,
+                             'termination': term,
+                             'required_mm': round(req, 3),
+                             'creepage_required_mm': round(preq_crp if term else req_crp, 3),
+                             'closest_copper_mm': round(all_gap, 3),
+                             'requirement_source':
+                                 'explicit override' if (clr_ov is not None
+                                                         or crp_ov is not None)
+                                 else 'IPC-2221B Table 6-1'}
+                    if dv > 500:
+                        # #128 (B2): disclose the whole-voltage
+                        # reading alongside the primary one
+                        alt = H.pair_required_alt_symmetric_mm(
+                            dv, surf, da, db, term)
+                        entry['required_mm_whole_voltage_reading'] = round(alt, 3)
+                    entry['clearance_mm'] = round(gap, 3)
+                    entry['clearance_at'] = [round(pa[0], 2),
+                                             round(pa[1], 2)]
+                    for freq, fgap, fa, _fb, fpad in faults:
+                        pair['violations'].append(
+                            {'kind': 'clearance', 'layer': layer,
+                             'required_mm': round(freq, 3),
+                             'actual_mm': round(fgap, 3),
+                             'termination': fpad,
+                             'at': [round(fa[0], 2), round(fa[1], 2)]})
+                    if surf:
+                        na, nb = set(da['nets']), set(db['nets'])
+                        foreign = self._hv_foreign(facts, layer, na | nb)
+                        inside = [z for n in na | nb for z in filled.get((n, layer), [])]
+                        res = H.creepage(ia, ib, foreign, outline, cutouts,
+                                         req_crp, inside)
+                        shown, cfaults = (res, req_crp), []
+                        if res['status'] == 'violation':
+                            cfaults.append((req_crp, res, False, None))
+                        # #323: the pads' own path against the pads' own
+                        # requirement.  Copper is a free bridge, so the
+                        # pad's own domain leaves its other copper out: a
+                        # path along its own track is a track-to-copper
+                        # path and is judged by the conductor column.
+                        if (preq_crp > req_crp
+                                and not (res['at_least'] or 0.0) >= preq_crp - 1e-9):
+                            runs = [H.creepage(p, o, foreign, outline, cutouts, preq_crp, inside)
+                                    for p, o in ((pads_a, ib), (pads_b, ia)) if p]
+                            rank = {'violation': 0, 'not_verified': 1, 'ok': 2}
+                            pres = min(runs, key=lambda r: (rank[r['status']], r['at_least'] or 0.0))
+                            if pres['status'] == 'violation':
+                                if cfaults and pres['at_least'] <= res['at_least'] + 1e-9:
+                                    cfaults = []  # the pad IS the nearest copper
+                                cfaults.insert(0, (preq_crp, pres, True, pad_near[1]))
+                            if pres['status'] != 'ok':
+                                shown = (pres, preq_crp)
+                        got, entry['creepage_required_mm'] = shown[0], round(max(shown[1], req_crp), 3)
+                        if term and got is res:
+                            entry['creepage_required_mm'] = round(preq_crp, 3)
+                        # #146 (B21): unmeasurable is NOT a pass
+                        entry['creepage_status'] = 'violation' if cfaults else got['status']
+                        entry['creepage_mm'] = None if got['mm'] is None else round(got['mm'], 2)
+                        if got['at_least'] is not None:
+                            entry['creepage_at_least_mm'] = round(got['at_least'], 3)
+                        if got['pitch']:
+                            entry['creepage_pitch_mm'] = got['pitch']
+                        for creq, cres, cpad, cat in cfaults:
+                            pair['violations'].append(
+                                {'kind': 'creepage', 'layer': layer,
+                                 'required_mm': round(creq, 3),
+                                 'actual_mm': round(cres['mm'], 2),
+                                 # how much shorter the grid's path could
+                                 # really be; 0 where it is exact
+                                 'pitch_margin_mm': round(cres['mm'] - cres['at_least'], 3),
+                                 'termination': cpad,
+                                 'at': ([round(cat[0], 2), round(cat[1], 2)]
+                                        if cat else entry['clearance_at'])})
+                    pair['layers'].append(entry)
+                if pair['delta_v'] > 0 and not pair['layers']:
+                    pair['note'] = ('no copper found for one or both '
+                                    'domains on any layer -- check '
+                                    'the net names')
+                pairs.append(pair)
+        rep = {
+            'standard': 'IPC-2221B Table 6-1 (single spacing table '
+                        'applied to both clearance and creepage); '
+                        'above-500 V reading: 500 V band value + '
+                        'excess x column rate (para. 6.3 form, '
+                        'IPC-A-610 worked example), with the '
+                        'whole-voltage reading shown per pair; '
+                        'IPC-2221C (Dec 2023) supersedes B -- '
+                        'values not re-verified against C (#128)',
+            'assumptions': [
+                {'domain': d['name'], 'peak_v': d.get('peak_v', d['voltage_v']),
+                 'ac': bool(d.get('ac')), 'phase': d.get('phase'),
+                 'coating': d.get('coating', 'uncoated'),
+                 'altitude_m': d.get('altitude_m', 0),
+                 'rms_v': round(H.effective_rms_v(d), 3),
+                 'rms_v_source': ('declared' if d.get('rms_v') else
+                                  'derived_ac_peak' if d.get('ac')
+                                  else 'peak_dc'),
+                 'insulation': d.get('insulation'),
+                 'min_clearance_mm': d.get('min_clearance_mm'),
+                 'min_creepage_mm': d.get('min_creepage_mm'),
+                 'pollution_degree': d.get('pollution_degree'),
+                 'pollution_degree_applied': False,
+                 'material_group': d.get('material_group'),
+                 'implicit': bool(d.get('implicit'))}
+                for d in doms_ext],
+            'missing_nets': missing_nets,
+            'creepage_grid_pitch_mm': max(
+                [e['creepage_pitch_mm'] for pr in pairs
+                 for e in pr['layers'] if 'creepage_pitch_mm' in e]
+                or [0.25]),
+            'not_verified': sum(
+                1 for pr in pairs for e in pr['layers']
+                if e.get('creepage_status') == 'not_verified'),
+            'unmodelled': ['under-component creepage paths (no body data)',
+                           'cross-layer creepage',
+                           'clearance to enclosure/chassis',
+                           'IEC 62368-1 creepage tables (see the research '
+                           'annex on issue #70)'],
+            'pairs': pairs,
+            'enforced_netclasses': getattr(self, '_eng_hv_classes', None),
+        }
+        # #146 (B21): an evaluation that checked nothing, or could
+        # not measure, is an error state -- never a silent pass.
+        evaluated = [pr for pr in pairs if pr['layers']]
+        if missing_nets:
+            rep['status'] = 'error'
+            rep['error'] = ('declared domain nets not found on the '
+                            'board: %s' % ', '.join(
+                                '%s:%s' % (m['domain'], m['net'])
+                                for m in missing_nets))
+        elif not evaluated and any(pr['delta_v'] > 0 for pr in pairs):
+            rep['status'] = 'error'
+            rep['error'] = 'no domain pair could be evaluated'
+        elif any(pr['violations'] for pr in pairs):
+            rep['status'] = 'violations'
+        elif rep['not_verified']:
+            rep['status'] = 'not_verified'
+        else:
+            rep['status'] = 'ok'
+        self._eng_hv_report = rep
+        self.log('HV domains: %d pair(s), %d violation(s)' % (
+            len(pairs), sum(len(p['violations']) for p in pairs)))
+        return rep
+
+    def _domain_setup(self, mk):
+        # #80 (supersedes the #70/#71 materialise step): markings
+        # flagged materialise used to be written onto the board as
+        # solid rule areas around the marked nets' own pads -- but
+        # KiCad rule areas are not net-selective, so the areas sealed
+        # the pads and the marked nets were unroutable.  The same
+        # geometry is now computed as rects and handed to the
+        # finisher/repair legs, whose Grid stamps them for every
+        # routed net except the entry's own/allowed nets
+        # (worker.Grid.build).  The TraceMaker passes no longer see
+        # rule areas; the post-route hv/quiet checkers remain the
+        # authoritative gate for anything the engine leaves behind.
+        if _hvdomains is None and _quietnets is None:
+            return None
+        facts = self._worker('hvgeom', '--board', self.current)
+        if not facts:
+            return None
+        layers = facts.get('layers') or []
+        if not layers:
+            return None
+        entries = []
+        if _hvdomains is not None:
+            H = _hvdomains
+            for d in [d for d in mk.hv_domains if d.get('materialise')]:
+                # #200: the rects are stamped around PADS, so the
+                # requirement is the shared worst-pair value WITH
+                # termination columns and WITH the implicit 0 V
+                # rest-of-board domain -- the old loop maximised
+                # over declared domains only, with the conductor
+                # column (B2), so a single materialise domain got
+                # req 0 (zero keepouts) and every other board got
+                # a radius understated by the B2-vs-A6 difference.
+                req = _hv_worst_pair_req_mm(d, mk.hv_domains,
+                                            terminations=True)
+                # #236: _eng_patch_pro_hv (the netclass path)
+                # additionally floors the requirement at the
+                # domain's Tier 1 overrides; #200's rule is
+                # that the paths can never disagree, so the
+                # materialise radius takes the same maximum
+                # (clearance AND creepage -- the stamped rect
+                # is a surface keepout, where creepage binds).
+                req = max(req, d.get('min_clearance_mm') or 0.0,
+                          d.get('min_creepage_mm') or 0.0)
+                if req <= 0:
+                    continue
+                rects = []
+                for net in d['nets']:
+                    nf = facts.get('nets', {}).get(net) or {}
+                    for p in nf.get('pads', []):
+                        r = max(p['w'], p['h']) / 2.0 + req
+                        x, y = p['x'], p['y']
+                        rects.append({'rect': [x - r, y - r, x + r, y + r],
+                                      'layers': p.get('layers') or [layers[0]]})
+                if rects:
+                    entries.append({'kind': 'hv', 'name': d['name'],
+                                    'nets': list(d['nets']),
+                                    'rects': rects})
+        if _quietnets is not None:
+            pads_by_net, pads_by_ref = {}, {}
+            for net, nf in (facts.get('nets') or {}).items():
+                for p in nf.get('pads', []):
+                    p = dict(p, net=net)
+                    pads_by_net.setdefault(net, []).append(p)
+                    pads_by_ref.setdefault(p.get('ref'), []).append(p)
+            for e in [e for e in mk.quiet if e.get('materialise')]:
+                cfg = _quietnets.resolve(e)
+                iso = cfg['isolation_mm']
+                raw = []
+                if e.get('ref'):
+                    ps = pads_by_ref.get(e['ref']) or []
+                    nets = {p['net'] for p in ps if p['net']}
+                    if ps:
+                        r = max(max(p['w'], p['h']) for p in ps) / 2.0
+                        raw.append([min(p['x'] for p in ps) - r - iso,
+                                    min(p['y'] for p in ps) - r - iso,
+                                    max(p['x'] for p in ps) + r + iso,
+                                    max(p['y'] for p in ps) + r + iso])
+                else:
+                    nets = {e['net']}
+                for n in nets:
+                    for p in pads_by_net.get(n, []):
+                        r = max(p['w'], p['h']) / 2.0 + iso
+                        raw.append([p['x'] - r, p['y'] - r,
+                                    p['x'] + r, p['y'] + r])
+                allowed = set(nets) | set(cfg['allow_nets'] or [])
+                if cfg.get('guard_net'):
+                    allowed.add(cfg['guard_net'])
+                if raw:
+                    entries.append({'kind': 'quiet', 'name': cfg['name'],
+                                    'nets': sorted(allowed),
+                                    'rects': [{'rect': r, 'layers': layers}
+                                              for r in raw]})
+        if not entries:
+            return None
+        sp = os.path.join(self.workdir, 'domains.json')
+        with open(sp, 'w') as f:
+            json.dump(entries, f)
+        self._domains_path = sp
+        out = {'entries': len(entries),
+               'rects': sum(len(e['rects']) for e in entries),
+               'note': 'net-selective Grid enforcement (#80): no rule '
+                       'areas written; post-route hv/quiet checkers '
+                       'remain the gate'}
+        self.ledger.append({'tool': 'domain_enforce', **out})
+        self.log('domain enforcement: %d entr(ies), %d rect(s) -- '
+                 'finisher/repair legs only, no rule areas'
+                 % (out['entries'], out['rects']))
+        return out
+
+    def _quiet_ctx(self, facts):
+        layers = facts.get('layers') or []
+        items, zones, pads, vias = {}, {}, [], []
+        for net, nf in (facts.get('nets') or {}).items():
+            for layer in layers:
+                it, fi = self._hv_items(facts, net, layer)
+                if it:
+                    items[(net, layer)] = it
+                if fi:
+                    zones[(net, layer)] = fi
+            for p in nf.get('pads', []):
+                pads.append({'ref': p.get('ref'), 'net': net,
+                             'x': p['x'], 'y': p['y'], 'w': p['w'],
+                             'h': p['h'], 'layers': p.get('layers') or []})
+            for v in nf.get('vias', []):
+                vias.append({'net': net, 'x': v['x'], 'y': v['y'],
+                             'd': v['d']})
+        return {'layers': layers, 'items': items, 'pads': pads,
+                'vias': vias, 'zones': zones}
+
+    def tool_quiet_nets(self):
+        """#71: isolation gates for quiet markings -- intrusions
+        with locations, load-cap ground returns, guard continuity.
+        Report-only: never moves copper."""
+        if _quietnets is None or _hvdomains is None:
+            return None
+        try:
+            mk = _markings.load_markings(self.board_path)
+        except Exception as e:
+            return {'error': 'markings_error: %s' % e}
+        if mk is None or not mk.quiet:
+            return None
+        facts = self._worker('hvgeom', '--board', self.current)
+        if not facts:
+            return {'error': 'hvgeom_failed'}
+        ctx = self._quiet_ctx(facts)
+        # #147 (B22): supply nets from the power section, so a
+        # component entry's quiet set is its signal nets only.
+        ctx['power_nets'] = [e['net'] for e in mk.power if e.get('net')]
+        results = []
+        for e in mk.quiet:
+            r = _quietnets.evaluate(e, ctx)
+            # #219: intent is not enforcement -- stamp whether this
+            # entry's keepout actually landed in the domains.json
+            # the finisher legs read (written by _domain_setup at
+            # construction when materialise entries produced rects).
+            r['enforced_in_domains'] = bool(
+                getattr(self, '_domains_path', None) and e.get('materialise'))
+            results.append(r)
+        rep = {'limitation': 'geometric isolation only -- no coupling '
+                             'simulation, no dB claims',
+               'results': results}
+        self._eng_quiet_report = rep
+        self.log('quiet nets: %d entrie(s), %d intrusion(s)' % (
+            len(results), sum(len(r['intrusions']) for r in results)))
+        return rep
+
+    def engineered_report(self, final_board):
+        # #67 Step 1 per-net verification report.  Verifies geometry and
+        # stackup math only -- it does not predict S11 (annex VER-2).
+        eng = getattr(self, '_eng', None)
+        if not isinstance(eng, dict):
+            return None
+        if eng.get('error'):
+            return {'error': eng['error']}
+        rep = {'scope': 'Verifies geometry and stackup math only; '
+                        'it does not predict S11.',
+               'stackup_defined': eng.get('stackup_defined'),
+               'stackup_placeholder': eng.get('stackup_placeholder'),
+               'placeholder_reasons': eng.get('placeholder_reasons') or [],
+               'fab_notes': [
+                   'Request an impedance test coupon per panel '
+                   '(IPC-TM-650 2.5.5.7) and the fab as-built stackup '
+                   'calculation for every marked net.',
+                   'Dk basis is recorded per net; widths are solved with '
+                   'Dk at the operating frequency (annex CALC-3) -- a '
+                   '1 MHz Dk on a GHz design invalidates the width.',
+                   'Widths assume the solder-mask state recorded per net; '
+                   'ENIG above 1 GHz adds loss the calculator does not '
+                   'model (annex WARN-2).',
+                   'A coupon verifies the fab process on coupon geometry; '
+                   'it is not a measurement of the routed feed itself.'],
+               'nets': {}}
+        rep['prefab_checklist'] = [
+            'Disposition every GATE failure in the per-net checks before '
+            'releasing the design to fab; corridor severances (GATE-1) and '
+            'return-via gaps (GATE-4/5) are layout defects - fix them in '
+            'the layout, not in the markings.',
+            'Warnings (WARN-*) are recorded dispositions: keep this report '
+            'with the fab package.',
+            'Archive the markings sidecar (%s) with the design: it is the '
+            'source of the RF intent these checks verify.' % eng.get('markings_file')]
+        treats = [e2.get('data') for e2 in self.ledger
+                  if e2.get('step') in ('rf_vias', 'rf_fence', 'rf_smooth')]
+        if treats:
+            rep['treatments'] = treats
+        plan = getattr(self, '_eng_power_plan', None)
+        if plan is not None:
+            rep['power'] = plan
+        audit = getattr(self, '_audit', None)
+        if audit is not None:
+            rep['placement_audit'] = audit
+        qrep = getattr(self, '_eng_quiet_report', None)
+        if qrep is not None:
+            rep['quiet_nets'] = qrep
+        hvrep = getattr(self, '_eng_hv_report', None)
+        if hvrep is not None:
+            rep['hv_domains'] = hvrep
+        lplan = getattr(self, '_eng_length_plan', None)
+        if lplan is not None:
+            rep['length_groups'] = lplan
+        nets = list((eng.get('nets') or {}).keys())
+        if not nets and not (eng.get('diff') or {}):
+            if plan is None:
+                rep['note'] = 'sidecar present, no impedance markings'
+            return rep
+        all_marked = nets + [l for r in (eng.get('diff') or {}).values()
+                             for l in r['nets'] if l not in nets]
+        checks = {}
+        if _rfcheck is not None and (eng.get('entries') or {}):
+            try:
+                spec, ctxs = self._eng_rf_spec(final_board)
+                sp = os.path.join(self.workdir, 'rfgeom_spec.json')
+                with open(sp, 'w') as fh:
+                    json.dump(spec, fh)
+                facts = self._worker('rfgeom', '--board', final_board, '--spec', sp)
+                for n, f in (facts or {}).items():
+                    if n in ctxs:
+                        checks[n] = _rfcheck.evaluate_net(
+                            (eng.get('entries') or {}).get(n) or {}, ctxs[n], f)
+            except Exception as exc:
+                checks = {'error': str(exc)}
+        su = self._worker('stackup', '--board', final_board, '--nets', ','.join(all_marked))
+        copper = su.get('copper') or []
+        order = [c['name'] for c in copper]
+        by_name = {c['name']: c for c in copper}
+        for net in nets:
+            sized = (eng.get('nets') or {}).get(net) or {}
+            info = (su.get('nets') or {}).get(net) or {}
+            routed_layers = sorted((info.get('track_layers') or {}).keys())
+            ref = []
+            for lname in routed_layers:
+                if lname not in by_name:
+                    continue
+                k = order.index(lname)
+                cls = by_name[lname].get('class')
+                if cls == 'surface_top':
+                    adj = [order[k + 1]] if k + 1 < len(order) else []
+                elif cls == 'surface_bottom':
+                    adj = [order[k - 1]] if k > 0 else []
+                else:
+                    adj = ([order[k - 1]] if k > 0 else []) + \
+                          ([order[k + 1]] if k + 1 < len(order) else [])
+                for a in adj:
+                    ref.append({'layer': lname, 'reference_layer': a,
+                                'gnd_pour': bool(by_name[a].get('gnd_pour')),
+                                'result': 'ok' if by_name[a].get('gnd_pour') else 'warn'})
+            e = {'target_z0_ohm': sized.get('target_z0'),
+                 'freq_hz': sized.get('freq_hz'),
+                 'band': _tlcalc.band_of(sized.get('freq_hz') or 0) if _tlcalc else None,
+                 'dk_basis': sized.get('dk_basis'),
+                 'primary_layer': sized.get('primary_layer'),
+                 'computed_width_mm': sized.get('width_mm'),
+                 'applied_width_mm': sized.get('applied_width_mm'),
+                 'width_verified': sized.get('width_verified'),
+                 'in_range': ((sized.get('per_layer') or {}).get(sized.get('primary_layer') or '') or {}).get('in_range'),
+                 'per_layer': sized.get('per_layer'),
+                 'routed_layers': routed_layers,
+                 'vias': info.get('vias'),
+                 'routed_length_mm': round(info.get('length_mm') or 0.0, 2),
+                 'reference_plane': ref,
+                 'warnings': []}
+            if sized.get('warning'):
+                e['warnings'].append(sized['warning'])
+            if e['in_range'] is False:
+                e['warnings'].append('impedance model out of range on %s' % e['primary_layer'])
+            if any(r['result'] == 'warn' for r in ref):
+                e['warnings'].append('no ground pour found on a reference layer')
+            f = sized.get('freq_hz')
+            prim = (sized.get('per_layer') or {}).get(sized.get('primary_layer') or '') or {}
+            if f and prim.get('eps_eff'):
+                lam = _tlcalc.lambda_g_mm(prim['eps_eff'], f)
+                e['rf'] = {
+                    'lambda_g_mm': round(lam, 2) if lam else None,
+                    'w_over_lambda_g': (round(sized['width_mm'] / lam, 4)
+                                        if lam and sized.get('width_mm') else None),
+                    'loss_db_per_mm': prim.get('loss_db_per_mm'),
+                    'est_feed_loss_db': (round(prim['loss_db_per_mm'] * (info.get('length_mm') or 0.0), 3)
+                                         if prim.get('loss_db_per_mm') is not None else None)}
+            if isinstance(checks, dict) and net in checks:
+                e['checks'] = checks[net]
+                e['check_summary'] = {
+                    'fail': sum(1 for x in checks[net] if x['severity'] == 'fail'),
+                    'warn': sum(1 for x in checks[net] if x['severity'] == 'warn')}
+            rep['nets'][net] = e
+        diffs = []
+        for pname, rec in (eng.get('diff') or {}).items():
+            lens = {leg: round(((su.get('nets') or {}).get(leg) or {}).get('length_mm') or 0.0, 2)
+                    for leg in rec['nets']}
+            diffs.append({
+                'name': pname, 'nets': rec['nets'],
+                'target_zdiff_ohm': rec.get('target_zdiff'),
+                'primary_layer': rec.get('primary_layer'),
+                'per_layer': rec.get('per_layer'),
+                'applied_width_mm': rec.get('width_mm'),
+                'applied_gap_mm': rec.get('gap_mm'),
+                'applied_class': rec.get('applied_class'),
+                'verified': rec.get('verified'),
+                'in_range': ((rec.get('per_layer') or {}).get(rec.get('primary_layer') or '') or {}).get('in_range'),
+                'leg_lengths_mm': lens,
+                'skew_mm': (round(abs(lens[rec['nets'][0]] - lens[rec['nets'][1]]), 2)
+                            if len(lens) == 2 else None),
+                'note': 'Skew is a measured fact only: length matching is a '
+                        'separate item, and KiCad DRC diff-pair checks '
+                        'remain the authority.'})
+        if diffs:
+            rep['differential'] = diffs
+        self._record('engineered_report', {'nets': list(rep['nets'].keys())})
+        return rep
+
     def tool_board_summary(self):
         r = self._worker('summary', '--board', self.current)
         split = [n for n in r['nets'] if n['components'] > 1 and n['net'] not in ('GND',)]
         r['split_nets'] = split
         self._record('summary', {'split_nets': [s['net'] for s in split]})
+        eng_first = self._engineered_first_nets()
+        if eng_first:
+            # #214 (option (b)): the model sees the engineered
+            # first-nets explicitly; tool_route auto-prepends
+            # them to any route call regardless of what the
+            # model passes.
+            r['engineered_first_nets'] = eng_first
         return r
 
     def tool_skeleton(self, board=None):
@@ -910,6 +2851,16 @@ class Pipeline:
         outp = os.path.join(self.workdir, 'pass%d.kicad_pcb' % self.pass_no)
         advice = os.path.join(self.workdir, 'advice%d.json' % self.pass_no)
         first_nets = list(first_nets or [])
+        eng_first = self._engineered_first_nets()
+        if eng_first:
+            first_nets = eng_first + [n for n in first_nets if n not in eng_first]
+        if str(self.cfg.get('first_nets_policy', 'auto')).lower() == 'none':
+            # v1.11.5 (#132): the policy is applied AFTER the extras
+            # are merged -- 'none' means no first_nets advice at all,
+            # engineered extras included (the prepend used to bypass
+            # the policy entirely). The 64-net cap likewise applies
+            # to the merged list, below.
+            first_nets = []
         if len(first_nets) > 64:  # TraceMaker rejects advice files with >64 first_nets
             self.log('first_nets capped at 64 (was %d)' % len(first_nets))
             first_nets = first_nets[:64]
@@ -2190,7 +4141,7 @@ class Pipeline:
                          '--kicad-cli', kicad_tools.kicad_cli(self.cfg.get('kicad_cli')),  # #165: the per-fault recount uses the same DRC binary as the gate
                          '--budget', str(max(1.0, _wt - 120)),  # #316: the stage budget inside the worker timeout
                          *([] if self.cfg.get('strip_existing', True) else ['--keep-widths']),  # (#321): the user's own unlocked tracks are on the board
-                         *self._leg_ban_args(), *self._leg_layer_args(), *self._leg_skeleton_args())
+                         *self._leg_ban_args(), *self._leg_layer_args(), *self._leg_skeleton_args(), *self._leg_domain_args())
         if r.get('budget_exhausted'):
             self.log('fix_violations: stage budget exhausted -- remaining faults not attempted, standing fixes kept (#316)')
         if r.get('timeout_hit') and self.cfg.get('deterministic'):
@@ -2347,6 +4298,12 @@ class Pipeline:
         self.log('reroute_window %s: %s (key %s -> %s)' % (net, st, kb, ka))
         return {'status': st, 'net': net, 'gate': after}
 
+    def _leg_domain_args(self):
+        # #80: the finisher/repair legs receive the domain spec so
+        # their Grids can enforce HV/quiet spacing net-selectively.
+        p = getattr(self, '_domains_path', None)
+        return ['--domains', p] if p else []
+
     def _note_cap(self, step, r, after, before):
         # #334: say when a step was rejected because its fault counts
         # could not be trusted, not because they were seen to be worse.
@@ -2365,7 +4322,7 @@ class Pipeline:
         before = self.last_gate if self.last_gate is not None else self.tool_gate()
         kb = _accept_key(before)
         extra = ['--attempt-select'] if self.cfg.get('attempt_select') else []
-        r = self._worker('finish_leg', '--board', self.current, '--out', outp, '--net', net, '--tabu-file', os.path.join(self.workdir, 'attempt-tabu.json'), *self._leg_ban_args(), *extra, *self._leg_layer_args(), *self._leg_skeleton_args())  # #262: tabu file shared with ilp_repair for this run
+        r = self._worker('finish_leg', '--board', self.current, '--out', outp, '--net', net, '--tabu-file', os.path.join(self.workdir, 'attempt-tabu.json'), *self._leg_ban_args(), *extra, *self._leg_layer_args(), *self._leg_skeleton_args(), *self._leg_domain_args())  # #262: tabu file shared with ilp_repair for this run
         if r.get('timeout_hit') and self.cfg.get('deterministic'):
             # #269 through the #61 channel: a finisher child hit
             # its wall-clock timeout (or a probe died verdict-
@@ -2400,7 +4357,7 @@ class Pipeline:
         outp = self._out('longfinish-' + re.sub(r'[^A-Za-z0-9_+-]', '_', net))
         before = self.last_gate if self.last_gate is not None else self.tool_gate()
         kb = _accept_key(before)
-        r = self._worker('long_leg', '--board', self.current, '--out', outp, '--net', net, *self._leg_ban_args(), *self._leg_layer_args(), *self._leg_skeleton_args())
+        r = self._worker('long_leg', '--board', self.current, '--out', outp, '--net', net, *self._leg_ban_args(), *self._leg_layer_args(), *self._leg_skeleton_args(), *self._leg_domain_args())
         if r.get('timeout_hit') and self.cfg.get('deterministic'):
             # #293 through the #61 channel, exactly as finish_leg
             # (#269): a long_attempt child hit its 900 s wall-clock
@@ -2436,7 +4393,7 @@ class Pipeline:
         outp = self._out('ilprepair')
         before = self.last_gate if self.last_gate is not None else self.tool_gate()
         kb = _accept_key(before)
-        r = self._worker('ilp_repair', '--board', self.current, '--out', outp, '--nets', ','.join(nets), '--tabu-file', os.path.join(self.workdir, 'attempt-tabu.json'), *self._leg_ban_args(), *self._leg_layer_args(), *self._leg_skeleton_args())  # #262: tabu file shared with finish_leg for this run
+        r = self._worker('ilp_repair', '--board', self.current, '--out', outp, '--nets', ','.join(nets), '--tabu-file', os.path.join(self.workdir, 'attempt-tabu.json'), *self._leg_ban_args(), *self._leg_layer_args(), *self._leg_skeleton_args(), *self._leg_domain_args())  # #262: tabu file shared with finish_leg for this run
         if r.get('timeout_hit') and self.cfg.get('deterministic'):
             # #269 through the #61 channel: an ilp leg hit its
             # 600 s wall-clock timeout, so this outcome depended
@@ -2475,6 +4432,7 @@ class Pipeline:
             args = ['--board', self.current, '--out', outp, *self._leg_ban_args()]
             args += self._leg_layer_args()  # v1.11 (#73): heal routes bridges on the grid
             args += self._leg_skeleton_args()  # v1.12 (#63)
+            args += self._leg_domain_args()
             if net: args += ['--nets', net]
             r = self._worker('heal', *args)
             if r.get('timeout_hit'):
@@ -2517,7 +4475,7 @@ class Pipeline:
         before = self.last_gate if self.last_gate is not None else self.tool_gate()
         kb = _accept_key(before)
         outp = self._out('stitched')
-        r = self._worker('stitch', '--board', self.current, '--out', outp, *self._leg_ban_args(), *self._leg_layer_args(), *self._leg_skeleton_args())  # v1.11.2 (#102): stitch DOES route -- _bridge_island draws track bridges (<=8 mm, <=2 vias) on the Grid; the v1.11.0 'vias only' exclusion rationale was wrong
+        r = self._worker('stitch', '--board', self.current, '--out', outp, *self._leg_ban_args(), *self._leg_layer_args(), *self._leg_skeleton_args(), *self._leg_domain_args())  # v1.11.2 (#102): stitch DOES route -- _bridge_island draws track bridges (<=8 mm, <=2 vias) on the Grid; the v1.11.0 'vias only' exclusion rationale was wrong
         if os.path.exists(outp):
             prev = self.current
             self.current = outp

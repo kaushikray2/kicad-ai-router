@@ -103,9 +103,14 @@ def main():
     zip_name = 'ai-router-%s.zip' % VERSION
     zip_path = os.path.join(repo_dir, zip_name)
     pkg_src = os.path.join(HERE, 'ai_router')
-    files = ['__init__.py', 'ai_router_plugin.py', 'dialog.py', 'config.py', 'llm_client.py',
-             'orchestrator.py', 'pipeline.py', 'worker.py', 'backend_client.py', 'icon.png',
-             'naming.py', 'ui_model.py', 'board_facts.py', 'engine_run.py', 'race_leg.py', 'dsn_law.py', 'suggest.py', 'astar_kernel.py', 'oom_probe.py', 'child_registry.py', 'drc_caps.py', 'kicad_tools.py']  # v1.12 (#167/#168) + v1.12.2 (#170) + #66 race_leg + item-3 dsn_law + Pre-Exam Polish suggest + P2.7b astar_kernel + #311 oom_probe + #314 child_registry: every ai_router/*.py ships in the zip (CI asserts it)
+    # v1.11.5 (#150): package EVERY ai_router/*.py by glob -- the
+    # hard-coded list silently shipped NONE of the 12 engineered-
+    # nets modules, so PCM installs had no markings support at all
+    # (and the import fallback then hid the fact, see pipeline.py).
+    # The glob also satisfies the v1.12 (#167/#168) + v1.12.2 (#170)
+    # invariant: every ai_router/*.py ships in the zip (CI asserts it).
+    import glob as _glob
+    files = sorted(os.path.basename(f) for f in _glob.glob(os.path.join(pkg_src, '*.py'))) + ['icon.png']
     with zipfile.ZipFile(zip_path, 'w', zipfile.ZIP_DEFLATED) as z:
         z.writestr('metadata.json', json.dumps(METADATA, indent=2))
         z.writestr('plugins/__init__.py', PCM_ENTRYPOINT)

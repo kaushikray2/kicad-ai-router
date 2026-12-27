@@ -53,6 +53,13 @@ DEFAULTS = {
     'fix_violations': True,  # v1.12 (#155, P2.1b): after reroute_window, repair router-added copper faults on connected nets (base-diff, rip +-3 mm, exact-checked re-close, gate-verified).
     'pour_skeleton': True,  # v1.12 (#63): reserve each pour's pad spanning tree in the finisher grids; the gate counts foreign copper inside a reserved corridor as a router-added fault. Engine passes stay unconstrained -- the post-route gate is the catch.
     'strip_existing': True,
+    # v1.11.5 (#150/#138): the ONLY engineered-nets keys admitted
+    # to DEFAULTS -- plain booleans. power_netlist / kb_cache /
+    # kb_endpoint deliberately stay OUT: they are paths/URLs and
+    # remain server-owned (set in server config, never forwarded
+    # from job overrides).
+    'engineered_nets': True,
+    'placement_audit': True,
     'deterministic': False,  # v1.12.2 (#171): Reproducible run -- engine --deterministic, bounded by the work budget alone (no --time is passed)
     'route_open_only': False,  # v1.12.2 (#171): Finish this board -- engine --route-open-only; forces strip_existing off (the existing copper is the point)
     'finish_rip_walls': False,  # Phase 1 item 3 Step 2: opt-in engine --finish-rip-walls -- with the engine's --finish ladder, after the rungs, free pins the best board walls in with its own routed copper (rip the wall the proof names, route the opened connections again, keep only when open + walled improves). Experimental; off by default; unmeasured in the shipped benchmarks

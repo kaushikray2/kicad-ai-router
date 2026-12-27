@@ -44,6 +44,12 @@ except Exception:
         astar_kernel = None
 
 try:
+    from .hvdomains import ground_like
+except Exception:
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    from hvdomains import ground_like
+
+try:
     from . import drc_caps  # (#334): KiCad's DRC report limit
 except Exception:
     try:
@@ -93,6 +99,15 @@ LAYER_COST_UNRESOLVED = []  # (name, factor) pairs the canonical table could not
 # off, and every leg command line is then exactly what it was.
 SKELETON_ON = False
 SKELETON_SLACK_MM = 0.1  # skeleton width = zone min-thickness + slack
+# #80: net-selective domain enforcement -- the pipeline hands the
+# finisher/repair legs a JSON spec of HV-domain / quiet-net isolation
+# rects (domains.json); Grid.build stamps them for every routed net
+# except the entry's own/allowed nets.  Replaces the pre-route rule
+# areas, which were not net-selective and sealed the marked nets' own
+# pads.  Empty when no materialise markings are in force.
+DOMAINS_RAW = None
+DOMAINS = []
+_DOMAIN_LAYER_WARNED = set()   # #110: warn once per unresolvable domains layer name
 
 def _layer_id_from_name(n):
     n = n.strip()
@@ -1514,6 +1529,7 @@ class Grid:
         self.stack = copper_stack(b)
         self.nl = len(self.stack)
         self.lidx = {lay: k for k, lay in enumerate(self.stack)}
+        self.layer_names = [b.GetLayerName(lay) for lay in self.stack]   # #110: board layer names, for DOMAINS resolution
         _banned = BANNED_LAYER_IDS if BANNED_LAYER_IDS is not None else {pcbnew.In1_Cu}
         if NO_TRACKS_ON_UNRESOLVED:
             # v1.9 (M4): a ban name the canonical table could not
@@ -1618,13 +1634,72 @@ class Grid:
                     keep.append((x1, y1, x2, y2))
                 if keep:
                     self.skeletons.append({'net': sk['net'], 'layer_idx': sk['layer_idx'], 'width': sk['width'], 'segs': keep})
+    def _domain_lidx(self, names):
+        # #110 (residual of #80): domains.json carries BOARD layer
+        # names (the cmd_hvgeom facts use b.GetLayerName), so resolve
+        # them the way _resolve_banned_on_board resolves ban names:
+        # the board's own name OR the positional canonical name,
+        # case-insensitively.  A name that still cannot resolve is
+        # warned about on stderr -- never silently dropped (the
+        # pre-fix stamp used the canonical-only _layer_id_from_name,
+        # so a renamed layer's rects simply never stamped).
+        canon = {}
+        for k, lay in enumerate(self.stack):
+            canon[self.layer_names[k].strip().lower()] = lay
+            cname = 'F.Cu' if k == 0 else ('B.Cu' if k == self.nl - 1 else 'In%d.Cu' % k)
+            canon[cname.lower()] = lay
+        out = []
+        for n in names:
+            lid = canon.get(str(n).strip().lower())
+            if lid is None:
+                if str(n) not in _DOMAIN_LAYER_WARNED:
+                    _DOMAIN_LAYER_WARNED.add(str(n))
+                    print('ai_router worker: WARNING: domains layer %r not resolvable on this board -- its rects are not stamped on that layer' % (n,), file=sys.stderr)
+                continue
+            if lid in self.lidx: out.append(self.lidx[lid])
+        return out
+
+    def _stamp_domains(self, blocked, via_block, target):
+        # #80: the rect edge is already pad-edge + required spacing
+        # (the retired rule areas' geometry); grow it by the track
+        # half-width for blocked and by the via radius for via_block,
+        # matching how KiCad tested copper against the zones.  The
+        # entry's own/allowed nets are exempt -- that exemption is
+        # the whole point.  #110: shared by build() and
+        # build_owners() -- the cutset planner was blind to domains
+        # and proposed victim sets the finisher then rejected with
+        # no_plan.
+        if not DOMAINS or target is None: return
+        tw2 = self.inf - self.clr_plan
+        gx, gy = self.gx, self.gy
+        NX, NY, X0, Y0 = self.NX, self.NY, self.X0, self.Y0
+        for ent in DOMAINS:
+            if target in (ent.get('nets') or []): continue
+            for rc in ent.get('rects') or []:
+                x1, y1, x2, y2 = rc['rect']
+                lis = self._domain_lidx(rc.get('layers') or [])
+                i0, i1 = max(0, int((x1 - self.via_r - X0) / PITCH)), min(NX - 1, int((x2 + self.via_r - X0) / PITCH) + 1)
+                j0, j1 = max(0, int((y1 - self.via_r - Y0) / PITCH)), min(NY - 1, int((y2 + self.via_r - Y0) / PITCH) + 1)
+                for j in range(j0, j1 + 1):
+                    for i in range(i0, i1 + 1):
+                        dx = max(x1 - gx[i], 0.0, gx[i] - x2)
+                        dy = max(y1 - gy[j], 0.0, gy[j] - y2)
+                        d = math.hypot(dx, dy)
+                        if d < tw2:
+                            for li in lis: blocked[li, j, i] = True
+                        if d < self.via_r: via_block[j, i] = True
+
     def build(self, ignore_nets, target=None):
         # #259 phase 2: native rasteriser when available -- byte-
         # identical output (tests/test_stamp_grid.py); any problem
         # falls back to the Python loops below, unchanged.
         if astar_kernel is not None:
             stamped = astar_kernel.try_stamp(self, ignore_nets, target, SKELETON_ON, PITCH)
-            if stamped is not None: return stamped
+            if stamped is not None:
+                # (#322): the native code knows nothing of HV and quiet
+                # keepouts; without this every leg routes through them.
+                self._stamp_domains(stamped[0], stamped[1], target)
+                return stamped
         NX, NY, X0, Y0 = self.NX, self.NY, self.X0, self.Y0
         gx, gy = self.gx, self.gy
         blocked = np.zeros((self.nl, NY, NX), dtype=bool)
@@ -1669,6 +1744,7 @@ class Grid:
                         if no_tracks:
                             for li in klayers: blocked[li, j, i] = True
                         if no_vias: via_block[j, i] = True
+        self._stamp_domains(blocked, via_block, target)
         def stamp_pad(layers, cx, cy, kind, a, bb, rot, cr):
             ext = math.hypot(a, bb)
             rad = ext + INF; radv = ext + self.via_r + self.clr_plan
@@ -1875,6 +1951,7 @@ class Grid:
                         if no_tracks:
                             for li in klayers: hard[li, j, i] = True
                         if no_vias: vhard[j, i] = True
+        self._stamp_domains(hard, vhard, target)   # #110: the cutset planner shares the domain stamp
         def stamp_pad(layers, cx, cy, kind, a, bb, rot, cr):
             ext = math.hypot(a, bb)
             rad = ext + INF; radv = ext + self.via_r + self.clr_plan
@@ -2036,7 +2113,19 @@ def board_clearance(b):
     try:
         ns = b.GetDesignSettings().m_NetSettings
         for n in names:
-            try: best = max(best, mm(ns.GetEffectiveNetClass(n).GetClearance()))
+            try:
+                nc = ns.GetEffectiveNetClass(n)
+                if (nc.GetName() or '').startswith('AI-HV-'):
+                    # #148 follow-up: AI-HV classes carry DOMAIN
+                    # pair spacing for the engine + the gate's DRC
+                    # scoring; the finisher enforces that spacing
+                    # via the domain rect stamps.  Planning every
+                    # leg at the board-wide max (now the HV value)
+                    # seals corridors the domain rules leave open
+                    # (test_domain_enforce's LV leg stopped routing
+                    # the day the classes landed).
+                    continue
+                best = max(best, mm(nc.GetClearance()))
             except Exception: pass
     except Exception:
         pass
@@ -2626,6 +2715,7 @@ def cmd_finish_leg(board_path, out_path, net, attempt_select=False):
                     if NO_TRACKS_ON_RAW is not None: pline += ['--no-tracks-on', NO_TRACKS_ON_RAW]  # v1.11.2 (#104): forward an explicit '' too
                     if LAYER_COST_RAW: pline += ['--layer-cost', LAYER_COST_RAW]
                     if SKELETON_ON: pline += ['--skeleton']
+                    if DOMAINS_RAW: pline += ['--domains', DOMAINS_RAW]
                     try:
                         subprocess.run(pline, capture_output=True, encoding='utf-8', errors='replace', timeout=600, **_spawn_kwargs())
                         pres = json.load(open(ppath))
@@ -2656,6 +2746,7 @@ def cmd_finish_leg(board_path, out_path, net, attempt_select=False):
             if NO_TRACKS_ON_RAW is not None: cmdline += ['--no-tracks-on', NO_TRACKS_ON_RAW]  # v1.11.2 (#104): forward an explicit '' too
             if LAYER_COST_RAW: cmdline += ['--layer-cost', LAYER_COST_RAW]
             if SKELETON_ON: cmdline += ['--skeleton']
+            if DOMAINS_RAW: cmdline += ['--domains', DOMAINS_RAW]
             try:
                 _run_group(cmdline, 300)  # refs #306: own session -- on timeout _kill_group takes the whole tree, so a timed-out attempt cannot orphan a finish_attempt_once rung that later overwrites out_path
                 res = json.load(open(rpath))
@@ -2764,7 +2855,7 @@ def _tabu_env():
     # so the persisted rows stay plain data, the in-memory keys
     # stay sortable, and None (flag absent) stays distinct from
     # the explicit empty law (an empty string, #104).
-    return json.dumps([bool(SKELETON_ON), NO_TRACKS_ON_RAW, LAYER_COST_RAW],
+    return json.dumps([bool(SKELETON_ON), NO_TRACKS_ON_RAW, LAYER_COST_RAW] + ([DOMAINS] if DOMAINS else []),
                       separators=(',', ':'))
 
 
@@ -2931,6 +3022,7 @@ def cmd_finish_attempt(board_path, out_path, net, victims, budget=None):
                    '--board', board_path, '--out', rung_out, '--net', net,
                    '--victims', ','.join(victims), '--bump', str(bump), '--result', rpath]
         if NO_TRACKS_ON_RAW is not None: cmdline += ['--no-tracks-on', NO_TRACKS_ON_RAW]  # v1.11.2 (#104): forward an explicit '' too
+        if DOMAINS_RAW: cmdline += ['--domains', DOMAINS_RAW]  # (#322): this step arrived from main without the HV and quiet keepouts
         if LAYER_COST_RAW: cmdline += ['--layer-cost', LAYER_COST_RAW]
         if SKELETON_ON: cmdline += ['--skeleton']
         wrap, err = _worker_child(cmdline, rpath, timeout=min(600.0, remaining), new_session=False)
@@ -3218,6 +3310,7 @@ def cmd_long_leg(board_path, out_path, net):
         if NO_TRACKS_ON_RAW is not None: cmdline += ['--no-tracks-on', NO_TRACKS_ON_RAW]  # v1.11.2 (#104): forward an explicit '' too
         if LAYER_COST_RAW: cmdline += ['--layer-cost', LAYER_COST_RAW]
         if SKELETON_ON: cmdline += ['--skeleton']
+        if DOMAINS_RAW: cmdline += ['--domains', DOMAINS_RAW]
         try:
             subprocess.run(cmdline, capture_output=True, encoding='utf-8', errors='replace', timeout=900, **_spawn_kwargs())
             res = json.load(open(rpath))
@@ -3713,6 +3806,7 @@ def cmd_heal(board_path, out_path, only=None):
                 if NO_TRACKS_ON_RAW is not None: cmdline += ['--no-tracks-on', NO_TRACKS_ON_RAW]  # v1.11.2 (#104): forward an explicit '' too
                 if LAYER_COST_RAW: cmdline += ['--layer-cost', LAYER_COST_RAW]
                 if SKELETON_ON: cmdline += ['--skeleton']
+                if DOMAINS_RAW: cmdline += ['--domains', DOMAINS_RAW]
                 try:
                     subprocess.run(cmdline, capture_output=True, encoding='utf-8', errors='replace', timeout=300, **_spawn_kwargs())
                     res = json.load(open(rpath))
@@ -4490,6 +4584,7 @@ def cmd_ilp_repair(board_path, out_path, nets):
             if NO_TRACKS_ON_RAW is not None: cmdline += ['--no-tracks-on', NO_TRACKS_ON_RAW]  # v1.11.2 (#104): forward an explicit '' too
             if LAYER_COST_RAW: cmdline += ['--layer-cost', LAYER_COST_RAW]
             if SKELETON_ON: cmdline += ['--skeleton']
+            if DOMAINS_RAW: cmdline += ['--domains', DOMAINS_RAW]
             leg = {'net': cand['net'], 'victims': list(cand['victims']),
                    'cost': cand['cost'], 'outcome': None, 'reason': None}
             if fallback: leg['fallback'] = True
@@ -4931,6 +5026,1945 @@ def _stage_end_time(budget):
     return None if budget is None else time.monotonic() + budget
 
 
+# ---------------------------------------------------------------- stackup
+# v1.11 (#67 Step 1, engineered-nets branch): stackup reader for the
+# impedance sizing + verification report.  KiCad 10's pcbnew does not
+# wrap BOARD_STACKUP (GetStackupOrDefault returns an unbound object),
+# so the board file's own (setup (stackup ...)) block -- the primary
+# source KiCad itself persists -- is parsed directly.
+
+def _sexpr_at(text, start):
+    # Minimal s-expression reader: returns (tree, end_index) for the
+    # list starting at text[start] == '('.
+    def parse(i):
+        items = []
+        i += 1
+        while i < len(text):
+            c = text[i]
+            if c in ' \t\r\n':
+                i += 1
+            elif c == '(':
+                sub, i = parse(i)
+                items.append(sub)
+            elif c == ')':
+                return items, i + 1
+            elif c == '"':
+                j = i + 1
+                buf = []
+                while j < len(text) and text[j] != '"':
+                    if text[j] == '\\' and j + 1 < len(text):
+                        buf.append(text[j + 1]); j += 2
+                    else:
+                        buf.append(text[j]); j += 1
+                items.append(''.join(buf))
+                i = j + 1
+            else:
+                j = i
+                while j < len(text) and text[j] not in '() \t\r\n':
+                    j += 1
+                items.append(text[i:j])
+                i = j
+        return items, i
+    return parse(start)
+
+
+def _ply_props(atoms):
+    props = {'thickness_mm': None, 'material': None, 'er': None,
+             'loss_tangent': None}
+    for sub in atoms:
+        if not (isinstance(sub, list) and sub):
+            continue
+        if sub[0] == 'thickness' and len(sub) > 1:
+            try: props['thickness_mm'] = float(sub[1])
+            except Exception: pass
+        elif sub[0] == 'material' and len(sub) > 1:
+            props['material'] = sub[1]
+        elif sub[0] == 'epsilon_r' and len(sub) > 1:
+            try: props['er'] = float(sub[1])
+            except Exception: pass
+        elif sub[0] == 'loss_tangent' and len(sub) > 1:
+            try: props['loss_tangent'] = float(sub[1])
+            except Exception: pass
+    return props
+
+
+def _stackup_entries(board_path):
+    try:
+        with open(board_path, encoding='utf-8', errors='replace') as f:
+            text = f.read()
+    except OSError:
+        return None
+    i = text.find('(stackup')
+    if i < 0:
+        return None
+    try:
+        tree, _end = _sexpr_at(text, i)
+    except Exception:
+        return None
+    entries = []
+    for node in tree[1:]:
+        if not (isinstance(node, list) and node and node[0] == 'layer'):
+            continue
+        e = {'name': node[1] if len(node) > 1 else '', 'type': None,
+             'thickness_mm': None, 'material': None, 'er': None,
+             'loss_tangent': None}
+        # #324: KiCad starts each further ply with the bare word
+        # addsublayer and lists its properties as siblings; it drops
+        # the parenthesised form when it loads a file.
+        ply_atoms = [[]]
+        for sub in node[2:]:
+            if sub == 'addsublayer': ply_atoms.append([])
+            else: ply_atoms[-1].append(sub)
+        for sub in ply_atoms[0]:
+            if isinstance(sub, list) and sub and sub[0] == 'type' and len(sub) > 1:
+                e['type'] = sub[1]
+        # #143 (B17): KiCad writes a multi-ply dielectric as ONE layer
+        # entry holding every ply;
+        # reading only the top-level atoms read the dielectric as its
+        # last-written ply.  Combine the plies: thicknesses add,
+        # epsilon_r combines as the series mean sum(t)/sum(t/er) (the
+        # field under a strip is mostly vertical), loss tangent is the
+        # thickness-weighted mean.
+        plies = [_ply_props(x) for x in ply_atoms]
+        ths = [(q['thickness_mm'], q['er']) for q in plies
+               if q['thickness_mm'] is not None]
+        if ths:
+            e['thickness_mm'] = sum(t for t, _er in ths)
+        pairs = [(t, er) for t, er in ths if er]
+        if pairs:
+            e['er'] = sum(t for t, _e in pairs) / sum(t / er for t, er in pairs)
+        else:
+            ers = [q['er'] for q in plies if q['er'] is not None]
+            if ers: e['er'] = ers[0]
+        lts = [(q['thickness_mm'], q['loss_tangent']) for q in plies
+               if q['loss_tangent'] is not None]
+        if lts:
+            tot = sum(t for t, _l in lts if t is not None)
+            e['loss_tangent'] = (sum((t or 0.0) * lt for t, lt in lts) / tot) if tot else lts[0][1]
+        mats = [q['material'] for q in plies if q['material'] is not None]
+        if mats: e['material'] = mats[0]
+        entries.append(e)
+    return entries
+
+
+def _stackup_finish(board_path):
+    # (copper_finish "...") is a direct child of the (stackup ...) block,
+    # beside the (layer ...) entries _stackup_entries collects.
+    try:
+        with open(board_path, encoding='utf-8', errors='replace') as f:
+            text = f.read()
+    except OSError:
+        return None
+    i = text.find('(stackup')
+    if i < 0:
+        return None
+    try:
+        tree, _end = _sexpr_at(text, i)
+    except Exception:
+        return None
+    for node in tree[1:]:
+        if isinstance(node, list) and node and node[0] == 'copper_finish' and len(node) > 1:
+            return node[1]
+    return None
+
+
+def _is_dielectric(e):
+    return (e['type'] in ('core', 'prepreg')) or e['name'].startswith('dielectric')
+
+
+def cmd_stackup(board_path, nets=None):
+    b = pcbnew.LoadBoard(board_path)
+    stack = copper_stack(b)
+    ncu = len(stack)
+    canon = ((['F.Cu'] + ['In%d.Cu' % i for i in range(1, ncu - 1)] + ['B.Cu'])
+             if ncu > 1 else ['F.Cu'])
+    lid2canon = {lid: canon[k] for k, lid in enumerate(stack)}
+    pour_by_layer = {}
+    for z in b.Zones():
+        zn = z.GetNetname() or ''
+        if not zn:
+            continue
+        for lid in z.GetLayerSet().CuStack():
+            c = lid2canon.get(lid)
+            if c:
+                pour_by_layer.setdefault(c, set()).add(zn)
+    gnd_layers = {c for c, ns_ in pour_by_layer.items()
+                  if any(ground_like(n) for n in ns_)}
+    entries = _stackup_entries(board_path)
+    file_coppers = [e for e in (entries or []) if e['type'] == 'copper']
+    defined = bool(entries) and len(file_coppers) == ncu
+    reasons = []
+    if not defined:
+        reasons.append('no_stackup_in_board_file')
+    copper = []
+    if defined:
+        diels = [e for e in entries if _is_dielectric(e)]
+        if any(e['thickness_mm'] in (None, 0) for e in diels):
+            reasons.append('dielectric_missing_thickness')
+        uniform = (len({e['er'] for e in diels}) == 1 and len({e['thickness_mm'] for e in diels}) == 1)
+        if len(diels) > 1 and uniform:
+            reasons.append('uniform_dielectric_suggests_defaults')
+        pos = {id(e): k for k, e in enumerate(entries)}
+        for k, lid in enumerate(stack):
+            fe = file_coppers[k]
+            j = pos[id(fe)]
+            above = next((entries[m] for m in range(j - 1, -1, -1)
+                          if _is_dielectric(entries[m])), None)
+            below = next((entries[m] for m in range(j + 1, len(entries))
+                          if _is_dielectric(entries[m])), None)
+            mask = None
+            if k == 0:
+                mask = next((entries[m] for m in range(j - 1, -1, -1)
+                             if entries[m]['type'] and 'Solder Mask' in entries[m]['type']), None)
+            elif k == ncu - 1:
+                mask = next((entries[m] for m in range(j + 1, len(entries))
+                             if entries[m]['type'] and 'Solder Mask' in entries[m]['type']), None)
+            def _d(e):
+                return None if e is None else {
+                    'thickness_mm': e['thickness_mm'], 'er': e['er'],
+                    'loss_tangent': e['loss_tangent'], 'material': e['material']}
+            copper.append({
+                'name': canon[k], 'board_name': b.GetLayerName(lid),
+                'thickness_mm': fe['thickness_mm'],
+                'class': ('surface_top' if k == 0 else
+                          'surface_bottom' if k == ncu - 1 else 'inner'),
+                'diel_above': _d(above), 'diel_below': _d(below),
+                'mask': None if mask is None else {
+                    'thickness_mm': mask['thickness_mm'], 'er': mask['er']},
+                'gnd_pour': canon[k] in gnd_layers,
+                'pour_nets': sorted(pour_by_layer.get(canon[k], ())),
+            })
+    net_info = {}
+    if nets:
+        want = set(nets)
+        ns = b.GetDesignSettings().m_NetSettings
+        for n in nets:
+            info = {'pads': 0, 'pad_layers': [], 'netclass': None,
+                    'netclass_width_mm': None, 'netclass_diff_width_mm': None,
+                    'netclass_clearance_mm': None,
+                    'netclass_diff_gap_mm': None, 'track_layers': {},
+                    'length_mm': 0.0, 'vias': 0}
+            try:
+                eff = ns.GetEffectiveNetClass(n)
+                info['netclass'] = eff.GetName()
+                info['netclass_width_mm'] = mm(eff.GetTrackWidth())
+                info['netclass_diff_width_mm'] = mm(eff.GetDiffPairWidth())
+                info['netclass_diff_gap_mm'] = mm(eff.GetDiffPairGap())
+                info['netclass_clearance_mm'] = mm(eff.GetClearance())
+            except Exception:
+                pass
+            net_info[n] = info
+        pad_layers = {n: set() for n in nets}
+        for fp in b.GetFootprints():
+            for p in fp.Pads():
+                n = p.GetNetname()
+                if n in want:
+                    net_info[n]['pads'] += 1
+                    for lid in p.GetLayerSet().CuStack():
+                        c = lid2canon.get(lid)
+                        if c:
+                            pad_layers[n].add(c)
+        for n in nets:
+            net_info[n]['pad_layers'] = [c for c in canon if c in pad_layers[n]]
+        for t in b.GetTracks():
+            n = t.GetNetname()
+            if n not in want:
+                continue
+            if t.Type() == pcbnew.PCB_VIA_T:
+                net_info[n]['vias'] += 1
+            else:
+                c = lid2canon.get(t.GetLayer())
+                if c:
+                    net_info[n]['track_layers'][c] = net_info[n]['track_layers'].get(c, 0) + 1
+                    net_info[n]['length_mm'] += mm(t.GetLength())
+    return {'defined': defined, 'copper_finish': _stackup_finish(board_path),
+            'placeholder': bool(reasons),
+            'placeholder_reasons': reasons,
+            'board_thickness_mm': mm(b.GetDesignSettings().GetBoardThickness()),
+            'copper_layers': canon, 'copper': copper, 'nets': net_info}
+
+
+
+def _arc_sample(t, sagitta_mm=0.02):
+    """Points along a PCB_ARC from start through mid to end,
+    sampled so the chord error stays under sagitta_mm.  Falls back
+    to the bare chord when the three points define no circle."""
+    p1 = (mm(t.GetStart().x), mm(t.GetStart().y))
+    p2 = (mm(t.GetEnd().x), mm(t.GetEnd().y))
+    try:
+        pm = (mm(t.GetMid().x), mm(t.GetMid().y))
+    except Exception:
+        return [p1, p2]
+    (ax, ay), (bx, by), (cx, cy) = p1, pm, p2
+    d = 2.0 * (ax * (by - cy) + bx * (cy - ay) + cx * (ay - by))
+    if abs(d) < 1e-9:
+        return [p1, p2]
+    ux = ((ax * ax + ay * ay) * (by - cy) + (bx * bx + by * by) * (cy - ay)
+          + (cx * cx + cy * cy) * (ay - by)) / d
+    uy = ((ax * ax + ay * ay) * (cx - bx) + (bx * bx + by * by) * (ax - cx)
+          + (cx * cx + cy * cy) * (bx - ax)) / d
+    r = math.hypot(ax - ux, ay - uy)
+    if r <= 0:
+        return [p1, p2]
+    a1 = math.atan2(ay - uy, ax - ux)
+    am = math.atan2(by - uy, bx - ux)
+    a2 = math.atan2(cy - uy, cx - ux)
+    two_pi = 2.0 * math.pi
+    sweep_ccw = (a2 - a1) % two_pi
+    mid_ccw = (am - a1) % two_pi
+    if mid_ccw <= sweep_ccw:
+        sweep, base = sweep_ccw, a1
+    else:
+        sweep, base = -((a1 - a2) % two_pi), a1
+    step = 2.0 * math.acos(max(-1.0, min(1.0, 1.0 - sagitta_mm / r)))
+    n = max(2, int(abs(sweep) / max(step, 1e-6)) + 1)
+    return [(ux + r * math.cos(base + sweep * k / n),
+             uy + r * math.sin(base + sweep * k / n))
+            for k in range(n + 1)]
+
+
+def cmd_hvgeom(board_path):
+    """Copper facts for the HV-domain checks (#70): every net's
+    tracks / pads (with size) / vias / filled zone polygons, the
+    copper layer order, and the Edge_Cuts loops (largest = board
+    outline, the rest = cutouts/slots)."""
+    b = pcbnew.LoadBoard(board_path)
+    refill(b)
+    # stack order from copper_stack (raw layer IDs are NOT in
+    # stack order on KiCad 10 -- B.Cu would sort second)
+    layers = [b.GetLayerName(lid) for lid in copper_stack(b)]
+    lid_of = {}
+    for lid in range(pcbnew.PCB_LAYER_ID_COUNT):
+        nm_ = b.GetLayerName(lid)
+        if nm_:
+            lid_of[nm_] = lid
+    nets = {}
+    def rec(n):
+        return nets.setdefault(n, {'tracks': [], 'pads': [], 'vias': [],
+                                   'zones': []})
+    for t in b.GetTracks():
+        n = t.GetNetname()
+        if not n:
+            continue
+        r = rec(n)
+        if t.Type() == pcbnew.PCB_VIA_T:
+            r['vias'].append({'x': mm(t.GetStart().x),
+                              'y': mm(t.GetStart().y),
+                              'd': mm(t.GetWidth())})
+        elif t.Type() == pcbnew.PCB_ARC_T:
+            # #146 (B21): an arc exported as its chord understates
+            # the copper by the bulge (1.46 mm on a 90-degree R5
+            # arc) -- tessellate through the arc's mid point.
+            lay = b.GetLayerName(t.GetLayer())
+            w = mm(t.GetWidth())
+            pts = _arc_sample(t)
+            for k in range(len(pts) - 1):
+                r['tracks'].append({
+                    'layer': lay,
+                    'x1': pts[k][0], 'y1': pts[k][1],
+                    'x2': pts[k + 1][0], 'y2': pts[k + 1][1], 'w': w})
+        elif t.Type() == pcbnew.PCB_TRACE_T:
+            r['tracks'].append({
+                'layer': b.GetLayerName(t.GetLayer()),
+                'x1': mm(t.GetStart().x), 'y1': mm(t.GetStart().y),
+                'x2': mm(t.GetEnd().x), 'y2': mm(t.GetEnd().y),
+                'w': mm(t.GetWidth())})
+    for fp in b.GetFootprints():
+        for p in fp.Pads():
+            n = p.GetNetname()
+            if not n:
+                continue
+            ls = p.GetLayerSet()
+            pl = [nm_ for nm_ in layers if ls.Contains(lid_of[nm_])]
+            _cx, _cy, _kind, _sx, _sy, _rot, _cr = _pad_sdf_params(p)
+            rec(n)['pads'].append({
+                'ref': fp.GetReference(), 'x': mm(p.GetPosition().x),
+                'y': mm(p.GetPosition().y), 'w': mm(p.GetSize().x),
+                'h': mm(p.GetSize().y), 'layers': pl,
+                # #146 (B21): real pad geometry for the HV checker
+                # (an inscribed disc overstates the gap between
+                # rectangular pads by up to ~0.8 mm)
+                'skind': _kind, 'sx': _sx, 'sy': _sy, 'rot': _rot})
+    for z in b.Zones():
+        n = z.GetNetname()
+        if not n:
+            continue
+        for lay in layers:
+            if not z.GetLayerSet().Contains(lid_of[lay]):
+                continue
+            poly = z.GetFilledPolysList(lid_of[lay])
+            for oi in range(poly.OutlineCount()):
+                pts = [(mm(pt.x), mm(pt.y))
+                       for pt in poly.Outline(oi).CPoints()]
+                if len(pts) >= 3:
+                    rec(n)['zones'].append({'layer': lay, 'pts': pts})
+    # #146 (B21): prefer KiCad's own board polygon (handles
+    # rounded corners and arcs exactly); the drawings walk below
+    # remains as fallback.  Holes arrive as their own outlines and
+    # join the same area-sorted loop list (largest = outline).
+    loops = []
+    try:
+        ps = b.GetBoardPolygonOutlines()
+        for oi in range(ps.OutlineCount()):
+            pts = [(mm(pt.x), mm(pt.y)) for pt in ps.Outline(oi).CPoints()]
+            if len(pts) >= 3:
+                loops.append(pts)
+            for hi in range(ps.HoleCount(oi)):
+                hpts = [(mm(pt.x), mm(pt.y))
+                        for pt in ps.Hole(oi, hi).CPoints()]
+                if len(hpts) >= 3:
+                    loops.append(hpts)
+    except Exception:
+        loops = []
+    if loops:
+        def _area(lp):
+            return abs(sum(lp[i][0] * lp[(i + 1) % len(lp)][1]
+                           - lp[(i + 1) % len(lp)][0] * lp[i][1]
+                           for i in range(len(lp))) / 2.0)
+        loops.sort(key=_area, reverse=True)
+        return {'nets': nets, 'layers': layers,
+                'outline': loops[0], 'cutouts': loops[1:]}
+    segs = []
+    ec = lid_of.get('Edge.Cuts')
+    pre_loops = []
+    for d in b.GetDrawings():
+        if d.GetLayer() != ec or d.Type() != pcbnew.PCB_SHAPE_T:
+            continue
+        shape = d.GetShape()
+        if shape == pcbnew.SHAPE_T_SEGMENT:
+            segs.append((mm(d.GetStart().x), mm(d.GetStart().y),
+                         mm(d.GetEnd().x), mm(d.GetEnd().y)))
+        elif shape == pcbnew.SHAPE_T_RECT:
+            x1, y1 = mm(d.GetStart().x), mm(d.GetStart().y)
+            x2, y2 = mm(d.GetEnd().x), mm(d.GetEnd().y)
+            pre_loops.append([(x1, y1), (x2, y1), (x2, y2), (x1, y2)])
+        elif shape == pcbnew.SHAPE_T_CIRCLE:
+            cx, cy = mm(d.GetCenter().x), mm(d.GetCenter().y)
+            r = mm(d.GetRadius())
+            pre_loops.append([(cx + r * math.cos(2 * math.pi * k / 24),
+                               cy + r * math.sin(2 * math.pi * k / 24))
+                              for k in range(24)])
+    loops = []
+    used = [False] * len(segs)
+    for i, s in enumerate(segs):
+        if used[i]:
+            continue
+        used[i] = True
+        loop = [(s[0], s[1]), (s[2], s[3])]
+        grew = True
+        while grew:
+            grew = False
+            for j, t in enumerate(segs):
+                if used[j]:
+                    continue
+                for k in (0, 1):
+                    px, py = (t[0], t[1]) if k == 0 else (t[2], t[3])
+                    if abs(px - loop[-1][0]) < 0.02 and abs(py - loop[-1][1]) < 0.02:
+                        loop.append((t[2], t[3]) if k == 0 else (t[0], t[1]))
+                        used[j] = True; grew = True
+                        break
+        if len(loop) >= 4 and abs(loop[0][0] - loop[-1][0]) < 0.02                 and abs(loop[0][1] - loop[-1][1]) < 0.02:
+            loops.append(loop[:-1])
+    def area(lp):
+        return abs(sum(lp[i][0] * lp[(i + 1) % len(lp)][1]
+                       - lp[(i + 1) % len(lp)][0] * lp[i][1]
+                       for i in range(len(lp))) / 2.0)
+    loops = loops + pre_loops
+    loops.sort(key=area, reverse=True)
+    return {'nets': nets, 'layers': layers,
+            'outline': loops[0] if loops else [],
+            'cutouts': loops[1:] if len(loops) > 1 else []}
+
+
+
+# ---------------------------------------------------------------- rfgeom
+# #67 Step 2 fact extraction: everything ai_router.rfcheck needs, measured
+# with pcbnew so the rule module stays pure.  The spec (JSON, --spec)
+# carries, per marked net: the reference layer + dielectric height for
+# each routed layer (the corridor is +/-3h, annex GATE-1), the ground
+# net name, the return-via ceiling (for the `within` count) and the
+# declared pi-match footprint references (GATE-7 presence).
+
+def _canon_layers(b):
+    stack = copper_stack(b)
+    ncu = len(stack)
+    canon = ((['F.Cu'] + ['In%d.Cu' % i for i in range(1, ncu - 1)] + ['B.Cu'])
+             if ncu > 1 else ['F.Cu'])
+    return {lid: canon[k] for k, lid in enumerate(stack)}, canon
+
+
+def _split_segments(segs, pts):
+    # Planarise: split segments at junction points lying on them (a stub
+    # landing mid-segment is a T-junction in KiCad connectivity, but a
+    # graph built from endpoints alone sees two dangling ends).
+    # pts: [(x, y, canonical_layer)] candidate junction points.
+    out = []
+    for s in segs:
+        cuts = []
+        dx, dy = s['x2'] - s['x1'], s['y2'] - s['y1']
+        L2 = dx * dx + dy * dy
+        if L2 > 0:
+            for (px, py, pl) in pts:
+                if pl != s['layer']:
+                    continue
+                if (px, py) in ((s['x1'], s['y1']), (s['x2'], s['y2'])):
+                    continue
+                if seg_pt(px, py, s['x1'], s['y1'], s['x2'], s['y2']) > 0.002:
+                    continue
+                u = ((px - s['x1']) * dx + (py - s['y1']) * dy) / L2
+                if 0.001 < u < 0.999:
+                    cuts.append((u, px, py))
+        if not cuts:
+            out.append(s)
+            continue
+        cuts.sort()
+        chain = [(s['x1'], s['y1'])] + [(px, py) for (_u, px, py) in cuts] + [(s['x2'], s['y2'])]
+        for (ax, ay), (bx, by) in zip(chain, chain[1:]):
+            ns = dict(s)
+            ns['x1'], ns['y1'], ns['x2'], ns['y2'] = ax, ay, bx, by
+            ns['len'] = math.hypot(bx - ax, by - ay)
+            out.append(ns)
+    return out
+
+
+def _arc_chord_segs(t, layer_c):
+    """Tessellate a PCB_ARC into straight chord segment dicts (#92:
+    the corridor checks walk segments -- arcs must participate or a
+    curved feed's corridor is never checked)."""
+    w = mm(t.GetWidth())
+    sx, sy = mm(t.GetStart().x), mm(t.GetStart().y)
+    ex, ey = mm(t.GetEnd().x), mm(t.GetEnd().y)
+    cx, cy = mm(t.GetCenter().x), mm(t.GetCenter().y)
+    r = mm(t.GetRadius())
+    if r <= 0:
+        return [{'layer': layer_c, 'x1': sx, 'y1': sy, 'x2': ex, 'y2': ey,
+                 'w': w, 'len': math.hypot(ex - sx, ey - sy)}]
+    mx, my = mm(t.GetMid().x), mm(t.GetMid().y)
+    a0 = math.atan2(sy - cy, sx - cx)
+    d1 = (math.atan2(my - cy, mx - cx) - a0) % (2 * math.pi)
+    d2 = (math.atan2(ey - cy, ex - cx) - a0) % (2 * math.pi)
+    sweep = d2 if d1 <= d2 else d2 - 2 * math.pi
+    n = max(2, int(abs(sweep) * r / 0.25) + 1)
+    pts = [(cx + r * math.cos(a0 + sweep * k / n),
+            cy + r * math.sin(a0 + sweep * k / n)) for k in range(n + 1)]
+    return [{'layer': layer_c, 'x1': pts[k][0], 'y1': pts[k][1],
+             'x2': pts[k + 1][0], 'y2': pts[k + 1][1], 'w': w,
+             'len': math.hypot(pts[k + 1][0] - pts[k][0],
+                               pts[k + 1][1] - pts[k][1])}
+            for k in range(n)]
+
+
+def cmd_rfgeom(board_path, spec):
+    b = pcbnew.LoadBoard(board_path)
+    refill(b)
+    lid2canon, canon = _canon_layers(b)
+    canon2lid = {v: k for k, v in lid2canon.items()}
+    # zone fills per (canonical layer, net): [(SHAPE_POLY_SET, [outline idx])]
+    fills = {}
+    for z in b.Zones():
+        zn = z.GetNetname() or ''
+        if not zn:
+            continue
+        for lid in z.GetLayerSet().CuStack():
+            c = lid2canon.get(lid)
+            if not c:
+                continue
+            try:
+                ps = z.GetFilledPolysList(lid)
+            except Exception:
+                continue
+            if ps and ps.OutlineCount():
+                fills.setdefault((c, zn), []).append(ps)
+    all_pads = []   # (netname, ref, num, pad, sdf params)
+    for fp in b.GetFootprints():
+        for p in fp.Pads():
+            all_pads.append((p.GetNetname(), fp.GetReference(), p.GetNumber(), p, _pad_sdf_params(p)))
+    all_tracks = list(b.GetTracks())
+    arc_chords = []   # (netname, chord seg) for every arc track (#92)
+    for _t in all_tracks:
+        if _t.Type() == pcbnew.PCB_ARC_T:
+            for _cs in _arc_chord_segs(_t, lid2canon.get(_t.GetLayer())):
+                arc_chords.append((_t.GetNetname(), _cs))
+
+    def covered(x, y, layer_c, net):
+        pt = pcbnew.VECTOR2I(nm(x), nm(y))
+        for ps in fills.get((layer_c, net), []):
+            for oi in range(ps.OutlineCount()):
+                if ps.Contains(pt, oi):
+                    return True
+        for (n, _r, _num, _p, prm) in all_pads:
+            if n == net and _pad_sdf_dist(prm, x, y) <= 0.0:
+                # pad counts only if it has copper on this layer
+                if layer_c in [lid2canon.get(l) for l in _p.GetLayerSet().CuStack()]:
+                    return True
+        for t in all_tracks:
+            if t.GetNetname() == net and t.Type() != pcbnew.PCB_VIA_T                     and lid2canon.get(t.GetLayer()) == layer_c:
+                if seg_pt(x, y, mm(t.GetStart().x), mm(t.GetStart().y),
+                          mm(t.GetEnd().x), mm(t.GetEnd().y)) <= mm(t.GetWidth()) / 2:
+                    return True
+        for (n2, cs) in arc_chords:
+            if n2 == net and cs['layer'] == layer_c and \
+                    seg_pt(x, y, cs['x1'], cs['y1'], cs['x2'], cs['y2']) <= cs['w'] / 2:
+                return True
+        return False
+
+    out = {}
+    for net, ns in (spec.get('nets') or {}).items():
+        gnd = ns.get('gnd_net') or 'GND'
+        refs = ns.get('refs') or {}
+        segs, arcs, vias, pads = [], [], [], []
+        chords = [cs for (n2, cs) in arc_chords if n2 == net]
+        for t in all_tracks:
+            if t.GetNetname() != net:
+                continue
+            c = lid2canon.get(t.GetLayer())
+            if t.Type() == pcbnew.PCB_VIA_T:
+                vias.append({'x': mm(t.GetPosition().x), 'y': mm(t.GetPosition().y)})
+            elif t.Type() == pcbnew.PCB_ARC_T:
+                arcs.append({'layer': c, 'sx': mm(t.GetStart().x), 'sy': mm(t.GetStart().y),
+                             'ex': mm(t.GetEnd().x), 'ey': mm(t.GetEnd().y),
+                             'w': mm(t.GetWidth()), 'len': mm(t.GetLength())})
+            else:
+                segs.append({'layer': c, 'x1': mm(t.GetStart().x), 'y1': mm(t.GetStart().y),
+                             'x2': mm(t.GetEnd().x), 'y2': mm(t.GetEnd().y),
+                             'w': mm(t.GetWidth()), 'len': mm(t.GetLength())})
+        for (n, ref, num, p, _prm) in all_pads:
+            if n != net:
+                continue
+            layers = [lid2canon[l] for l in p.GetLayerSet().CuStack() if l in lid2canon]
+            pads.append({'ref': ref, 'num': num, 'x': mm(p.GetPosition().x),
+                         'y': mm(p.GetPosition().y), 'layers': layers,
+                         'thru': p.GetDrillSize().x > 0})
+        _pts = []
+        for _s in segs:
+            _pts += [(_s['x1'], _s['y1'], _s['layer']), (_s['x2'], _s['y2'], _s['layer'])]
+        for _a in arcs:
+            _pts += [(_a['sx'], _a['sy'], _a['layer']), (_a['ex'], _a['ey'], _a['layer'])]
+        for _v in vias:
+            _pts += [(_v['x'], _v['y'], _L) for _L in canon]
+        for _p in pads:
+            _pts += [(_p['x'], _p['y'], _L) for _L in _p['layers']]
+        segs = _split_segments(segs, _pts)
+        # --- return-via facts: nearest ground via / ground PTH pad
+        gnd_pts = [(mm(t.GetPosition().x), mm(t.GetPosition().y))
+                   for t in all_tracks if t.GetNetname() == gnd and t.Type() == pcbnew.PCB_VIA_T]
+        gnd_pts += [(prm[0], prm[1]) for (n, _r, _num, p, prm) in all_pads
+                    if n == gnd and p.GetDrillSize().x > 0]
+        ceiling = ns.get('ceiling_mm') or 2.54
+        return_vias = []
+        for v in vias:
+            ds = [math.hypot(v['x'] - gx, v['y'] - gy) for (gx, gy) in gnd_pts]
+            return_vias.append({'nearest_mm': round(min(ds), 3) if ds else None,
+                                'within': sum(1 for d in ds if d <= ceiling)})
+        # --- corridor sampling (GATE-1) + foreign copper (GATE-11)
+        corridor, foreign = {}, []
+        own_vias = [(v['x'], v['y']) for v in vias]
+        for layer, rlist in refs.items():
+            layer_segs = [s for s in segs if s['layer'] == layer] + \
+                         [s for s in chords if s['layer'] == layer]
+            if not layer_segs:
+                continue
+            for rent in rlist:
+                ref_layer, h = rent['ref_layer'], rent['h_mm']
+                half = 3.0 * h
+                pitch = max(0.1, h / 4.0)
+                offs = [-half, -2 * half / 3, -half / 3, 0.0, half / 3, 2 * half / 3, half]
+                sev_runs, gap_runs = [], []
+                for s in layer_segs:
+                    dx, dy = s['x2'] - s['x1'], s['y2'] - s['y1']
+                    L = math.hypot(dx, dy)
+                    if L < 1e-9:
+                        continue
+                    ux, uy = dx / L, dy / L
+                    px, py = -uy, ux
+                    nsteps = max(1, int(L / pitch))
+                    run_sev, run_gap = None, None
+                    for k in range(nsteps + 1):
+                        cx = s['x1'] + ux * (L * k / nsteps)
+                        cy = s['y1'] + uy * (L * k / nsteps)
+                        if any(math.hypot(cx - vx, cy - vy) < 0.6 for (vx, vy) in own_vias):
+                            continue  # the feed's own via antipads are by design
+                        cov = [covered(cx + px * o, cy + py * o, ref_layer, gnd) for o in offs]
+                        if not any(cov):
+                            run_sev = run_sev or [cx, cy, 0]
+                            run_sev[2] += pitch
+                        elif run_sev:
+                            sev_runs.append({'x': round(run_sev[0], 2), 'y': round(run_sev[1], 2),
+                                             'len_mm': round(run_sev[2], 2)}); run_sev = None
+                        if not cov[3]:
+                            run_gap = run_gap or [cx, cy, 0]
+                            run_gap[2] += pitch
+                        elif run_gap:
+                            gap_runs.append({'x': round(run_gap[0], 2), 'y': round(run_gap[1], 2),
+                                             'len_mm': round(run_gap[2], 2)}); run_gap = None
+                    if run_sev:
+                        sev_runs.append({'x': round(run_sev[0], 2), 'y': round(run_sev[1], 2), 'len_mm': round(run_sev[2], 2)})
+                    if run_gap:
+                        gap_runs.append({'x': round(run_gap[0], 2), 'y': round(run_gap[1], 2), 'len_mm': round(run_gap[2], 2)})
+                key = layer if len(rlist) == 1 else '%s->%s' % (layer, ref_layer)
+                corridor[key] = {'severed': sev_runs, 'centre_gaps': gap_runs,
+                                 'ref_layer': ref_layer, 'h_mm': h}
+                # foreign tracks on the reference layer inside the band
+                for t in all_tracks:
+                    if t.GetNetname() == net or t.GetNetname() == gnd:
+                        # #145 (B20 row 2): the ground net's own
+                        # copper -- including the fence/return vias
+                        # the treatments place -- is the reference,
+                        # not foreign copper
+                        continue
+                    if t.Type() == pcbnew.PCB_VIA_T:
+                        # #91: GetLayer() reports a via's top layer
+                        # (F_Cu for a through via) -- test the layers
+                        # it actually spans, or GATE-11 never sees
+                        # vias on inner reference layers.
+                        if ref_layer not in [lid2canon.get(l) for l in t.GetLayerSet().CuStack()]:
+                            continue
+                    elif lid2canon.get(t.GetLayer()) != ref_layer:
+                        continue
+                    if t.Type() == pcbnew.PCB_VIA_T:
+                        vx, vy = mm(t.GetPosition().x), mm(t.GetPosition().y)
+                        if any(seg_pt(vx, vy, s['x1'], s['y1'], s['x2'], s['y2']) < half + mm(t.GetWidth()) / 2 for s in layer_segs):
+                            foreign.append({'net': t.GetNetname(), 'layer': ref_layer, 'kind': 'via',
+                                            'x': round(vx, 2), 'y': round(vy, 2)})
+                    else:
+                        fx1, fy1 = mm(t.GetStart().x), mm(t.GetStart().y)
+                        fx2, fy2 = mm(t.GetEnd().x), mm(t.GetEnd().y)
+                        if any(seg_seg_dist((fx1, fy1, fx2, fy2), (s['x1'], s['y1'], s['x2'], s['y2'])) < half + mm(t.GetWidth()) / 2 for s in layer_segs):
+                            foreign.append({'net': t.GetNetname(), 'layer': ref_layer, 'kind': 'track',
+                                            'x': round((fx1 + fx2) / 2, 2), 'y': round((fy1 + fy2) / 2, 2)})
+        # --- floating pour islands on the feed's own layers (GATE-6)
+        islands = []
+        net_layers = {s['layer'] for s in segs} | {a['layer'] for a in arcs}
+        for (layer_c, zn), pss in fills.items():
+            if layer_c not in net_layers:
+                continue
+            h = (refs.get(layer_c) or [{}])[0].get('h_mm') or 1.0
+            reach = 3.0 * h + 1.0
+            own = [(prm[0], prm[1]) for (n, _r, _num, _p, prm) in all_pads if n == zn]
+            own_vias = [(mm(t.GetPosition().x), mm(t.GetPosition().y), mm(t.GetWidth()))
+                        for t in all_tracks if t.GetNetname() == zn and t.Type() == pcbnew.PCB_VIA_T]
+            for ps in pss:
+                for oi in range(ps.OutlineCount()):
+                    o = ps.Outline(oi)
+                    pts = [(mm(o.CPoint(k).x), mm(o.CPoint(k).y)) for k in range(o.PointCount())]
+                    if not pts:
+                        continue
+                    cx = sum(p[0] for p in pts) / len(pts); cy = sum(p[1] for p in pts) / len(pts)
+                    centre = pcbnew.VECTOR2I(nm(cx), nm(cy))
+                    has_pad = any(ps.Contains(pcbnew.VECTOR2I(nm(px), nm(py)), oi) for (px, py) in own)
+                    # #94: a same-net via inside the fill stitches it
+                    # to the net's copper -- not a floating island.
+                    # (Probe the annulus, not just the drill centre.)
+                    has_via = any(ps.Contains(pcbnew.VECTOR2I(nm(vx + ox), nm(vy + oy)), oi)
+                                  for (vx, vy, vw) in own_vias
+                                  for (ox, oy) in ((0.0, 0.0), (0.375 * vw, 0.0), (-0.375 * vw, 0.0),
+                                                   (0.0, 0.375 * vw), (0.0, -0.375 * vw)))
+                    near = any(seg_pt(cx, cy, s['x1'], s['y1'], s['x2'], s['y2']) < reach
+                               for s in segs + chords if s['layer'] == layer_c)
+                    if near and not has_pad and not has_via:
+                        islands.append({'net': zn, 'layer': layer_c,
+                                        'x': round(cx, 2), 'y': round(cy, 2)})
+        # --- antenna keep-out intrusion (GATE-2): rule areas of the
+        # footprints this net terminates on, vs other nets' copper.
+        intrusions = []
+        net_refs = {p['ref'] for p in pads}
+        for fp in b.GetFootprints():
+            if fp.GetReference() not in net_refs:
+                continue
+            for z in fp.Zones():
+                if not z.GetIsRuleArea():
+                    continue
+                ps = z.Outline()
+                def _inside(x, y):
+                    pt = pcbnew.VECTOR2I(nm(x), nm(y))
+                    return any(ps.Contains(pt, oi) for oi in range(ps.OutlineCount()))
+                for t in all_tracks:
+                    if t.GetNetname() == net:
+                        continue
+                    if t.Type() == pcbnew.PCB_VIA_T:
+                        vx, vy = mm(t.GetPosition().x), mm(t.GetPosition().y)
+                        if _inside(vx, vy):
+                            intrusions.append({'net': t.GetNetname(), 'kind': 'via', 'x': round(vx, 2), 'y': round(vy, 2), 'footprint': fp.GetReference()})
+                    else:
+                        q1 = (mm(t.GetStart().x), mm(t.GetStart().y))
+                        q2 = (mm(t.GetEnd().x), mm(t.GetEnd().y))
+                        hit = _inside(*q1) or _inside(*q2)
+                        if not hit:
+                            # #93: endpoints outside does not mean the
+                            # track misses the keep-out -- test the
+                            # segment against every outline edge.
+                            for oi in range(ps.OutlineCount()):
+                                o = ps.Outline(oi)
+                                pts = [(mm(o.CPoint(k).x), mm(o.CPoint(k).y)) for k in range(o.PointCount())]
+                                for k in range(len(pts)):
+                                    e1, e2 = pts[k], pts[(k + 1) % len(pts)]
+                                    if seg_seg_dist((q1[0], q1[1], q2[0], q2[1]), (e1[0], e1[1], e2[0], e2[1])) <= 0.0:
+                                        hit = True
+                                        break
+                                if hit:
+                                    break
+                        if hit:
+                            intrusions.append({'net': t.GetNetname(), 'kind': 'track', 'x': round(q1[0], 2), 'y': round(q1[1], 2), 'footprint': fp.GetReference()})
+                for (n, ref, num, p, _prm) in all_pads:
+                    if n == net or ref == fp.GetReference():
+                        continue
+                    if _inside(mm(p.GetPosition().x), mm(p.GetPosition().y)):
+                        intrusions.append({'net': n, 'kind': 'pad', 'x': round(mm(p.GetPosition().x), 2), 'y': round(mm(p.GetPosition().y), 2), 'footprint': fp.GetReference()})
+        # --- ground-pad zone connections on connected footprints (GATE-8)
+        gnd_conns = []
+        zones_by_net = {}
+        for z in b.Zones():
+            zones_by_net.setdefault(z.GetNetname() or '', []).append(z)
+        for fp in b.GetFootprints():
+            if fp.GetReference() not in net_refs:
+                continue
+            for p in fp.Pads():
+                if p.GetNetname() != gnd:
+                    continue
+                conn = 'unknown'
+                try:
+                    local = p.GetLocalZoneConnection()
+                    if local != pcbnew.ZONE_CONNECTION_INHERITED:
+                        eff = local
+                    else:
+                        eff = None
+                        for z in zones_by_net.get(gnd, []):
+                            eff = z.GetPadConnection()
+                            break
+                    if eff in (pcbnew.ZONE_CONNECTION_THERMAL, pcbnew.ZONE_CONNECTION_THT_THERMAL):
+                        conn = 'thermal'
+                    elif eff == pcbnew.ZONE_CONNECTION_FULL:
+                        conn = 'solid'
+                    elif eff == pcbnew.ZONE_CONNECTION_NONE:
+                        conn = 'none'
+                except Exception:
+                    conn = 'unknown'
+                gnd_conns.append({'ref': fp.GetReference(), 'num': p.GetNumber(), 'connection': conn})
+        # --- pi-match presence (GATE-7)
+        pi_presence = {}
+        fp_by_ref = {fp.GetReference(): fp for fp in b.GetFootprints()}
+        for ref in ns.get('pi_refs') or []:
+            fp = fp_by_ref.get(ref)
+            pi_presence[ref] = {'exists': fp is not None,
+                                'on_net': bool(fp) and any(p.GetNetname() == net for p in fp.Pads())}
+        out[net] = {'segments': segs, 'arcs': arcs, 'vias': vias, 'pads': pads,
+                    'return_vias': return_vias, 'corridor': corridor,
+                    'foreign_under': foreign, 'floating_islands': islands,
+                    'keepout_intrusions': intrusions,
+                    'gnd_pad_connections': gnd_conns, 'pi_presence': pi_presence}
+    return out
+
+
+# ------------------------------------------------------- RF treatments
+# #67 Step 2 treatments.  All three commands place copper only where it
+# is legal by the same rules the stitch command enforces (clearance to
+# foreign pads/tracks/vias with the ground netclass via, no-via rule
+# areas, containment in the ground pour on both outer layers and on
+# every inner layer that carries a ground zone) and refill at the end.
+# The pipeline admits or rolls back each command as a unit through the
+# acceptance gate, so a treatment can never silently degrade a board.
+
+class _ViaSites:
+    def __init__(self, b, gnd, contain_net='__same__'):
+        # legality core for placing vias of net `gnd` (the parameter
+        # name is historical): foreign-copper clearance with the
+        # net's own class via size, no-via rule areas, and -- when
+        # contain_net is a net name -- containment in that net's
+        # filled pours on every layer that carries one (the stitch
+        # rule for ground vias).  contain_net=None skips containment
+        # (power-net vias: the antipad in a crossed plane is the
+        # standard layer transition, and the DRC gate arbitrates).
+        self.b = b
+        self.gnd = gnd
+        self.contain_net = gnd if contain_net == '__same__' else contain_net
+        vw, vd = net_class_via(b, gnd)
+        self.vw, self.vd = vw, vd
+        try:
+            self.clr = mm(b.GetDesignSettings().m_NetSettings.GetEffectiveNetClass(gnd).GetClearance())
+        except Exception:
+            self.clr = 0.2
+        self.fills = {}        # layer id -> [(poly_set, [outline idx])]
+        self.inner = []        # inner layer ids carrying a zone of contain_net
+        stack = copper_stack(b)
+        for z in b.Zones():
+            if self.contain_net is None or z.GetNetname() != self.contain_net:
+                continue
+            for lid in z.GetLayerSet().CuStack():
+                try:
+                    ps = z.GetFilledPolysList(lid)
+                except Exception:
+                    continue
+                if ps and ps.OutlineCount():
+                    self.fills.setdefault(lid, []).append(ps)
+                    if lid not in (stack[0], stack[-1]) and lid not in self.inner:
+                        self.inner.append(lid)
+        self.outer = [stack[0], stack[-1]] if len(stack) > 1 else [stack[0]]
+        self.pads = [(p.GetNetname(), _pad_sdf_params(p))
+                     for fp in b.GetFootprints() for p in fp.Pads()]
+        self.segs = [(mm(t.GetStart().x), mm(t.GetStart().y), mm(t.GetEnd().x),
+                      mm(t.GetEnd().y), t.GetLayer(), mm(t.GetWidth()), t.GetNetname())
+                     for t in b.GetTracks() if t.Type() != pcbnew.PCB_VIA_T]
+        self.vias = [(mm(t.GetPosition().x), mm(t.GetPosition().y), mm(t.GetWidth()), t.GetNetname())
+                     for t in b.GetTracks() if t.Type() == pcbnew.PCB_VIA_T]
+        self.novia = []
+        # #78: GetDoNotAllowVias() is the KiCad 10 API (the old
+        # GetZoneRuleAreaSettings().GetNoVia() call does not exist and
+        # raised AttributeError on any board with a rule-area zone);
+        # footprint-embedded rule areas count too (_all_zones pattern).
+        _allz = list(b.Zones())
+        for fp in b.GetFootprints(): _allz.extend(list(fp.Zones()))
+        for z in _allz:
+            if z.GetIsRuleArea() and z.GetDoNotAllowVias():
+                self.novia.append(z.Outline())
+        # #78: same-net drill facts for the hole_to_hole test in ok()
+        self.vdrills = [(mm(t.GetPosition().x), mm(t.GetPosition().y), mm(t.GetDrillValue()) / 2, t.GetNetname())
+                        for t in b.GetTracks() if t.Type() == pcbnew.PCB_VIA_T]
+        # #111: EVERY pad drill, with its net -- ok() owes foreign
+        # drills the hole rules, not just the copper ones.
+        self.pad_drills = [(mm(p.GetPosition().x), mm(p.GetPosition().y), max(mm(p.GetDrillSize().x), mm(p.GetDrillSize().y)) / 2, p.GetNetname())
+                           for fp in b.GetFootprints() for p in fp.Pads()
+                           if p.GetDrillSize().x > 0]
+        try: self.h2h = mm(b.GetDesignSettings().m_HoleToHoleMin)
+        except Exception: self.h2h = 0.25
+        try: self.hole_clr = mm(b.GetDesignSettings().m_HoleClearance)
+        except Exception: self.hole_clr = 0.25
+        try: self.edge_clr = mm(b.GetDesignSettings().m_CopperEdgeClearance)
+        except Exception: self.edge_clr = 0.5
+        self.edge_segs = []
+        if self.edge_clr > 0:
+            def _es(dr):
+                if dr.Type() == pcbnew.PCB_SHAPE_T and dr.GetShape() == pcbnew.SHAPE_T_SEGMENT:
+                    self.edge_segs.append((mm(dr.GetStart().x), mm(dr.GetStart().y), mm(dr.GetEnd().x), mm(dr.GetEnd().y)))
+                else:
+                    bb = dr.GetBoundingBox()
+                    el, et, er, eb = mm(bb.GetLeft()), mm(bb.GetTop()), mm(bb.GetRight()), mm(bb.GetBottom())
+                    self.edge_segs.extend([(el, et, er, et), (er, et, er, eb), (er, eb, el, eb), (el, eb, el, et)])
+            for dr in b.GetDrawings():
+                if dr.GetLayer() == pcbnew.Edge_Cuts: _es(dr)
+            for fp in b.GetFootprints():
+                for dr in fp.GraphicalItems():
+                    if dr.GetLayer() == pcbnew.Edge_Cuts: _es(dr)
+
+    def _inside_gnd(self, lid, x, y):
+        pt = pcbnew.VECTOR2I(nm(x), nm(y))
+        for ps in self.fills.get(lid, []):
+            for oi in range(ps.OutlineCount()):
+                if ps.Contains(pt, oi):
+                    return True
+        return False
+
+    def _hole_ok(self, x, y, hx, hy, hdr):
+        # #111 (residual of #78): a FOREIGN drill is owed the hole
+        # rules, not the copper ones -- hole_clearance (its drill
+        # edge to this via's copper edge) and hole_to_hole (drill
+        # edge to drill edge).  An NPTH pad carries ~no copper, so
+        # the pad-SDF copper test in ok() is nearly blind to it: a
+        # candidate could pass ok() and still fail DRC, rolling the
+        # whole rf_vias/power_vias pass back at the gate.
+        d = math.hypot(x - hx, y - hy)
+        if d < hdr + self.hole_clr + self.vw / 2: return False
+        if d < hdr + self.h2h + self.vd / 2: return False
+        return True
+
+    def ok(self, x, y):
+        r = self.vw / 2
+        for (n, prm) in self.pads:
+            if n != self.gnd and _pad_sdf_dist(prm, x, y) < self.clr + r:
+                return False
+        for (ax, ay, bx, by, lid, w, n) in self.segs:
+            if n != self.gnd and seg_pt(x, y, ax, ay, bx, by) < self.clr + r + w / 2:
+                return False
+        for (vx, vy, w, n) in self.vias:
+            if n != self.gnd and math.hypot(x - vx, y - vy) < self.clr + r + w / 2:
+                return False
+        # #78: hole_to_hole binds same-net drills too -- without this,
+        # cmd_power_vias ring neighbours land 0.31 mm apart with
+        # 0.6 mm vias (physically overlapping barrels).
+        for (vx, vy, dr, n) in self.vdrills:
+            if n == self.gnd:
+                if math.hypot(x - vx, y - vy) < dr + self.vd / 2 + self.h2h:
+                    return False
+            elif not self._hole_ok(x, y, vx, vy, dr):
+                return False
+        for (px_, py_, dr, n) in self.pad_drills:
+            if n == self.gnd:
+                if math.hypot(x - px_, y - py_) < dr + self.vd / 2 + self.h2h:
+                    return False
+            elif not self._hole_ok(x, y, px_, py_, dr):
+                return False
+        for (ex1, ey1, ex2, ey2) in self.edge_segs:
+            if seg_pt(x, y, ex1, ey1, ex2, ey2) < r + self.edge_clr:
+                return False
+        pt = pcbnew.VECTOR2I(nm(x), nm(y))
+        for ps in self.novia:
+            for oi in range(ps.OutlineCount()):
+                if ps.Contains(pt, oi):
+                    return False
+                # #78: dilate by the via radius -- DRC tests the via
+                # DISC against the area, not the centre point.
+                _o = ps.Outline(oi)
+                _pts = [(mm(_o.CPoint(k).x), mm(_o.CPoint(k).y)) for k in range(_o.PointCount())]
+                for i in range(len(_pts)):
+                    q = _pts[(i + 1) % len(_pts)]
+                    if seg_pt(x, y, _pts[i][0], _pts[i][1], q[0], q[1]) < r:
+                        return False
+        if self.contain_net is not None:
+            for lid in self.outer + self.inner:
+                if lid in self.fills and not self._inside_gnd(lid, x, y):
+                    return False
+        return True
+
+    def place(self, x, y):
+        nets = {n: self.b.FindNet(n) for n in (self.gnd,)}
+        v = add_via(self.b, nets, self.gnd, x, y, self.vw, self.vd)
+        self.vias.append((x, y, self.vw, self.gnd))
+        self.vdrills.append((x, y, self.vd / 2, self.gnd))
+        return v
+
+
+def cmd_rf_vias(board_path, spec):
+    # Annex GEN-3: every signal via of a marked net gets a ground return
+    # via inside the band ceiling (a symmetric pair where both sides are
+    # legal - the pair is what keeps the return loop small).
+    b = pcbnew.LoadBoard(board_path)
+    refill(b)
+    placed, unplaced = [], []
+    for net, ns in (spec.get('nets') or {}).items():
+        gnd = ns.get('gnd_net') or 'GND'
+        ceiling = ns.get('ceiling_mm') or 2.54
+        sites = _ViaSites(b, gnd)
+        gnd_pts = [(x, y) for (x, y, _w, n) in sites.vias if n == gnd]
+        gnd_pts += [prm[:2] for (n, prm) in sites.pads if n == gnd]
+        sig_vias = [(x, y) for (x, y, _w, n) in sites.vias if n == net]
+        for (x, y) in sig_vias:
+            if any(math.hypot(x - gx, y - gy) <= ceiling for (gx, gy) in gnd_pts):
+                continue
+            done = False
+            for frac in (0.5, 0.65, 0.8):
+                r = ceiling * frac
+                for k in range(8):
+                    th = math.pi * k / 4
+                    ax, ay = x + r * math.cos(th), y + r * math.sin(th)
+                    bx, by = x - r * math.cos(th), y - r * math.sin(th)
+                    if sites.ok(ax, ay) and sites.ok(bx, by):
+                        sites.place(ax, ay); sites.place(bx, by)
+                        placed += [(round(ax, 2), round(ay, 2)), (round(bx, 2), round(by, 2))]
+                        gnd_pts += [(ax, ay), (bx, by)]
+                        done = True
+                        break
+                if done:
+                    break
+            if not done:
+                for frac in (0.5, 0.65, 0.8):
+                    r = ceiling * frac
+                    for k in range(8):
+                        th = math.pi * k / 4
+                        ax, ay = x + r * math.cos(th), y + r * math.sin(th)
+                        if sites.ok(ax, ay):
+                            sites.place(ax, ay)
+                            placed.append((round(ax, 2), round(ay, 2)))
+                            gnd_pts.append((ax, ay))
+                            done = True
+                            break
+                    if done:
+                        break
+            if not done:
+                unplaced.append((round(x, 2), round(y, 2)))
+    refill(b)
+    pcbnew.SaveBoard(board_path, b)
+    return {'placed': placed, 'unplaced': unplaced}
+
+
+def cmd_rf_fence(board_path, spec):
+    # Annex GEN-4: fencing is coplanar ground tying only - ground vias at
+    # the band pitch alongside a coplanar feed, tied into the same-layer
+    # pour (containment is part of _ViaSites.ok).  No shielding claim.
+    b = pcbnew.LoadBoard(board_path)
+    refill(b)
+    placed = []
+    for net, ns in (spec.get('nets') or {}).items():
+        gnd = ns.get('gnd_net') or 'GND'
+        pitch = ns.get('pitch_mm') or 2.0
+        gap = ns.get('gap_mm')
+        sites = _ViaSites(b, gnd)
+        if gap is None:
+            gap = sites.clr
+        existing = [(x, y) for (x, y, _w, n) in sites.vias if n == gnd]
+        segs = [(mm(t.GetStart().x), mm(t.GetStart().y), mm(t.GetEnd().x), mm(t.GetEnd().y), mm(t.GetWidth()))
+                for t in b.GetTracks()
+                if t.GetNetname() == net and t.Type() != pcbnew.PCB_VIA_T]
+        for (ax, ay, bx, by, w) in segs:
+            dx, dy = bx - ax, by - ay
+            L = math.hypot(dx, dy)
+            if L < pitch:
+                continue
+            ux, uy = dx / L, dy / L
+            px, py = -uy, ux
+            n = int(L / pitch)
+            for k in range(1, n + 1):
+                cx, cy = ax + ux * pitch * k, ay + uy * pitch * k
+                for extra in (0.0, 0.3, 0.6):
+                    off = w / 2 + gap + extra + sites.vw / 2
+                    done = False
+                    for sgn in (1, -1):
+                        vx, vy = cx + sgn * px * off, cy + sgn * py * off
+                        if any(math.hypot(vx - ex, vy - ey) < pitch * 0.6 for (ex, ey) in existing):
+                            continue
+                        if sites.ok(vx, vy):
+                            sites.place(vx, vy)
+                            placed.append((round(vx, 2), round(vy, 2)))
+                            existing.append((vx, vy))
+                            done = True
+                            break
+                    if done:
+                        break
+    refill(b)
+    pcbnew.SaveBoard(board_path, b)
+    return {'placed': placed}
+
+
+
+
+def cmd_auditgeom(board_path):
+    # Per-footprint facts for the placement audit (#42): identity,
+    # transform, courtyard bbox, pads, embedded rule-area zones
+    # (absolute outlines) and AIRule* fields; plus board outline
+    # segments for edge-clearance checks.
+    import math as _math
+    b = pcbnew.LoadBoard(board_path)
+    out = {'footprints': [], 'outline_segments': []}
+    out['pour_nets'] = sorted({z.GetNetname() for z in b.Zones()
+                               if not z.GetIsRuleArea() and z.GetNetname()})
+    for d in b.GetDrawings():
+        if d.GetLayer() != pcbnew.Edge_Cuts:
+            continue
+        try:
+            if d.Type() == pcbnew.PCB_SHAPE_T and d.GetShape() == pcbnew.SHAPE_T_SEGMENT:
+                out['outline_segments'].append(
+                    [mm(d.GetStart().x), mm(d.GetStart().y),
+                     mm(d.GetEnd().x), mm(d.GetEnd().y)])
+            else:
+                # #79: GetStart/GetEnd on a RECT are its opposite
+                # corners -- the old code recorded the DIAGONAL as an
+                # outline segment.  Non-segment shapes contribute
+                # their bounding-box edges (as _new_items_clean does).
+                bb = d.GetBoundingBox()
+                el, et, er, eb = mm(bb.GetLeft()), mm(bb.GetTop()), mm(bb.GetRight()), mm(bb.GetBottom())
+                out['outline_segments'] += [[el, et, er, et], [er, et, er, eb],
+                                            [er, eb, el, eb], [el, eb, el, et]]
+        except Exception:
+            continue
+    for fp in b.GetFootprints():
+        item = {'ref': fp.GetReference(), 'fpid': fp.GetFPIDAsString(),
+                'value': fp.GetValue(),
+                'x': mm(fp.GetPosition().x), 'y': mm(fp.GetPosition().y),
+                'rot': fp.GetOrientationDegrees(),
+                'flipped': bool(fp.IsFlipped()),
+                'pads': [], 'zones': [], 'properties': {}, 'courtyard': None}
+        for name in ('AIRuleDecapMm', 'AIRuleEdgeClearanceMm', 'AIRuleClass'):
+            try:
+                if fp.HasField(name):
+                    item['properties'][name] = fp.GetField(name).GetText()
+            except Exception:
+                pass
+        for p in fp.Pads():
+            item['pads'].append({'num': p.GetNumber(), 'net': p.GetNetname(),
+                                 'x': mm(p.GetPosition().x), 'y': mm(p.GetPosition().y)})
+        try:
+            cy = fp.GetCourtyard(pcbnew.F_CrtYd)
+            if cy and cy.OutlineCount():
+                bb = cy.BBox()
+                item['courtyard'] = [mm(bb.GetLeft()), mm(bb.GetTop()),
+                                     mm(bb.GetRight()), mm(bb.GetBottom())]
+        except Exception:
+            pass
+        if item['courtyard'] is None and item['pads']:
+            xs = [p['x'] for p in item['pads']]
+            ys = [p['y'] for p in item['pads']]
+            item['courtyard'] = [min(xs) - 0.5, min(ys) - 0.5, max(xs) + 0.5, max(ys) + 0.5]
+        for z in fp.Zones():
+            if not z.GetIsRuleArea():
+                continue
+            layers = [b.GetLayerName(lid) for lid in z.GetLayerSet().CuStack()]
+            poly = []
+            ol = z.Outline()
+            if ol and ol.OutlineCount():
+                ch = ol.Outline(0)
+                # a placed footprint reports its zone outlines in
+                # board coordinates already (verified on KiCad 10)
+                for i in range(ch.PointCount()):
+                    poly.append([mm(ch.CPoint(i).x), mm(ch.CPoint(i).y)])
+            item['zones'].append({
+                'layers': layers,
+                'keepout': {'tracks': bool(z.GetDoNotAllowTracks()),
+                            'vias': bool(z.GetDoNotAllowVias()),
+                            'copperpour': bool(z.GetDoNotAllowZoneFills())},
+                'outline': poly})
+        out['footprints'].append(item)
+    return out
+
+
+def cmd_audit_zones(board_path, spec):
+    # Materialise library rule-area zones onto the working copy
+    # (#42). v1.11.5 (#132): zones are NAMED 'AIR:<ref>:<fpid>' and
+    # a name already on the board is recognised and skipped, so
+    # re-runs never duplicate them; layer names resolve through
+    # BOARD.GetLayerID (no hand-built name map), and for a
+    # bottom-side (flipped) footprint the LIBRARY layer set is
+    # flipped with pcbnew.FlipLayer -- a library 'F.Cu' rule area
+    # belongs on B.Cu when the part sits on the back.
+    b = pcbnew.LoadBoard(board_path)
+    fps = {}
+    for fp in b.GetFootprints():
+        try: fps[fp.GetReference()] = fp
+        except Exception: pass
+    existing = set()
+    for z in b.Zones():
+        try: existing.add(z.GetZoneName())
+        except Exception: pass
+    cu_ids = []
+    for lid in range(pcbnew.PCB_LAYER_ID_COUNT):
+        try:
+            if b.GetLayerName(lid).endswith('.Cu'): cu_ids.append(lid)
+        except Exception: pass
+    added = []; already = []
+    for item in (spec or []):
+        ref = item.get('ref'); fpid = item.get('fpid') or ''
+        name = 'AIR:%s:%s' % (ref, fpid)
+        if name in existing:
+            already.append({'ref': ref, 'layers': item.get('layers'), 'name': name})
+            continue
+        fp = fps.get(ref)
+        flipped = bool(fp is not None and fp.IsFlipped())
+        lids = []
+        for ln in item.get('layers') or []:
+            # #79: KiCad library files write layer wildcards.
+            if ln == '*.Cu':
+                lids += list(cu_ids)
+            elif ln == 'F&B.Cu':
+                lids += [pcbnew.F_Cu, pcbnew.B_Cu]
+            else:
+                lid = b.GetLayerID(ln)
+                if lid >= 0: lids.append(lid)
+        if flipped:
+            lids = [pcbnew.FlipLayer(lid) for lid in lids]
+        z = pcbnew.ZONE(b)
+        ls = pcbnew.LSET()
+        for lid in dict.fromkeys(lids): ls.AddLayer(lid)
+        z.SetLayerSet(ls)
+        z.SetZoneName(name)
+        z.SetIsRuleArea(True)
+        ko = item.get('keepout') or {}
+        z.SetDoNotAllowTracks(bool(ko.get('tracks')))
+        z.SetDoNotAllowVias(bool(ko.get('vias')))
+        z.SetDoNotAllowZoneFills(bool(ko.get('copperpour')))
+        out = z.Outline()
+        out.NewOutline()
+        chain = out.Outline(0)
+        for (x, y) in item.get('outline') or []:
+            chain.Append(nm(x), nm(y))
+        b.Add(z)
+        existing.add(name)
+        added.append({'ref': ref, 'layers': item.get('layers'), 'name': name})
+    if added:
+        pcbnew.SaveBoard(board_path, b)
+    return {'added': added, 'already_present': already}
+
+
+# ------------------------------------------------------------------
+# #69 meander geometry (module-level so the construction is
+# unit-testable without pcbnew boards where possible).
+
+def _mx_outline_segments(dr):
+    """Edge.Cuts drawing -> centreline segments ((x1, y1),
+    (x2, y2)) in mm for cmd_meander's outline chaining (#234).
+    Rects resolve to their four corners; circles and arcs are
+    tessellated with exact endpoints so chains still join;
+    anything else falls back to start/end (a plain segment's
+    centreline)."""
+    sh = dr.GetShape()
+    if sh == pcbnew.SHAPE_T_RECT:
+        x1, y1 = mm(dr.GetStart().x), mm(dr.GetStart().y)
+        x2, y2 = mm(dr.GetEnd().x), mm(dr.GetEnd().y)
+        return [((x1, y1), (x2, y1)), ((x2, y1), (x2, y2)),
+                ((x2, y2), (x1, y2)), ((x1, y2), (x1, y1))]
+    if sh == pcbnew.SHAPE_T_CIRCLE:
+        cx, cy = mm(dr.GetCenter().x), mm(dr.GetCenter().y)
+        r = mm(dr.GetRadius())
+        n = 48
+        pts = [(cx + r * math.cos(2 * math.pi * i / n),
+                cy + r * math.sin(2 * math.pi * i / n))
+               for i in range(n)]
+        return [(pts[i], pts[(i + 1) % n]) for i in range(n)]
+    if sh == pcbnew.SHAPE_T_ARC:
+        cx, cy = mm(dr.GetCenter().x), mm(dr.GetCenter().y)
+        sx, sy = mm(dr.GetStart().x), mm(dr.GetStart().y)
+        ex, ey = mm(dr.GetEnd().x), mm(dr.GetEnd().y)
+        r = math.hypot(sx - cx, sy - cy)
+        a0 = math.atan2(sy - cy, sx - cx)
+        a1 = math.atan2(ey - cy, ex - cx)
+        while a1 <= a0:
+            a1 += 2 * math.pi
+        n = max(4, int((a1 - a0) / (math.pi / 16)) + 1)
+        pts = [(cx + r * math.cos(a0 + (a1 - a0) * i / n),
+                cy + r * math.sin(a0 + (a1 - a0) * i / n))
+               for i in range(n + 1)]
+        pts[0] = (sx, sy); pts[-1] = (ex, ey)
+        return [(pts[i], pts[i + 1]) for i in range(n)]
+    return [((mm(dr.GetStart().x), mm(dr.GetStart().y)),
+             (mm(dr.GetEnd().x), mm(dr.GetEnd().y)))]
+
+
+def _mx_pt_seg(px, py, ax, ay, bx, by):
+    dx, dy = bx - ax, by - ay
+    L2 = dx * dx + dy * dy
+    if L2 <= 0:
+        return math.hypot(px - ax, py - ay)
+    t = max(0.0, min(1.0, ((px - ax) * dx + (py - ay) * dy) / L2))
+    return math.hypot(px - (ax + t * dx), py - (ay + t * dy))
+
+
+def _mx_cross(ax, ay, bx, by, cx, cy):
+    return (bx - ax) * (cy - ay) - (by - ay) * (cx - ax)
+
+
+def _mx_segs_cross(a, b, c, d):
+    d1 = _mx_cross(c[0], c[1], d[0], d[1], a[0], a[1])
+    d2 = _mx_cross(c[0], c[1], d[0], d[1], b[0], b[1])
+    d3 = _mx_cross(a[0], a[1], b[0], b[1], c[0], c[1])
+    d4 = _mx_cross(a[0], a[1], b[0], b[1], d[0], d[1])
+    return ((d1 > 0) != (d2 > 0)) and ((d3 > 0) != (d4 > 0))
+
+
+def _mx_seg_seg(a, b, c, d):
+    if _mx_segs_cross(a, b, c, d):
+        return 0.0
+    return min(_mx_pt_seg(a[0], a[1], c[0], c[1], d[0], d[1]),
+               _mx_pt_seg(b[0], b[1], c[0], c[1], d[0], d[1]),
+               _mx_pt_seg(c[0], c[1], a[0], a[1], b[0], b[1]),
+               _mx_pt_seg(d[0], d[1], a[0], a[1], b[0], b[1]))
+
+
+def _mx_in_poly(px, py, ring):
+    inside = False
+    n = len(ring)
+    for i in range(n):
+        x1, y1 = ring[i]
+        x2, y2 = ring[(i + 1) % n]
+        if (y1 > py) != (y2 > py):
+            xin = x1 + (py - y1) * (x2 - x1) / (y2 - y1)
+            if px < xin:
+                inside = not inside
+    return inside
+
+
+def _meander_plan(add_mm, span_avail, w, s_min):
+    """Lobe plan for the #69 chamfered meander: trapezoid lobes
+    with 45-degree legs.  Per lobe the drawn length exceeds the
+    along-axis footprint (2h + d) by exactly 2h(sqrt(2) - 1) --
+    the closed-form chamfer compensation: a rectangular bump of
+    the same height would add 2h; cutting each corner at 45
+    degrees replaces two h/sqrt(2) leg pieces... precisely, each
+    leg is h*sqrt(2) long for h of rise, and consumes h of
+    along-axis run, so lobe length = 2*h*sqrt(2) + d against a
+    footprint of 2h + d.  Amplitude is capped at H_CAP (more
+    lobes instead of one tall loop).  Returns (n, h, pitch,
+    d_top, footprint) or None when the span cannot hold the
+    plan at the spacing floor."""
+    H_CAP = 3.0
+    SQ2 = math.sqrt(2.0)
+    n = max(1, math.ceil(add_mm / (2.0 * H_CAP * (SQ2 - 1.0))))
+    h = add_mm / (2.0 * n * (SQ2 - 1.0))
+    d_top = max(0.3, w)
+    g_min = s_min + w            # baseline gap: valley endpoints
+    pitch_min = max(2.0 * h + d_top + g_min, SQ2 * (s_min + w))
+    footprint = (n - 1) * pitch_min + 2.0 * h + d_top
+    if footprint > span_avail:
+        return None
+    pitch = pitch_min
+    if n > 1:
+        # spread the lobes across the available span: wider pitch
+        # only improves the leg-to-leg spacing margins
+        pitch = max(pitch_min,
+                    (span_avail - (2.0 * h + d_top)) / (n - 1))
+        footprint = (n - 1) * pitch + 2.0 * h + d_top
+    return (n, h, pitch, d_top, footprint)
+
+
+def _meander_h_diel(b, board_path, layer_id):
+    """Dielectric thickness (mm) between the segment's layer and
+    the nearest pour-carrying copper layer -- the reference
+    plane the return current couples to.  0.0 (documented
+    fallback in the result) when the board file carries no
+    usable stackup or no other layer pours: the 3H term then
+    drops out of the spacing floor and 3W / clearance govern."""
+    entries = _stackup_entries(board_path)
+    if not entries:
+        return 0.0
+    stack = copper_stack(b)
+    file_coppers = [e for e in entries if e['type'] == 'copper']
+    if len(file_coppers) != len(stack):
+        return 0.0
+    lid2pos = {lid: k for k, lid in enumerate(stack)}
+    seg_pos = lid2pos.get(layer_id)
+    if seg_pos is None:
+        return 0.0
+    pour_pos = set()
+    for z in b.Zones():
+        if not (z.GetNetname() or ''):
+            continue
+        for lid in z.GetLayerSet().CuStack():
+            if lid in lid2pos:
+                pour_pos.add(lid2pos[lid])
+    if not pour_pos:
+        return 0.0
+    cu_idx = [k for k, e in enumerate(entries) if e['type'] == 'copper']
+    best = None
+    for pp in pour_pos:
+        if pp == seg_pos:
+            continue
+        lo, hi = sorted((cu_idx[seg_pos], cu_idx[pp]))
+        d = sum((entries[m].get('thickness_mm') or 0.0)
+                for m in range(lo + 1, hi) if _is_dielectric(entries[m]))
+        if best is None or d < best:
+            best = d
+    return best or 0.0
+
+
+def cmd_meander(board_path, net, add_mm):
+    # Length tuning (#69, SI upgrade): replace part of one
+    # straight segment of the net with a run of 45-degree
+    # chamfered trapezoid lobes, adding ~add_mm of length.
+    # Leg-to-leg edge spacing S >= max(3W, 3H_diel, 2*clr + 0.2)
+    # (H_diel = dielectric thickness to the nearest pour plane;
+    # fallback 0 when no stackup/pour -- see _meander_h_diel);
+    # lobe amplitude capped at 3.0 mm with more lobes instead of
+    # one tall loop; the chamfer compensation is closed-form
+    # (_meander_plan), so the drawn length equals the commanded
+    # add_mm.  Candidates are the net's unlocked straight tracks,
+    # longest first, each tried on BOTH sides; a candidate is
+    # drawn only after an obstacle/outline test (same-layer
+    # copper, vias, pads, foreign pour fills, track rule areas,
+    # Edge.Cuts).  Endpoints are preserved exactly, so
+    # connectivity cannot change; the pipeline's exact checker
+    # still gates adoption.  Only the member net's own copper is
+    # touched -- locked copper is never modified (#100).
+    b = pcbnew.LoadBoard(board_path)
+    refill(b)
+    tracks = [t for t in b.GetTracks()
+              if t.GetNetname() == net and t.Type() == pcbnew.PCB_TRACE_T]
+    if not tracks:
+        return {'added_mm': 0.0, 'why': 'no straight tracks'}
+    tracks = [t for t in tracks if not t.IsLocked()]
+    if not tracks:
+        return {'added_mm': 0.0, 'why': 'all straight tracks are locked'}
+    try:
+        clr = mm(b.GetDesignSettings().m_NetSettings
+                 .GetEffectiveNetClass(net).GetClearance())
+    except Exception:
+        clr = 0.2
+
+    def seg_len(t):
+        return math.hypot(mm(t.GetEnd().x) - mm(t.GetStart().x),
+                          mm(t.GetEnd().y) - mm(t.GetStart().y))
+
+    # ---- obstacle inventory (built once; positions in mm)
+    all_tracks = [(mm(t.GetStart().x), mm(t.GetStart().y),
+                   mm(t.GetEnd().x), mm(t.GetEnd().y),
+                   mm(t.GetWidth()), t.GetLayer(), t.GetNetname(), t)
+                  for t in b.GetTracks() if t.Type() == pcbnew.PCB_TRACE_T]
+    arcs = [(mm(t.GetStart().x), mm(t.GetStart().y),
+             mm(t.GetEnd().x), mm(t.GetEnd().y),
+             mm(t.GetWidth()), t.GetLayer(), t.GetNetname())
+            for t in b.GetTracks() if t.Type() == pcbnew.PCB_ARC_T]
+    vias = []
+    for t in b.GetTracks():
+        if t.Type() == pcbnew.PCB_VIA_T:
+            vias.append((mm(t.GetPosition().x), mm(t.GetPosition().y),
+                         t.GetLayerSet(), t.GetNetname(), t))
+    pads = []
+    for fp in b.GetFootprints():
+        for pd in fp.Pads():
+            sz = pd.GetSize()
+            pads.append((mm(pd.GetPosition().x), mm(pd.GetPosition().y),
+                         0.5 * math.hypot(mm(sz.x), mm(sz.y)),
+                         pd.GetLayerSet(), pd.GetNetname()))
+    outline = []          # Edge.Cuts segments, chained into loops
+    for dr in b.GetDrawings():
+        if dr.GetLayer() != pcbnew.Edge_Cuts:
+            continue
+        # #234: a board outline drawn as one RECT/circle/arc
+        # shape (the common KiCad way) must contribute its
+        # CENTRELINE edges -- GetStart/GetEnd alone is not a
+        # rect's outline, and _edge_shape_segments returns the
+        # shape's stroke polygon, which cannot chain.
+        try:
+            outline.extend(_mx_outline_segments(dr))
+        except Exception:
+            pass
+    try:
+        edge_clr = mm(b.GetDesignSettings().m_CopperEdgeClearance)
+    except Exception:
+        edge_clr = 0.0
+    outline_loop = None
+    if outline:
+        # chain the segments into the largest closed loop
+        segs_left = list(outline)
+        loops = []
+        while segs_left:
+            a0, b0 = segs_left.pop(0)
+            loop = [a0, b0]
+            grew = True
+            # #234: a chain STARTS with exactly 2 points and
+            # only grows inside this loop -- the old
+            # `len(loop) > 2` guard made the loop unreachable,
+            # outline_loop was always None, and the outline
+            # check in site_ok never ran.
+            while grew and len(loop) >= 2 and \
+                    math.hypot(loop[-1][0] - loop[0][0],
+                               loop[-1][1] - loop[0][1]) > 1e-6:
+                grew = False
+                for i, (p, q) in enumerate(segs_left):
+                    if math.hypot(p[0] - loop[-1][0], p[1] - loop[-1][1]) < 1e-6:
+                        loop.append(q); segs_left.pop(i); grew = True; break
+                    if math.hypot(q[0] - loop[-1][0], q[1] - loop[-1][1]) < 1e-6:
+                        loop.append(p); segs_left.pop(i); grew = True; break
+            if len(loop) > 2 and math.hypot(loop[-1][0] - loop[0][0],
+                                            loop[-1][1] - loop[0][1]) < 1e-6:
+                loops.append(loop[:-1])
+        if loops:
+            # #326 (G11): the board edge encloses the most area; a round
+            # hole has more points than a rectangular board
+            outline_loop = max(loops, key=lambda lp: abs(sum(
+                p[0] * q[1] - q[0] * p[1] for p, q in zip(lp, lp[1:] + lp[:1]))))
+
+    def obstacles_for(layer):
+        trk = [(x1, y1, x2, y2, w2, nn) for (x1, y1, x2, y2, w2, lay, nn, _t)
+               in all_tracks if lay == layer]
+        trk += [(x1, y1, x2, y2, w2, nn) for (x1, y1, x2, y2, w2, lay, nn)
+                in arcs if lay == layer]
+        via = []
+        for (x, y, lset, nn, tobj) in vias:
+            try:
+                if not lset.Contains(layer):
+                    continue
+                r = mm(tobj.GetWidth(layer)) / 2.0
+            except Exception:
+                r = 0.3
+            via.append((x, y, r, nn))
+        pad = []
+        for (x, y, r, lset, nn) in pads:
+            try:
+                if lset.Contains(layer):
+                    pad.append((x, y, r, nn))
+            except Exception:
+                pass
+        fills = []        # foreign-net pour fills on this layer
+        rule = []         # track rule-area outlines on this layer
+        for z in b.Zones():
+            lays = list(z.GetLayerSet().CuStack())
+            if layer not in lays:
+                continue
+            if z.GetIsRuleArea() and z.GetDoNotAllowTracks():
+                try:
+                    o = z.Outline()
+                    for oi in range(o.OutlineCount()):
+                        ol = o.Outline(oi)
+                        ring = [(mm(ol.CPoint(k).x), mm(ol.CPoint(k).y))
+                                for k in range(ol.PointCount())]
+                        if len(ring) >= 3:
+                            rule.append(ring)
+                except Exception:
+                    pass
+            elif (z.GetNetname() or '') != net:
+                try:
+                    polys = z.GetFilledPolysList(layer)
+                    for oi in range(polys.OutlineCount()):
+                        o = polys.Outline(oi)
+                        ring = [(mm(o.CPoint(k).x), mm(o.CPoint(k).y))
+                                for k in range(o.PointCount())]
+                        if len(ring) >= 3:
+                            fills.append(ring)
+                except Exception:
+                    pass
+        return trk, via, pad, fills, rule
+
+    def site_ok(new_segs, cand, layer, w):
+        # new_segs: the off-baseline pieces (legs + tops) only;
+        # the head/tail and in-span baseline pieces lie on the
+        # original track line, whose clearances are unchanged.
+        trk, via, pad, fills, rule = obstacles_for(layer)
+        for (a, bq) in new_segs:
+            for (x1, y1, x2, y2, w2, nn) in trk:
+                if nn == net and (x1, y1, x2, y2) == \
+                        (cand[0], cand[1], cand[2], cand[3]):
+                    continue     # the candidate track itself
+                need = (w + w2) / 2.0 + (clr if nn != net else 0.0)
+                if _mx_seg_seg(a, bq, (x1, y1), (x2, y2)) < need - 1e-9:
+                    return False
+            for (x, y, r, nn) in via:
+                if nn == net:
+                    # #235: a same-net via is the net's own
+                    # copper -- it cannot obstruct its own
+                    # meander (tracks already exempt same-net
+                    # overlap below; length is re-measured by
+                    # the caller's gate).
+                    continue
+                need = w / 2.0 + r + clr
+                if _mx_pt_seg(x, y, a[0], a[1], bq[0], bq[1]) < need - 1e-9:
+                    return False
+            for (x, y, r, nn) in pad:
+                if nn == net:
+                    # #235: same-net pads -- above all the
+                    # candidate segment's own endpoint pads,
+                    # which its legs start as little as
+                    # 0.075*L from -- are not obstacles; the
+                    # old need = w/2 + r from the pad centre
+                    # rejected legal meanders on short
+                    # pad-to-pad segments in empty space.
+                    continue
+                need = w / 2.0 + r + clr
+                if _mx_pt_seg(x, y, a[0], a[1], bq[0], bq[1]) < need - 1e-9:
+                    return False
+            for ring in fills:
+                if _mx_in_poly(a[0], a[1], ring) or _mx_in_poly(bq[0], bq[1], ring):
+                    return False
+                for i in range(len(ring)):
+                    if _mx_seg_seg(a, bq, ring[i], ring[(i + 1) % len(ring)]) \
+                            < w / 2.0 + clr - 1e-9:
+                        return False
+            for ring in rule:
+                if _mx_in_poly(a[0], a[1], ring) or _mx_in_poly(bq[0], bq[1], ring):
+                    return False
+                for i in range(len(ring)):
+                    if _mx_segs_cross(a, bq, ring[i], ring[(i + 1) % len(ring)]):
+                        return False
+            if outline_loop:
+                if not _mx_in_poly(a[0], a[1], outline_loop) \
+                        or not _mx_in_poly(bq[0], bq[1], outline_loop):
+                    return False
+                mid = ((a[0] + bq[0]) / 2.0, (a[1] + bq[1]) / 2.0)
+                if not _mx_in_poly(mid[0], mid[1], outline_loop):
+                    return False
+                for i in range(len(outline_loop)):
+                    o_edge = (outline_loop[i],
+                              outline_loop[(i + 1) % len(outline_loop)])
+                    if _mx_segs_cross(a, bq, o_edge[0], o_edge[1]):
+                        return False
+                    # #234: containment alone lets a lobe hug
+                    # the edge -- hold the board's copper-edge
+                    # clearance plus the track half-width.
+                    o_d = _mx_seg_seg(a, bq, o_edge[0], o_edge[1])
+                    if o_d < edge_clr + w / 2.0 - 1e-9:
+                        return False
+        return True
+
+    def self_ok(new_segs, w, s_min):
+        # exact self-check on the drawn chain: non-adjacent pieces
+        # must not fold onto themselves, and parallel leg pairs
+        # (the coupling case the spacing floor exists for) must
+        # hold S >= s_min edge-to-edge.
+        for i in range(len(new_segs)):
+            for j in range(i + 2, len(new_segs)):
+                a, bq = new_segs[i]
+                c, d = new_segs[j]
+                dist = _mx_seg_seg(a, bq, c, d)
+                ux1, uy1 = bq[0] - a[0], bq[1] - a[1]
+                ux2, uy2 = d[0] - c[0], d[1] - c[1]
+                l1 = math.hypot(ux1, uy1) or 1.0
+                l2 = math.hypot(ux2, uy2) or 1.0
+                parallel = abs((ux1 * ux2 + uy1 * uy2) / (l1 * l2)) > 0.9
+                need = (s_min + w) if parallel else 0.5 * w
+                if dist < need - 1e-9:
+                    return False
+        return True
+
+    last = {'added_mm': 0.0, 'why': 'no legal meander site'}
+    for t in sorted(tracks, key=seg_len, reverse=True):
+        L = seg_len(t)
+        if L < 2.0:
+            continue
+        w = mm(t.GetWidth())
+        layer = t.GetLayer()
+        h_diel = _meander_h_diel(b, board_path, layer)
+        s_min = max(3.0 * w, 3.0 * h_diel, 2.0 * clr + 0.2)
+        plan = _meander_plan(add_mm, 0.85 * L, w, s_min)
+        if plan is None:
+            last = {'added_mm': 0.0, 'why': 'span too short for the '
+                    'spacing floor at this add length',
+                    'spacing_mm': round(s_min, 3),
+                    'h_diel_mm': round(h_diel, 3)}
+            continue
+        n, h, pitch, d_top, footprint = plan
+        ax, ay = mm(t.GetStart().x), mm(t.GetStart().y)
+        bx, by = mm(t.GetEnd().x), mm(t.GetEnd().y)
+        ux, uy = (bx - ax) / L, (by - ay) / L
+        cand = (ax, ay, bx, by)
+        for side in (1, -1):
+            px, py = side * -uy, side * ux
+            start0 = (L - footprint) / 2.0
+            pts = [(ax, ay)]
+            new_segs = []
+            cur = start0
+            for i in range(n):
+                x0 = ax + ux * cur; y0 = ay + uy * cur
+                x1 = x0 + ux * h + px * h; y1 = y0 + uy * h + py * h
+                x2 = x1 + ux * d_top; y2 = y1 + uy * d_top
+                x3 = x2 + ux * h - px * h; y3 = y2 + uy * h - py * h
+                pts += [(x0, y0), (x1, y1), (x2, y2), (x3, y3)]
+                new_segs += [((x0, y0), (x1, y1)),
+                             ((x1, y1), (x2, y2)),
+                             ((x2, y2), (x3, y3))]
+                cur += pitch
+            pts.append((bx, by))
+            if not self_ok(new_segs, w, s_min):
+                continue
+            if not site_ok(new_segs, cand, layer, w):
+                continue
+            netcode = t.GetNetCode()
+            width_nm = t.GetWidth()
+            b.Remove(t)
+            drawn = 0.0
+            for (x1, y1), (x2, y2) in zip(pts, pts[1:]):
+                ln = math.hypot(x2 - x1, y2 - y1)
+                if ln < 1e-6:
+                    continue
+                drawn += ln
+                nt = pcbnew.PCB_TRACK(b)
+                nt.SetStart(pcbnew.VECTOR2I(nm(x1), nm(y1)))
+                nt.SetEnd(pcbnew.VECTOR2I(nm(x2), nm(y2)))
+                nt.SetWidth(width_nm); nt.SetLayer(layer)
+                nt.SetNetCode(netcode)
+                b.Add(nt)
+            refill(b)
+            pcbnew.SaveBoard(board_path, b)
+            return {'added_mm': round(drawn - L, 3), 'bumps': n,
+                    'bump_h_mm': round(h, 3),
+                    'segment_length_mm': round(L, 3), 'side': side,
+                    'spacing_mm': round(s_min, 3),
+                    'h_diel_mm': round(h_diel, 3)}
+        last = {'added_mm': 0.0, 'why': 'both sides obstructed',
+                'spacing_mm': round(s_min, 3),
+                'h_diel_mm': round(h_diel, 3)}
+    return last
+
+
+def cmd_powergeom(board_path, nets_csv):
+    # Per-net copper facts for the power planner (#68 Step 2): tracks,
+    # vias, pads (with copper layers) and filled zone outlines.
+    b = pcbnew.LoadBoard(board_path)
+    refill(b)
+    want = [n for n in nets_csv.split(',') if n]
+    out = {}
+    for net in want:
+        f = {'tracks': [], 'vias': [], 'pads': [], 'zones': []}
+        for t in b.GetTracks():
+            if t.GetNetname() != net:
+                continue
+            if t.Type() == pcbnew.PCB_VIA_T:
+                f['vias'].append({'x': mm(t.GetPosition().x), 'y': mm(t.GetPosition().y),
+                                  'drill': mm(t.GetDrill()), 'uuid': t.m_Uuid.AsString()})
+            elif t.Type() == pcbnew.PCB_TRACE_T:
+                f['tracks'].append({'uuid': t.m_Uuid.AsString(),
+                                    'layer': b.GetLayerName(t.GetLayer()),
+                                    'x1': mm(t.GetStart().x), 'y1': mm(t.GetStart().y),
+                                    'x2': mm(t.GetEnd().x), 'y2': mm(t.GetEnd().y),
+                                    'w': mm(t.GetWidth())})
+            elif t.Type() == pcbnew.PCB_ARC_T:
+                f['tracks'].append({'uuid': t.m_Uuid.AsString(), 'arc': True,
+                                    'layer': b.GetLayerName(t.GetLayer()),
+                                    'x1': mm(t.GetStart().x), 'y1': mm(t.GetStart().y),
+                                    'x2': mm(t.GetEnd().x), 'y2': mm(t.GetEnd().y),
+                                    'length_mm': mm(t.GetLength()),
+                                    'w': mm(t.GetWidth())})
+        for fp in b.GetFootprints():
+            for p in fp.Pads():
+                if p.GetNetname() != net:
+                    continue
+                layers = []
+                for lid in p.GetLayerSet().Seq():
+                    nm_ = b.GetLayerName(lid)
+                    if nm_.endswith('.Cu'):
+                        layers.append(nm_)
+                f['pads'].append({'ref': fp.GetReference(), 'pin': p.GetNumber(),
+                                  'x': mm(p.GetPosition().x), 'y': mm(p.GetPosition().y),
+                                  'layers': layers})
+        for z in b.Zones():
+            if z.GetNetname() != net or z.GetIsRuleArea():
+                continue
+            for lid in z.GetLayerSet().CuStack():
+                try:
+                    ps = z.GetFilledPolysList(lid)
+                except Exception:
+                    continue
+                if not ps:
+                    continue
+                polys = []
+                for oi in range(ps.OutlineCount()):
+                    ch = ps.Outline(oi)
+                    pts = [[mm(ch.CPoint(i).x), mm(ch.CPoint(i).y)]
+                           for i in range(ch.PointCount())]
+                    if len(pts) >= 3:
+                        polys.append(pts)
+                if polys:
+                    f['zones'].append({'layer': b.GetLayerName(lid), 'polys': polys})
+        out[net] = f
+    return out
+
+
+def cmd_power_widen(board_path, spec):
+    # Widen-only per-segment widths by track uuid (#68 Step 2).  A
+    # request narrower than the routed width is refused per segment
+    # and reported, never applied.
+    b = pcbnew.LoadBoard(board_path)
+    by_uuid = {}
+    for t in b.GetTracks():
+        if t.Type() == pcbnew.PCB_TRACE_T:
+            by_uuid[t.m_Uuid.AsString()] = t
+    applied, refused = [], []
+    for net, m in (spec or {}).items():
+        for uuid, w in (m or {}).items():
+            t = by_uuid.get(uuid)
+            if t is None or t.GetNetname() != net:
+                refused.append({'uuid': uuid, 'why': 'not found'})
+                continue
+            if t.IsLocked():
+                # #134 (B9): locked copper is never modified
+                # (cmd_meander has skipped it since #100)
+                refused.append({'uuid': uuid, 'why': 'locked'})
+                continue
+            if w <= mm(t.GetWidth()) + 1e-9:
+                refused.append({'uuid': uuid, 'why': 'not wider'})
+                continue
+            t.SetWidth(nm(w))
+            applied.append({'uuid': uuid, 'net': net, 'width_mm': w})
+    if applied:
+        refill(b)
+        pcbnew.SaveBoard(board_path, b)
+    return {'applied': applied, 'refused': refused}
+
+
+def cmd_power_vias(board_path, spec):
+    # Via arrays for power nets (#68 Step 2): place `add` vias of the
+    # net near the anchor via, on expanding rings, at sites legal
+    # under the shared _ViaSites core without pour containment.
+    b = pcbnew.LoadBoard(board_path)
+    refill(b)
+    placed, unplaced = [], []
+    for item in (spec or []):
+        net = item['net']
+        sites = _ViaSites(b, net, contain_net=None)
+        ax, ay = item['x'], item['y']
+        got = 0
+        for ring in range(1, 13):
+            if got >= item['add']:
+                break
+            r = ring * (sites.vw + sites.clr)
+            for k in range(16):
+                if got >= item['add']:
+                    break
+                x = ax + r * math.cos(k * math.pi / 8)
+                y = ay + r * math.sin(k * math.pi / 8)
+                if sites.ok(x, y):
+                    sites.place(x, y)
+                    placed.append({'net': net, 'x': round(x, 3), 'y': round(y, 3)})
+                    got += 1
+        if got < item['add']:
+            unplaced.append({'net': net, 'x': ax, 'y': ay,
+                             'wanted': item['add'], 'placed': got})
+    if placed:
+        refill(b)
+        pcbnew.SaveBoard(board_path, b)
+    return {'placed': placed, 'unplaced': unplaced}
+
+
+def cmd_smooth(board_path, net):
+    # Annex GEN-2: replace sharp interior track joints of one net with
+    # tangent arcs.  Only plain track-track vertices qualify (no pad,
+    # via, branch or layer change at the vertex, equal widths); the arc
+    # radius targets 3x the track width and must fit inside 45% of the
+    # shorter neighbour segment, else the joint is left alone.  The
+    # caller gates the result - this command just does the geometry.
+    b = pcbnew.LoadBoard(board_path)
+    refill(b)
+    tracks = [t for t in b.GetTracks() if t.GetNetname() == net]
+    segs = [t for t in tracks if t.Type() == pcbnew.PCB_TRACE_T]
+    via_pos = {(t.GetPosition().x, t.GetPosition().y) for t in tracks if t.Type() == pcbnew.PCB_VIA_T}
+    pad_pos = {(p.GetPosition().x, p.GetPosition().y)
+               for fp in b.GetFootprints() for p in fp.Pads() if p.GetNetname() == net}
+    ends = {}
+    for t in segs:
+        for pt in (t.GetStart(), t.GetEnd()):
+            ends.setdefault((pt.x, pt.y), []).append(t)
+    smoothed, skipped = [], []
+    for (vx, vy), ts in ends.items():
+        if len(ts) != 2 or (vx, vy) in via_pos or (vx, vy) in pad_pos:
+            continue
+        t1, t2 = ts
+        if t1.IsLocked() or t2.IsLocked():
+            # #134 (B9): smoothing rewrites both tracks at the
+            # vertex -- locked copper is never modified
+            skipped.append({'x': round(vx / 1e6, 2), 'y': round(vy / 1e6, 2),
+                            'why': 'locked'})
+            continue
+        if t1.GetLayer() != t2.GetLayer() or abs(t1.GetWidth() - t2.GetWidth()) > 1000:
+            continue
+        def _other(t):
+            s, e = t.GetStart(), t.GetEnd()
+            return e if (s.x, s.y) == (vx, vy) else s
+        o1, o2 = _other(t1), _other(t2)
+        W = mm(t1.GetWidth())
+        ux, uy = vx - o1.x, vy - o1.y   # into the vertex, nm
+        wx, wy = o2.x - vx, o2.y - vy   # out of the vertex, nm
+        L1, L2 = math.hypot(ux, uy), math.hypot(wx, wy)
+        if L1 < 1 or L2 < 1:
+            continue
+        ux, uy, wx, wy = ux / L1, uy / L1, wx / L2, wy / L2
+        cos_phi = max(-1.0, min(1.0, ux * wx + uy * wy))
+        phi = math.acos(cos_phi)              # turn angle; 0 = straight
+        if phi < math.radians(40):
+            continue
+        tan_half = math.tan(phi / 2)
+        R_fit = 0.45 * min(L1, L2) / 1e6 / tan_half if tan_half > 0 else 0
+        R = min(3 * W, R_fit)
+        if R < 1.0 * W:
+            skipped.append({'x': round(vx / 1e6, 2), 'y': round(vy / 1e6, 2), 'why': 'no room for R >= W'})
+            continue
+        T = R * tan_half                      # tangent length, mm
+        vxm, vym = vx / 1e6, vy / 1e6
+        p1 = (vxm - ux * T, vym - uy * T)
+        p2 = (vxm + wx * T, vym + wy * T)
+        bx, by = -ux + wx, -uy + wy           # vertex -> centre direction
+        bl = math.hypot(bx, by)
+        if bl < 1e-9:
+            continue
+        d = R / math.cos(phi / 2)  # #142 (B16): the fillet centre lies
+        # R/cos(phi/2) from the vertex along the bisector (phi = turn
+        # angle); sin agreed only at 90 deg and built 301-deg loops
+        # at 45 deg.
+        cx, cy = vxm + bx / bl * d, vym + by / bl * d
+        mx, my = (p1[0] + p2[0]) / 2, (p1[1] + p2[1]) / 2
+        ml = math.hypot(mx - cx, my - cy)
+        mid = (cx + (mx - cx) / ml * R, cy + (my - cy) / ml * R)
+        for t, p in ((t1, p1), (t2, p2)):
+            s, e = t.GetStart(), t.GetEnd()
+            if (s.x, s.y) == (vx, vy):
+                t.SetStart(pcbnew.VECTOR2I(nm(p[0]), nm(p[1])))
+            else:
+                t.SetEnd(pcbnew.VECTOR2I(nm(p[0]), nm(p[1])))
+        arc = pcbnew.PCB_ARC(b)
+        arc.SetStart(pcbnew.VECTOR2I(nm(p1[0]), nm(p1[1])))
+        arc.SetMid(pcbnew.VECTOR2I(nm(mid[0]), nm(mid[1])))
+        arc.SetEnd(pcbnew.VECTOR2I(nm(p2[0]), nm(p2[1])))
+        arc.SetWidth(t1.GetWidth())
+        arc.SetLayer(t1.GetLayer())
+        arc.SetNetCode(t1.GetNetCode())
+        b.Add(arc)
+        smoothed.append({'x': round(vxm, 2), 'y': round(vym, 2), 'r_mm': round(R, 3)})
+    refill(b)
+    pcbnew.SaveBoard(board_path, b)
+    return {'net': net, 'smoothed': smoothed, 'skipped': skipped}
+
 def _with_yield(fn, is_fail):
     # #63 yield: the reservation is a planning preference, not a
     # veto -- the ticket's own rule is that it 'yields first under
@@ -4973,6 +7007,7 @@ def main():
     ap.add_argument('--out')
     ap.add_argument('--net')
     ap.add_argument('--nets')
+    ap.add_argument('--add-mm')
     ap.add_argument('--victims')
     ap.add_argument('--attempt-select', action='store_true')
     ap.add_argument('--fast', action='store_true')
@@ -4986,11 +7021,13 @@ def main():
     ap.add_argument('--frm')
     ap.add_argument('--dst')
     ap.add_argument('--result')
+    ap.add_argument('--spec')
     ap.add_argument('--no-tracks-on')
     ap.add_argument('--layer-cost')
     ap.add_argument('--skeleton', action='store_true')  # v1.12 (#63)
     ap.add_argument('--keep-widths', action='store_true')  # (#321): fix_violations closes at least as wide as what it ripped
     ap.add_argument('--faults')  # v1.12 (#155): JSON fault list for fix_violations
+    ap.add_argument('--domains')
     ap.add_argument('--kicad-cli', default='kicad-cli')  # (#165): the pipeline's DRC binary, for the per-fault recount
     ap.add_argument('--passes', type=int, default=50)
     a = ap.parse_args()
@@ -5005,10 +7042,32 @@ def main():
     if a.skeleton:
         global SKELETON_ON
         SKELETON_ON = True
+    if a.domains:
+        global DOMAINS_RAW, DOMAINS
+        DOMAINS_RAW = a.domains
+        with open(a.domains) as _f: DOMAINS = json.load(_f)
     if getattr(a, 'tabu_file', None):
         global TABU_FILE
         TABU_FILE = a.tabu_file
     if a.cmd == 'summary': res = cmd_summary(a.board, fast=getattr(a, 'fast', False))
+    elif a.cmd == 'stackup': res = cmd_stackup(a.board, [n for n in (a.nets or '').split(',') if n])
+    elif a.cmd == 'rf_vias':
+        with open(a.spec) as _f: res = cmd_rf_vias(a.board, json.load(_f))
+    elif a.cmd == 'rf_fence':
+        with open(a.spec) as _f: res = cmd_rf_fence(a.board, json.load(_f))
+    elif a.cmd == 'smooth': res = cmd_smooth(a.board, a.net)
+    elif a.cmd == 'powergeom': res = cmd_powergeom(a.board, a.nets or '')
+    elif a.cmd == 'meander': res = cmd_meander(a.board, a.net, float(a.add_mm or 0))
+    elif a.cmd == 'hvgeom': res = cmd_hvgeom(a.board)
+    elif a.cmd == 'auditgeom': res = cmd_auditgeom(a.board)
+    elif a.cmd == 'audit_zones':
+        with open(a.spec) as _f: res = cmd_audit_zones(a.board, json.load(_f))
+    elif a.cmd == 'power_widen':
+        with open(a.spec) as _f: res = cmd_power_widen(a.board, json.load(_f))
+    elif a.cmd == 'power_vias':
+        with open(a.spec) as _f: res = cmd_power_vias(a.board, json.load(_f))
+    elif a.cmd == 'rfgeom':
+        with open(a.spec) as _f: res = cmd_rfgeom(a.board, json.load(_f))
     elif a.cmd == 'scorecard': res = cmd_scorecard(a.board)
     elif a.cmd == 'skeleton': res = cmd_skeleton(a.board)
     elif a.cmd == 'size_census': res = cmd_size_census(a.board)  # #334

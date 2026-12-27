@@ -23,7 +23,7 @@ deterministic AUTO policy that encodes the same playbook as rules.
 
 The LLM never emits geometry. It only chooses among verified tool moves;
 constraints (layer law, clearances) are enforced inside the tools."""
-import json
+import json, os
 try:
     from .llm_client import LLMClient, LLMError
 except ImportError:
@@ -50,7 +50,9 @@ tracks; you decide priorities and which tool runs next, using tool results.
 
 Procedure (measured on real boards; follow it):
 1. Call board_summary and scorecard first to orient.
-2. Call route with first_nets = the RF net plus the main power nets
+2. If board_summary lists engineered_first_nets, those nets are marked
+   (impedance/differential) and ALWAYS route first: route auto-prepends
+   them to any first_nets you pass. Call route with first_nets = the RF net plus the main power nets
    (e.g. GNSS_RF_IN, +5V, V_BAT+). first_nets route first and other nets
    may not rip them.
 3. Call gate after every route. Judge by: signal_items / split_signal_nets =
@@ -323,11 +325,36 @@ def run_llm(cfg, pipe, log):
                 guard.record(name, args, payload)
             messages.append({'role': 'tool', 'tool_call_id': call['id'] or 'x', 'content': payload})
         if finished: break
+    # #214 (option (b), owner ruling 2026-11-27): the LLM loop's
+    # construction-time setup (netclasses/domains) used to be all
+    # the engineered treatment an LLM run ever got -- the stages
+    # and the report never ran, so a marked board came back
+    # half-engineered with no indication.  Run the deterministic
+    # AUTO epilogue after the tool loop exits, exactly as
+    # _run_auto_once does: fix_violations (#210 order: BEFORE
+    # the engineered stages), the engineered stages, finalize,
+    # gate, and attach the engineered report + placement audit.
+    if cfg.get('fix_violations', True):
+        try: pipe.tool_fix_violations()
+        except Exception as e: log('fix_violations failed: %s' % e)
+    _run_engineered_stages(pipe, log)
     if getattr(pipe, 'deadline_hit', False):
         pipe._record('deadline', {'epoch': pipe._deadline_epoch(), 'hit': True})  # #61
     final = pipe.finalize()
     gate = pipe.tool_gate(final)  # v1.8.2 (#18): report the gate of the DELIVERED file
-    return {'final_board': final, 'gate': gate, 'route': _route_info(pipe), 'native_kernel': getattr(pipe, 'native_kernel', None), 'deadline_hit': bool(getattr(pipe, 'deadline_hit', False)), 'nondeterministic': bool(getattr(pipe, 'nondeterministic', False)) or bool(getattr(pipe, 'deadline_hit', False)), 'engine_flags_ignored': list(getattr(pipe, '_engine_flags_ignored', []) or [])}  # Step 2 hold round: ticked opt-in flags the configured engine does not support, omitted from its command line (see Pipeline._note_engine_flags_ignored)
+    result = {'final_board': final, 'gate': gate, 'route': _route_info(pipe), 'native_kernel': getattr(pipe, 'native_kernel', None), 'deadline_hit': bool(getattr(pipe, 'deadline_hit', False)), 'nondeterministic': bool(getattr(pipe, 'nondeterministic', False)) or bool(getattr(pipe, 'deadline_hit', False)), 'engine_flags_ignored': list(getattr(pipe, '_engine_flags_ignored', []) or [])}  # Step 2 hold round: ticked opt-in flags the configured engine does not support, omitted from its command line (see Pipeline._note_engine_flags_ignored)
+    try:
+        rep = pipe.engineered_report(final)  # #67 Step 1
+        if rep is not None:
+            result['engineered_nets'] = rep
+    except Exception as e:
+        log('Engineered nets report failed (%s)' % e)
+    audit = getattr(pipe, '_audit', None)  # #42: independent of markings
+    if audit is not None:
+        result['placement_audit'] = audit
+    _wd = getattr(pipe, 'workdir', None)
+    result['ledger_path'] = os.path.join(_wd, 'ledger.json') if _wd else None
+    return result
 
 def default_first_nets(pipe):
     summ = pipe.tool_board_summary()
@@ -363,6 +390,33 @@ def _b_needs_escalation(gate):
     # never force its result.
     g = gate or {}
     return bool((g.get('split_signal_nets') or []) or (g.get('split_pour_nets') or []))
+
+def _run_engineered_stages(pipe, log):
+    """The engineered-nets treatment stages (#67 Step 2 and the
+    #68/#69/#70/#71 stages).  #138 (B13): the engineered_nets
+    switch gates EVERY stage -- it used to be read only in
+    _engineered_setup, so with the switch off and a markings file
+    present the domain/power/length/HV/quiet stages still ran.
+    The treatment tools no-op without markings.  (The placement
+    audit is NOT one of these stages: it runs on unmarked boards
+    too, report-only unless materialisation is opted in --
+    #149 D14.)"""
+    if not pipe.cfg.get('engineered_nets', True):
+        log('engineered stages skipped: engineered_nets is off')
+        return
+    try: pipe.tool_rf_treatments()
+    except Exception as e: log('rf treatments failed: %s' % e)
+    try: pipe.tool_smooth_marked()
+    except Exception as e: log('rf smoothing failed: %s' % e)
+    try: pipe.tool_power()
+    except Exception as e: log('power stage failed: %s' % e)
+    try: pipe.tool_length_match()
+    except Exception as e: log('length match failed: %s' % e)
+    try: pipe.tool_hv_domains()
+    except Exception as e: log('hv domains failed: %s' % e)
+    try: pipe.tool_quiet_nets()
+    except Exception as e: log('quiet nets failed: %s' % e)
+
 
 def run_auto(cfg, pipe, log):
     # v1.8 layer-law policy (dataset-v3: SBS 333 vs VBS 289 on 54
@@ -634,10 +688,20 @@ def _run_auto_once(cfg, pipe, log):
     # already-connected nets -- after reroute_window, so it also
     # cleans up the trades that stage accepted. Gate-verified
     # inside the tool; a no-op when the base diff finds nothing.
+    # #210: this runs BEFORE the engineered stages, not after:
+    # the fix rips a faulted net's copper within +-3 mm and
+    # re-closes it at NETCLASS width, so run after the engineered
+    # stages it could silently un-widen a power rail or un-meander
+    # a length-matched run the stages just built (and the recorded
+    # plan would still claim the sizing).  The engineered stages
+    # are each internally checker-gated, so nothing after them
+    # needs to rip copper; the final gate still measures whatever
+    # they leave.
     if cfg.get('fix_violations', True):
         try: pipe.tool_fix_violations()
         except Exception as e: log('fix_violations failed: %s' % e)
         gate = pipe.tool_gate()
+    _run_engineered_stages(pipe, log)
     if getattr(pipe, 'deadline_hit', False):
         # #61: the deadline shaped this result -- the ledger says
         # so, and run_job labels the job non-deterministic.
@@ -646,4 +710,16 @@ def _run_auto_once(cfg, pipe, log):
     final = pipe.finalize()
     gate = pipe.tool_gate(final)  # v1.8.2 (#18): the reported gate measures the delivered file
     log('AUTO done: %s' % json.dumps({k: gate.get(k) for k in ('unconnected_total', 'pour_items', 'split_nets', 'violations_total')}))
-    return {'final_board': final, 'gate': gate, 'route': _route_info(pipe), 'native_kernel': getattr(pipe, 'native_kernel', None), 'deadline_hit': bool(getattr(pipe, 'deadline_hit', False)), 'nondeterministic': bool(getattr(pipe, 'nondeterministic', False)) or bool(getattr(pipe, 'deadline_hit', False)), 'engine_flags_ignored': list(getattr(pipe, '_engine_flags_ignored', []) or [])}  # Step 2 hold round: ticked opt-in flags the configured engine does not support, omitted from its command line (see Pipeline._note_engine_flags_ignored)
+    result = {'final_board': final, 'gate': gate, 'route': _route_info(pipe), 'native_kernel': getattr(pipe, 'native_kernel', None), 'deadline_hit': bool(getattr(pipe, 'deadline_hit', False)), 'nondeterministic': bool(getattr(pipe, 'nondeterministic', False)) or bool(getattr(pipe, 'deadline_hit', False)), 'engine_flags_ignored': list(getattr(pipe, '_engine_flags_ignored', []) or [])}  # Step 2 hold round: ticked opt-in flags the configured engine does not support, omitted from its command line (see Pipeline._note_engine_flags_ignored)
+    try:
+        rep = pipe.engineered_report(final)  # #67 Step 1
+        if rep is not None:
+            result['engineered_nets'] = rep
+    except Exception as e:
+        log('Engineered nets report failed (%s)' % e)
+    audit = getattr(pipe, '_audit', None)  # #42: independent of markings
+    if audit is not None:
+        result['placement_audit'] = audit
+    _wd = getattr(pipe, 'workdir', None)
+    result['ledger_path'] = os.path.join(_wd, 'ledger.json') if _wd else None
+    return result

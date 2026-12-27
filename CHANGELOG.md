@@ -10,6 +10,40 @@ open-schematics) are named as published by their authors.
 
 Entries below are in a single descending order, newest first (the pre-version dated records from 2026-11-21 close the file).  The README-style sections that used to sit here (Install / Use / Modes / Honest limits) moved to the README appendix on 2026-11-25 (#149 D10).
 
+## Unreleased -- engineered nets merged with main (2026-12-26)
+
+refs #322, #323, #324, #325, #326.
+
+- The native grid stamper applies the HV and quiet keepouts; before, it
+  returned without them. The finish_attempt_once and fix_violations
+  steps now get the keepouts too.
+- HV spacing: every pad is judged by the pad columns (A6/A7), for
+  clearance and for creepage, not only a pad that happens to be the
+  nearest copper.
+- HV spacing: with AC on either side the two peaks add. Two AC domains
+  that declare the same `phase` use the difference. The keepouts, the
+  check and the editor preview share this rule.
+- Multi-ply dielectrics are read the way KiCad writes them (bare
+  `addsublayer`); before, only the last ply counted (#324).
+- Impedance on inner layers: a pair more than 0.1 off centre, or a
+  single line more than 0.5, is marked out of range and reported as a
+  warning instead of a pass (#324).
+- Engineered netclasses now win over the board's own classes, in KiCad
+  and in the engine, and keep every value they do not set. The HV
+  clearance is read back and a class that does not hold is logged
+  (#325).
+- Creepage is exact where no slot or board edge is in the way; the
+  grid serves only the paths around one, inside its time budget. It
+  used to read up to two cells short and report false violations
+  (#326).
+- An undeclared regulator on three or more rails is reported and its
+  rails marked incomplete; a poured switch node is no longer taken for
+  ground; VSS and 0V count as ground references; a treatment that
+  starves thermals is reverted; a round hole is no longer taken for the
+  board outline when placing meanders (#326).
+- Without markings, seven dev boards route to the same copper as main
+  (KiCad 10.0.9, engine memory off).
+
 ## Unreleased -- small pipeline fixes from the fourth review (2026-12-26)
 
 refs #321, pipeline area.

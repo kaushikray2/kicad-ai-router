@@ -120,7 +120,7 @@ def test_overrides_carry_the_llm_budget():
     cfg = {'mode': 'llm', 'max_passes': 4, 'no_tracks_on': 'In1.Cu',
            'layer_cost': '', 'strip_existing': True, 'max_tool_calls': 96,
            'deterministic': False, 'route_open_only': False,
-           'finish_rip_walls': False, 'pair_negotiate': False,
+           'finish_rip_walls': False, 'pair_negotiate': False, 'engineered_nets': True,
            'endpoint': 'http://server-owned'}  # Step 2 keys ride OVERRIDE_KEYS like the Phase 2 actions
     ov = um.build_overrides(cfg)
     assert ov['max_tool_calls'] == 96          # decision 12: the dialog value governs
@@ -132,7 +132,7 @@ def test_overrides_carry_the_phase2_actions():
     cfg = {'mode': 'auto', 'max_passes': 4, 'no_tracks_on': 'In1.Cu',
            'layer_cost': '', 'strip_existing': False, 'max_tool_calls': 48,
            'deterministic': True, 'route_open_only': True,
-           'finish_rip_walls': True, 'pair_negotiate': False}
+           'finish_rip_walls': True, 'pair_negotiate': False, 'engineered_nets': False}
     ov = um.build_overrides(cfg)
     assert ov['deterministic'] is True and ov['route_open_only'] is True
     assert ov['finish_rip_walls'] is True and ov['pair_negotiate'] is False  # Phase 1 item 3 Step 2

@@ -41,6 +41,139 @@ lanes run concurrently; neither waits for the other. Lane rules:
   (designed once for its three consumers: itself, P2.11, P2.12),
   then the remaining items and steps.
 
+**Engineered-nets GUI (branch `engineered-nets-gui`, 2026-11-26):**
+the Rev 3 wireframe implemented in full. Screen 1: an "Engineered
+nets" group in the main dialog (enable switch bound to the
+existing config key, sidecar state incl. the invalid-sidecar
+banner + repair path, per-section chips with the three-tier tags
+ENFORCED / POST-CHECK / CONDITIONAL and live condition status,
+the honesty line). Screens 2-3: the Markings... modal editor
+(By Net / By Group & Board views, per-type forms, solved-width
+preview, HV pairwise preview incl. the implicit rest-of-board
+row, #42 rule footprints read-only; every save goes through
+markings.save_markings + markings.validate). Screen 4: the
+post-run verdict bar + Report dialog fed by the pipeline's own
+engineered report structures. Backend parity: backend_client
+uploads the markings sidecar AND a netlist (sibling .net, else a
+local kicad-cli export from the sibling .kicad_sch);
+docker/server.py + run_job.py place both beside the input board;
+the engineered_nets switch now travels in the dialog overrides
+and gates the upload. Acceptance (the owner's functional bar,
+not screenshots): a fixture sidecar authored THROUGH the editor
+model (all six sections) drove a real local run -- impedance
+solved and routed at the solved width (PASS), a deliberate HV
+pairwise FAIL with coordinates (2.50 mm required / 1.90 mm
+actual), length-group check PASS, power sized from the netlist
+and recorded-only in a no-netlist rerun, quiet CONDITIONAL; the
+unmarked control run shows no engineered sections; a scratch
+backend (ML350, branch tree) returned identical verdict counts
+(4 PASS / 3 FAIL / 0 WARN / 0 LIB GAP / 2 CONDITIONAL) with
+input.net byte-identical server-side, and a switch-off backend
+control returned no engineered report. Excluded per the owner:
+the Suggest-candidates detector, the #200 fix, tol_pct, CTI /
+material-group fields. Suites on the branch tree: pytest
+341 passed, standalone 96 passed + 10 not standalone-runnable (the 8 pre-existing pytest-only files + the new pytest/xvfb GUI tests) (merged-base before
+the GUI: pytest 321, standalone 94 + 8 pytest-only files).
+
+**Round 7 audit fixes (branch `engineered-nets-gui`, 2026-11-26):**
+the external audit's seven engineered-nets-GUI claims were
+verified claim-by-claim against 59e52ea -- all REAL -- and fixed
+as #201-#206 and #210, each in its own commit chain on this
+branch: impedance round-trip field carriage (dk / layers /
+loss_budget_db surfaced, tol_pct preserved verbatim) +
+coplanar-without-gap refused at entry construction (#201);
+power load modes round-trip + regulator/conduit table columns
+aligned with the real row schemas (#202); the placement audit's
+apply side gated on the engineered_nets switch for local runs,
+mirroring the backend gate (#203); #182 project-stem resolution
+(naming.project_sidecar_path) for the markings / netlist /
+condition lookups (#204); un-applied form-edit tracking in the
+editor -- Save applies a pending form first, Close and every
+form switch prompt Apply/Discard/Cancel (#205); unmatched-net
+preservation in all net pickers, the differential solved
+preview + auto-pair pre-fill, and the HV pairwise Required
+spacing column with live form reflection (#206);
+fix_violations reordered to run BEFORE the engineered stages
+(it re-closes ripped copper at netclass width -- a 1.00 mm rail
+measured re-closed at 0.20 mm under the old order's machinery)
++ the backend job ledger persisted beside the result and wired
+to the Report dialog (#210). Functional re-proof: round-trip
+diffs lossless (fail-before probes at 59e52ea, pass after);
+fixture parity leg -- switch OFF with a sidecar present leaves
+the audit report-only, switch ON unchanged, the explicit
+placement_audit apply opt-in unaffected; a 6 A fixture rail the
+power stage widened to 2.80 mm measures 2.80 mm on the
+delivered board after the reorder, verdict counts unchanged
+(4 PASS / 3 FAIL / 0 WARN / 0 LIB GAP / 2 CONDITIONAL). Suites
+after round 7: pytest 367 passed (355 at 59e52ea + 12 new),
+standalone 100 passed with the same not-standalone-runnable
+set as before plus the three new xvfb smokes (each verified
+under xvfb-run). #200 remains parked, per the owner.
+
+**Round 8 audit fixes (branch `engineered-nets-gui`, 2026-11-26):**
+five branch claims from the round-8 review, all verified real
+and fixed in their own chains -- #215 the editor view/filter
+toggles now honour the pending-edits guard (Cancel restores
+the radios instead of stranding the active form); #216 the
+impedance schema validator checks model/gap_mm (bogus model,
+gap 0/negative, coplanar-without-gap all rejected at
+validate(), mirrored in the editor's entry construction);
+#217 length-group report rows read the post-meander member
+state ('after'), so a successfully tuned group reports PASS
+with its after delta and a '(tuned +X mm)' annotation instead
+of FAIL with the pre-meander delta; #218 Report -> Locate no
+longer calls the nonexistent pcbnew.FocusOnLocation -- it
+focuses the nearest board item (or a transient shape) via
+FocusOnItem + Refresh and claims the pan only on success;
+#219 quiet report rows state the keepout's materialise state
+(evaluate echoes materialise; the pipeline stamps
+enforced_in_domains). Record-only: a second #200
+discrepancy (conductor column used for pad rects, one-sided
+coating) appended to #200, still parked; #214 filed for the
+LLM-mode engineered-nets half-state (remedy = the #60+#141
+ruling, not implemented). Suites after round 8: pytest 379
+passed (367 + 12 new), standalone 102 passed (100 at round 7 + the 2 new stub-driven files, both headless-runnable); the not-standalone-runnable set is unchanged at 13 files, verified identical at 35219c3.
+
+**Round 9 audit fixes (branch `engineered-nets-gui`, 2026-11-26):**
+the round-8 audit's three polish notes, all verified real and
+fixed in their own chains -- #220 Report -> Locate no longer
+focuses a long track whose end is near the marked point
+(FocusOnItem centres on the item, i.e. the track midpoint);
+GetTracks() now contributes only vias and segments <= 4 mm,
+and a point near a long track falls through to the transient
+shape centred exactly on the point; #221 the markings editor
+search no longer desyncs the list from the shown form --
+refresh_list re-matches the active selection at every exit
+and restores _list_sel + highlight when the entry survives
+the filter (a filtered-out selection is not resurrected;
+no modal per keystroke); #222 the editor/locate tests load
+markings_dialog.py via SourceFileLoader instead of importing
+the ai_router package, whose __init__ runs plugin
+registration and hangs under Windows KiCad standalone
+python -- a subprocess proof test blocks any package import
+behind the loader. Suites after round 9: pytest 385 passed
+(379 + 6 new), standalone 102 passed with the
+not-standalone-runnable set unchanged at the same 13 files.
+
+**Round 10 audit fixes (branch `engineered-nets-gui`, 2026-11-26):**
+two follow-ups to the round 9 fixes, both verified real and
+fixed in their own chains -- #228 the #221 selection restore
+matched a net row by entry alone, so for a multi-net entry
+(differential pair / length group / HV domain) a search edit
+restored the highlight to the FIRST of the entry's net rows,
+not the row that was clicked; the selection now records the
+net it was shown from (net-row click, entry_pick switch, and
+carried across Apply) and _row_matches prefers it. #229 the
+#220 Locate fix admitted tracks by endpoint (chord) distance
+<= 4 mm, which for a PCB_ARC_T admits a near-closed arc whose
+endpoints sit <4 mm apart while FocusOnItem centres on the
+arc, far from the marked point; arcs are now excluded from
+the direct-focus candidates and fall through to pads / the
+transient shape at the exact point. The five main-side round
+10 items (#223-#227, in the #62 bench harness and the #186
+skeleton cache signature) are recorded on main's plan.md.
+Round-10 closure pass LANDED 2026-11-27 (commits ad3b940..0fe2fba): #200 HV worst-pair requirement unified across the checker, materialise and netclass paths, and #214 LLM-mode engineered-epilogue parity, both fixed and closed; tol_pct wired through to GATE-13; P2.9 power-tree corrections; meander SI upgrade (arc-exact length, site-checked placement); IEC Tier 1 explicit overrides landed (Tier 2 pivoted at its kill gate -- no governing standard picked); live-fixture evidence added. Suites after the closure pass: pytest 417 passed; standalone 111 pass + 13 known not-standalone-runnable.
+
 ## Done
 
 ### Step 0 — v1.9.6 hotfix (3–5 h) — shipped 2026-11-23
@@ -1292,6 +1425,27 @@ below, which stands until the decision is taken.
   Calculator within rounding on a defined-stackup fixture; a marked
   net routes first at the computed width; unmarked nets do not
   regress on the standing A/B set.
+  **Status (engineered-nets branch, 2026-11-24): first draft
+  implemented.** Markings live in a sidecar JSON beside the board
+  (the Step 0 persistence ruling is still formally open; the store
+  is isolated in ai_router/markings.py behind a narrow interface).
+  ai_router/tlcalc.py ports KiCad 10's own calculator formulations
+  (Hammerstad-Jensen/Kirschning-Jansen microstrip, KiCad stripline,
+  Ghione-Naldi coplanar) plus Wadell embedded/coated, IPC-2141A/
+  AN-905 differential microstrip and Cohn differential stripline --
+  the sketch's "IPC-2141 closed forms" and the exit's "match KiCad"
+  conflict (the IPC log form sits ~10% from KiCad's on a reference
+  geometry), and KiCad's formulation won because the exit names it.
+  Widths are computed per layer and reported per layer, but ONE
+  width is applied per net: KiCad netclasses are per-net, so the
+  primary layer's width is written (a per-layer width needs engine
+  support -- open). The width lands as an AI-IMP-* netclass in the
+  working copy's project file, replacing the net's pattern
+  assignment (a second matching pattern makes KiCad build a
+  composite class that kept the old width in testing), and is
+  verified by readback before routing. Boards without a markings
+  sidecar are untouched; a sidecar on a board with no stackup in
+  the file still prioritises the nets but cannot size them.
 - **Step 2 — EMC treatment + arc smoothing.** Keep marked nets on
   a layer with a solid reference; a gate check that the routed path
   crosses no split or gap in its reference pour — in the annex's
@@ -1342,10 +1496,56 @@ below, which stands until the decision is taken.
   battery (zero added faults). Kill: a treatment that cannot place
   without gate regressions ships as a report-only warning instead —
   the gap-crossing check already is one.
+  **Status (engineered-nets branch, 2026-11-24): first draft
+  implemented.** The checker is split in two: ai_router/rfcheck.py
+  is a pure-Python rule module (path graph + GATE-1..12 / WARN-1..8
+  evaluation over measured facts), and the worker's rfgeom command
+  measures the facts with pcbnew (segments planarised at
+  T-junctions; the GATE-1 corridor sampled at +/-3h against zone
+  fills, pads and tracks of the reference net, the feed's own via
+  antipads excluded by design). Treatments are worker commands
+  sharing one legality core modelled on stitch (clearance to foreign
+  copper, no-via rule areas, containment in the ground pour on every
+  layer that carries one): rf_vias places a symmetric return pair
+  per unserved feed via (single via as fallback, unplaceable vias
+  reported), rf_fence does GCPW ground tying at the band pitch for
+  coplanar nets that ask for it, and smooth replaces qualifying
+  track-track joints with tangent arcs (R = min(3W, fit)). The
+  pipeline admits each treatment as a unit through the acceptance
+  gate (smoothing additionally requires the clearance class to
+  hold), after the reroute window and before finalize; the report
+  embeds the per-net checks, a VER-4 pre-fab checklist and the
+  treatment record. Known draft limits: GATE-7 pi position is
+  checked against the marking's declared ends (the pi blocks are
+  user-declared footprints); GATE-9 pad-entry geometry and WARN-5
+  width variation use endpoint/width facts only; the corridor
+  oracle treats tracks of the reference net as coverage, which is
+  generous where a wide pour exists. Verified on a synthetic
+  4-layer fixture with planted defects (split reference, unserved
+  vias, stub, thermal pad): checks report exactly the planted set,
+  treatments repair the vias, and GATE-1 still fails afterwards --
+  the plane gap is a layout defect, not hidden by the pass.
 - **Step 3 — fast follow: differential pairs.** Width + gap for
   edge-coupled microstrip / stripline (e.g. 90 Ω USB). Length
   matching is explicitly out: a separate later item — length does
   not set impedance.
+  **Status (engineered-nets branch, 2026-11-24): first draft
+  implemented.** A `differential` markings section (name, two nets,
+  zdiff target, optional designer-pinned gap or width) is sized per
+  layer by tlcalc.solve_diff_geometry (width at a declared gap, gap
+  at a declared width, as-declared evaluation, and a default solve
+  along gap == width — zdiff along that line is non-monotonic for
+  stripline, so the default scans for its bracket). The primary
+  layer's geometry lands as an AI-DIFF-* netclass (track width +
+  diff-pair width/gap) on both legs, verified by effective-netclass
+  readback; legs join first_nets. The report carries per-layer
+  solutions, applied values, leg lengths and measured skew — skew
+  as a fact only; length matching remains the separate item, and
+  KiCad DRC's diff-pair checks remain the authority. Draft limits:
+  solder mask is not modelled for pairs (flagged per layer), and
+  pair generation is the engine's --diff-pairs mode — the plugin
+  contributes marking, sizing, priority and verification, and does
+  not itself couple the legs' geometry.
 
 **Implementation sketch** (design discussion, 2026-11-24). Design
 reference: issue #67 itself, its "Research refinements
@@ -1452,20 +1652,18 @@ reference document; this entry is its plan shape.
   order already puts user values first) and Step 1 is
   re-scoped on that basis — the spike's output is the verdict,
   not code we keep.
-  **Verdict (2026-11-24): PROVEN.** The netlist export carries
-  pin types + sheet paths (no .kicad_sch parsing needed);
-  instance counting proven on KiCad's multichannel demo; the
-  Nomad tree hand-verified end to end. Loads classify cleanly
-  (38/38 power_in pins are IC supply pins). The gap is sources:
-  only 2 power_out pins on the Nomad (its LDO and load switch) —
-  rails are fed by passive-typed connectors, the charger's VBAT
-  is a plain output, and power symbols leave no trace in the
-  export. Two rules join Step 1's model: output-typed pins on
-  power nets count as candidate sources, and a rail still
-  sourceless after that gets its root declared at marking time.
-  The full user-declared fallback is NOT needed — it narrows to
-  rail roots. Results filed as a comment on #68; full report
-  internal (agent-runs/nets-spike/REPORT.md).
+  **Spike verdict (2026-11-24): extraction PROVEN** (full report:
+  agent-runs/nets-spike/REPORT.md; also filed on #68). kicad-cli's
+  netlist export carries per-pin electrical types and sheet paths
+  in both formats -- no .kicad_sch parsing; hierarchical instance
+  counting proven; the reference tree hand-verified end to end.
+  The gap is sources, not loads: rails are commonly fed by
+  passive-typed connectors and non-power_out pins, and power
+  symbols are invisible in exports. Two model rules follow:
+  (a) output-typed pins on power nets count as candidate sources;
+  (b) a still-sourceless rail gets its root declared at marking
+  time. The full user-declared fallback is NOT needed -- rail
+  roots only.
 - **Step 1 — power-tree WCCA core** (pure, unit-tested). The
   tree is built from the schematic's pin electrical types
   (power_out = source, power_in = load, the rest conduits),
@@ -1495,6 +1693,26 @@ reference document; this entry is its plan shape.
   exactly on the fixture schematic (one buck, one LDO, one
   FET-switched branch with mutually exclusive loads, one fused
   input, one hierarchical repeated load).
+  **Status (engineered-nets branch, 2026-11-24): first draft
+  implemented.** Sizing-math annex filed on #68 first (sources:
+  Saturn Toolkit Help v8.45; Brooks & Adam 2015, the published
+  fits to the IPC-2152 charts). Thermal sizing implements those
+  fits (external + internal rows) at minimum manufactured
+  geometry, with the IPC-2221 closed form as cross-check only.
+  Via capacity uses the barrel-area model at the IPC-2221
+  external constant: it lands 3-16% below the ticket's indicative
+  Saturn points (conservative), and exact Saturn parity is NOT
+  claimed -- Saturn publishes no via equations and its model is
+  height-dependent; the gap is recorded on the ticket. The tree
+  builder (ai_router/powertree.py) works on the kicadsexpr
+  netlist export with the spike's rules, closes the rail set over
+  declared edge components (a fused input stub has no typed
+  pins), and computes EVA design currents per operating mode;
+  the hand-worked fixture table (fused input, buck, LDO,
+  FET-switched exclusive branch, 4x hierarchical load, CP and
+  resistive corners) matches exactly in tests. Markings carry
+  the power schema (voltage corners, per-ref loads/regulators/
+  conduits/protective, root-level power_corners).
 - **Step 2 — run integration + verification.** Per-segment
   widths applied to the routed board; via arrays placed by the
   finisher (barrel cross-section matching, IPC-2152; via
@@ -1522,6 +1740,18 @@ reference document; this entry is its plan shape.
   sizing claim) — the tool never invents a current. Exit: the
   ticket's acceptance on the fixture board; unmarked nets do not
   regress on the standing A/B set.
+  **Status (engineered-nets branch, 2026-11-24): first draft
+  implemented.** ai_router/powerplan.py attributes cornered
+  currents to routed segments per operating mode over the copper
+  graph (worker powergeom facts), sizes them, plans via arrays
+  by barrel capacity, computes full-loop drop at planned widths
+  (solid-plane return is a stated assumption when the return net
+  has a filled zone), detects pour-carried segments, and emits
+  the decoupling checklist per load.  Widths are applied
+  widen-only by track uuid and via arrays placed by the finisher
+  machinery, both admitted through the exact checker; failed
+  segments report their shortfall.  Incomplete rails get the
+  resistances-only report.
 - **Step 3 — KB estimation layer (separate service, ships
   last, blocks nothing).** Authority order: user-entered values,
   then KB values the user has confirmed, then nothing —
@@ -1546,7 +1776,13 @@ reference document; this entry is its plan shape.
   citation the user confirmed or a value the user typed.
   Deferral: this step can slip without blocking Steps 1–2 —
   user-entered currents are the authority and need no KB.
-- **Stated limitations** (from the ticket): thermal coupling
+  **Status (engineered-nets branch, 2026-11-24): first draft
+  implemented (plugin side).** ai_router/kbclient.py: versioned
+  interface (v1), confirmation cache keyed MPN + datasheet
+  revision, HTTP/Dict transports with confirm write-back, and
+  resolve_loads enforcing user > KB-confirmed > nothing.  The
+  confirmation-queue UI lives on the autorouter webpage
+  (deployment piece, not this repo).- **Stated limitations** (from the ticket): thermal coupling
   between adjacent power conductors is not modelled; drop
   verification is DC only (no pulsed-load droop, no decoupling
   dynamics).
@@ -1570,6 +1806,15 @@ lengths/delays match hand measurement within rounding; a member
 that cannot fit reports its shortfall — never silently
 accepted. Stated limitation: no field solver, no meander
 self-coupling model; the report says so.
+  **Status (engineered-nets branch, 2026-11-24): first draft
+  implemented.** markings length_groups schema (nets or a diff
+  pair by name; longest / absolute length / absolute delay
+  targets; mm and/or ps tolerances); ai_router/lengthmatch.py
+  evaluates per-member length + delay from routed geometry
+  (powergeom facts incl. arc lengths); the worker meander
+  command adds accordion length on the member's longest segment
+  and tool_length_match admits it only through the exact
+  checker, re-evaluates, and reports shortfalls as failures.
 
 ### P2.11 — High-voltage domains (issue #70)
 The safety axis of the engineered-nets block. The user assigns
@@ -1591,6 +1836,13 @@ examples within rounding; on a fixture with a slot and known
 spacings, measured creepage/clearance match hand computation
 and a planted violation is caught and located. Stated
 limitation: a design aid, not a certification.
+  **Status (engineered-nets branch, 2026-11-24): first draft
+  implemented.** IPC-2221B Table 6-1 as code (research annex on
+  #70; IEC 62368-1 creepage tables recorded as a gap, not
+  reconstructed); hvgeom facts; per-pair clearance (exact
+  geometry) + surface creepage (grid path around slots/cutouts)
+  vs the table value with violations located; opt-in pad
+  keepout materialisation via the #42 zone layer.
 
 ### P2.12 — Quiet nets (issue #71)
 The GATE-family extension of the engineered-nets block — no new
@@ -1611,6 +1863,15 @@ located; a clean fixture passes; with materialisation on, the
 engines produce no copper inside the generated keepout and
 unmarked nets do not regress. Stated limitation: geometric
 isolation only — no coupling simulation, no dB claims.
+  **Status (engineered-nets branch, 2026-11-24): first draft
+  implemented.** markings quiet schema (net or component ref;
+  crystal/analog/reference profiles with stated tool-default
+  isolations, user-overridable); ai_router/quietnets.py gates
+  on hvgeom facts (corridor + adjacent-layer intrusions,
+  land-pattern keepout, load-cap ground return, guard ties at
+  component level); opt-in keepout materialisation.  This
+  completes the engineered-nets block (#67-#71 + #42) as first
+  drafts; the branch merges only after the final exam.
 
 #### Pre-merge closure before the Final Exam (#131)
 
@@ -1827,9 +2088,13 @@ earlier would mean sizing workstreams against numbers nobody has.
 - **Placement audit preprocess (issue #42).** Materialise library
   rules on the working copy and report placement-shaped faults before
   routing — the census showed placement geometry is the dominant fault
-  source, and no router release fixes it. (Since moved into the
-  engineered-nets branch lane — Phase 3 inherits its results
-  rather than planning it fresh.)
+  source, and no router release fixes it.
+  **Status (engineered-nets branch, 2026-11-24): first draft
+  implemented ahead of Phase 3** (owner lane direction pulled it
+  into this branch): library_rules + placement_audit modules,
+  auditgeom/audit_zones worker commands, pipeline preprocess with
+  ledger provenance, RF-class first_nets advice.  The same
+  materialisation layer serves #70/#71.
 
 - **Automated component placement** (`autoplacement_plan.md`,
   Stages 0–4 / Phases A0–A5). Share a

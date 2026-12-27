@@ -49,6 +49,7 @@ class _ScriptedClient:
 
 class _StubPipe:
     board_path = 'x.kicad_pcb'
+    cfg = {'engineered_nets': False}
 
     def __init__(self):
         self.executions = []

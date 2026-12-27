@@ -428,7 +428,7 @@ with lockout after repeated failures, an audit log at
 A job may override only these settings: `mode`, `max_passes`,
 `no_tracks_on`, `layer_cost`, `strip_existing`, `max_tool_calls`,
 `deterministic`, `route_open_only`, `finish_rip_walls`,
-`pair_negotiate` and `time_limit_s`. `POST /api/runs` refuses any
+`pair_negotiate`, `engineered_nets` and `time_limit_s`. `POST /api/runs` refuses any
 other key with a 400 that names it; everything else comes from the
 backend's own settings.
 
