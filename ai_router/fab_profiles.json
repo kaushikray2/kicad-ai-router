@@ -1,0 +1,427 @@
+{
+ "version": 1,
+ "profiles": [
+  {
+   "id": "jlcpcb",
+   "name": "JLCPCB",
+   "source": "https://jlcpcb.com/capabilities/pcb-capabilities",
+   "read": "2026-12-26",
+   "note": "The limits are what the fab can make. A via under 0.45 mm with a hole under 0.3 mm costs extra.",
+   "cheap_via": {
+    "min_via_diameter": 0.45,
+    "min_drill": 0.2,
+    "or_drill": 0.3
+   },
+   "layers": {
+    "1-2": {
+     "min_track_width": 0.1,
+     "min_clearance": 0.1,
+     "min_via_diameter": 0.25,
+     "min_through_hole_diameter": 0.15,
+     "min_via_annular_width": 0.05,
+     "min_hole_clearance": 0.2,
+     "min_hole_to_hole": 0.2,
+     "min_copper_edge_clearance": 0.2,
+     "pad_annular": 0.18,
+     "pad_hole_clearance": 0.28,
+     "pad_hole_to_hole": 0.45
+    },
+    "4+": {
+     "min_track_width": 0.09,
+     "min_clearance": 0.09,
+     "min_via_diameter": 0.25,
+     "min_through_hole_diameter": 0.15,
+     "min_via_annular_width": 0.05,
+     "min_hole_clearance": 0.2,
+     "min_hole_to_hole": 0.2,
+     "min_copper_edge_clearance": 0.2,
+     "pad_annular": 0.15,
+     "pad_hole_clearance": 0.3,
+     "pad_hole_to_hole": 0.45
+    }
+   }
+  },
+  {
+   "id": "pcbway",
+   "name": "PCBWay",
+   "source": "https://www.pcbway.com/capabilities.html",
+   "read": "2026-12-26",
+   "note": "The fab's page gives no edge clearance or hole-to-hole figure, so your own values stay. A hole under 0.2 mm costs extra.",
+   "cheap_via": {
+    "min_drill": 0.2
+   },
+   "layers": {
+    "1-2": {
+     "min_track_width": 0.1,
+     "min_clearance": 0.1,
+     "min_via_diameter": 0.45,
+     "min_through_hole_diameter": 0.15,
+     "min_via_annular_width": 0.15
+    },
+    "4+": {
+     "min_track_width": 0.1,
+     "min_clearance": 0.1,
+     "min_via_diameter": 0.45,
+     "min_through_hole_diameter": 0.15,
+     "min_via_annular_width": 0.15,
+     "min_hole_clearance": 0.178
+    }
+   }
+  },
+  {
+   "id": "oshpark",
+   "name": "OSH Park",
+   "source": "https://docs.oshpark.com/design-tools/kicad/kicad-design-rules/",
+   "read": "2026-12-26",
+   "note": "The fab's page gives no edge clearance figure for KiCad, so your own value stays.",
+   "layers": {
+    "1-2": {
+     "min_track_width": 0.1524,
+     "min_clearance": 0.1524,
+     "min_via_diameter": 0.508,
+     "min_through_hole_diameter": 0.254,
+     "min_via_annular_width": 0.127,
+     "min_hole_clearance": 0.127,
+     "min_hole_to_hole": 0.127
+    },
+    "4": {
+     "min_track_width": 0.127,
+     "min_clearance": 0.127,
+     "min_via_diameter": 0.4572,
+     "min_through_hole_diameter": 0.254,
+     "min_via_annular_width": 0.1016,
+     "min_hole_clearance": 0.127,
+     "min_hole_to_hole": 0.127
+    },
+    "6+": {
+     "min_track_width": 0.127,
+     "min_clearance": 0.127,
+     "min_via_diameter": 0.4064,
+     "min_through_hole_diameter": 0.2032,
+     "min_via_annular_width": 0.1016,
+     "min_hole_clearance": 0.127,
+     "min_hole_to_hole": 0.127
+    }
+   }
+  },
+  {
+   "id": "class2",
+   "name": "Any fab, class 2",
+   "source": "house values, not a fab's and not quoted from IPC",
+   "read": "2026-12-26",
+   "note": "Easy values most fabs make at no extra cost.",
+   "layers": {
+    "1+": {
+     "min_track_width": 0.15,
+     "min_clearance": 0.15,
+     "min_via_diameter": 0.5,
+     "min_through_hole_diameter": 0.25,
+     "min_via_annular_width": 0.125,
+     "min_hole_clearance": 0.2,
+     "min_hole_to_hole": 0.25,
+     "min_copper_edge_clearance": 0.3
+    }
+   }
+  },
+  {
+   "id": "class3",
+   "name": "Any fab, class 3",
+   "source": "house values, not a fab's and not quoted from IPC",
+   "read": "2026-12-26",
+   "note": "Wider margins for boards that must not fail. Ask the fab for its own class 3 values.",
+   "layers": {
+    "1+": {
+     "min_track_width": 0.2,
+     "min_clearance": 0.2,
+     "min_via_diameter": 0.6,
+     "min_through_hole_diameter": 0.3,
+     "min_via_annular_width": 0.15,
+     "min_hole_clearance": 0.25,
+     "min_hole_to_hole": 0.3,
+     "min_copper_edge_clearance": 0.5
+    }
+   }
+  }
+ ],
+ "stackups": [
+  {
+   "id": "jlc04161h-7628",
+   "name": "JLCPCB 4 layers 1.6 mm (JLC04161H-7628)",
+   "fab": "jlcpcb",
+   "source": "https://jlcpcb.com/impedance",
+   "read": "2026-12-26",
+   "mask": {
+    "thickness": 0.0152,
+    "er": 3.8
+   },
+   "layers": [
+    {
+     "type": "copper",
+     "thickness": 0.035
+    },
+    {
+     "type": "prepreg",
+     "thickness": 0.2104,
+     "material": "7628",
+     "er": 4.4
+    },
+    {
+     "type": "copper",
+     "thickness": 0.0152
+    },
+    {
+     "type": "core",
+     "thickness": 1.065,
+     "material": "FR4",
+     "er": 4.6
+    },
+    {
+     "type": "copper",
+     "thickness": 0.0152
+    },
+    {
+     "type": "prepreg",
+     "thickness": 0.2104,
+     "material": "7628",
+     "er": 4.4
+    },
+    {
+     "type": "copper",
+     "thickness": 0.035
+    }
+   ]
+  },
+  {
+   "id": "jlc04161h-3313",
+   "name": "JLCPCB 4 layers 1.6 mm (JLC04161H-3313)",
+   "fab": "jlcpcb",
+   "source": "https://jlcpcb.com/impedance",
+   "read": "2026-12-26",
+   "mask": {
+    "thickness": 0.0152,
+    "er": 3.8
+   },
+   "layers": [
+    {
+     "type": "copper",
+     "thickness": 0.035
+    },
+    {
+     "type": "prepreg",
+     "thickness": 0.0994,
+     "material": "3313",
+     "er": 4.1
+    },
+    {
+     "type": "copper",
+     "thickness": 0.0152
+    },
+    {
+     "type": "core",
+     "thickness": 1.265,
+     "material": "FR4",
+     "er": 4.6
+    },
+    {
+     "type": "copper",
+     "thickness": 0.0152
+    },
+    {
+     "type": "prepreg",
+     "thickness": 0.0994,
+     "material": "3313",
+     "er": 4.1
+    },
+    {
+     "type": "copper",
+     "thickness": 0.035
+    }
+   ]
+  },
+  {
+   "id": "jlc06161h-3313",
+   "name": "JLCPCB 6 layers 1.6 mm (JLC06161H-3313)",
+   "fab": "jlcpcb",
+   "source": "https://jlcpcb.com/impedance",
+   "read": "2026-12-26",
+   "mask": {
+    "thickness": 0.0152,
+    "er": 3.8
+   },
+   "layers": [
+    {
+     "type": "copper",
+     "thickness": 0.035
+    },
+    {
+     "type": "prepreg",
+     "thickness": 0.0994,
+     "material": "3313",
+     "er": 4.1
+    },
+    {
+     "type": "copper",
+     "thickness": 0.0152
+    },
+    {
+     "type": "core",
+     "thickness": 0.55,
+     "material": "FR4",
+     "er": 4.6
+    },
+    {
+     "type": "copper",
+     "thickness": 0.0152
+    },
+    {
+     "type": "prepreg",
+     "thickness": 0.1088,
+     "material": "2116",
+     "er": 4.16
+    },
+    {
+     "type": "copper",
+     "thickness": 0.0152
+    },
+    {
+     "type": "core",
+     "thickness": 0.55,
+     "material": "FR4",
+     "er": 4.6
+    },
+    {
+     "type": "copper",
+     "thickness": 0.0152
+    },
+    {
+     "type": "prepreg",
+     "thickness": 0.0994,
+     "material": "3313",
+     "er": 4.1
+    },
+    {
+     "type": "copper",
+     "thickness": 0.035
+    }
+   ]
+  },
+  {
+   "id": "pcbway-4-1.6",
+   "name": "PCBWay 4 layers 1.6 mm",
+   "fab": "pcbway",
+   "source": "https://www.pcbway.com/multi-layer-laminated-structure.html",
+   "read": "2026-12-26",
+   "layers": [
+    {
+     "type": "copper",
+     "thickness": 0.035
+    },
+    {
+     "type": "prepreg",
+     "thickness": 0.1855,
+     "material": "7628",
+     "er": 4.74
+    },
+    {
+     "type": "copper",
+     "thickness": 0.035
+    },
+    {
+     "type": "core",
+     "thickness": 1.03,
+     "material": "FR4",
+     "er": 4.6
+    },
+    {
+     "type": "copper",
+     "thickness": 0.035
+    },
+    {
+     "type": "prepreg",
+     "thickness": 0.1855,
+     "material": "7628",
+     "er": 4.74
+    },
+    {
+     "type": "copper",
+     "thickness": 0.035
+    }
+   ]
+  },
+  {
+   "id": "oshpark-2",
+   "name": "OSH Park 2 layers",
+   "fab": "oshpark",
+   "source": "https://docs.oshpark.com/design-tools/kicad/kicad-design-rules/",
+   "read": "2026-12-26",
+   "mask": {
+    "thickness": 0.0152,
+    "er": null
+   },
+   "layers": [
+    {
+     "type": "copper",
+     "thickness": 0.0356
+    },
+    {
+     "type": "core",
+     "thickness": 1.524,
+     "material": "FR4",
+     "er": 4.5
+    },
+    {
+     "type": "copper",
+     "thickness": 0.0356
+    }
+   ]
+  },
+  {
+   "id": "oshpark-4",
+   "name": "OSH Park 4 layers",
+   "fab": "oshpark",
+   "source": "https://docs.oshpark.com/design-tools/kicad/kicad-design-rules/",
+   "read": "2026-12-26",
+   "mask": {
+    "thickness": 0.0152,
+    "er": null
+   },
+   "layers": [
+    {
+     "type": "copper",
+     "thickness": 0.0432
+    },
+    {
+     "type": "prepreg",
+     "thickness": 0.1999,
+     "material": "FR408HR 2113",
+     "er": 3.61
+    },
+    {
+     "type": "copper",
+     "thickness": 0.0175
+    },
+    {
+     "type": "core",
+     "thickness": 0.9906,
+     "material": "FR408HR",
+     "er": 3.61
+    },
+    {
+     "type": "copper",
+     "thickness": 0.0175
+    },
+    {
+     "type": "prepreg",
+     "thickness": 0.1999,
+     "material": "FR408HR 2113",
+     "er": 3.61
+    },
+    {
+     "type": "copper",
+     "thickness": 0.0432
+    }
+   ],
+   "note": "The fab's page does not state the core's own Dk; the prepreg's is used for it."
+  }
+ ]
+}

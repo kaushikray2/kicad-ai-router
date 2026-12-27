@@ -35,6 +35,11 @@ except Exception:
     import dsn_law
 
 try:
+    from . import kicad_text
+except Exception:
+    import kicad_text  # beside this file, like dsn_law
+
+try:
     from . import astar_kernel  # P2.7b (#248): native A* kernel (fail-soft)
 except Exception:
     try:
@@ -107,6 +112,17 @@ SKELETON_SLACK_MM = 0.1  # skeleton width = zone min-thickness + slack
 # pads.  Empty when no materialise markings are in force.
 DOMAINS_RAW = None
 DOMAINS = []
+ROLES = {}   # #266: {'ground' | 'power': net names the design intent confirms}
+
+
+def _is_ground(net):
+    """Never a victim: its re-bridge would cut the return path."""
+    return net == 'GND' or net in ROLES.get('ground', ())
+
+
+def _is_power(net):
+    """Priced as an expensive victim: a rail, by its name or its role."""
+    return net.startswith('+') or net in ('V_BAT+', '3V3') or net.endswith('+') or net in ROLES.get('power', ())
 _DOMAIN_LAYER_WARNED = set()   # #110: warn once per unresolvable domains layer name
 
 def _layer_id_from_name(n):
@@ -1987,10 +2003,10 @@ class Grid:
         # along the whole corridor, yet ripping ONE of them frees it.
         # Now every touching net is in the cell's mask and cutset_astar
         # charges phi for each newly touched net.
-        nets = sorted(n for n in nets_here if n not in ignore_nets and n != 'GND')
+        nets = sorted(n for n in nets_here if n not in ignore_nets and not _is_ground(n))
         bit_of = {n: 1 << k for k, n in enumerate(nets)}
         order = list(nets)
-        if 'GND' in nets_here and 'GND' not in ignore_nets: order.append('GND')
+        order += sorted(n for n in nets_here if _is_ground(n) and n not in ignore_nets)
         for n in order:
             tm = np.zeros((NL, NY, NX), dtype=bool)
             vm = np.zeros((NY, NX), dtype=bool)
@@ -1998,7 +2014,7 @@ class Grid:
                 if net == n: stamp_seg(tm, vm, li, x1, y1, x2, y2, hr)
             for net, cx, cy, r in self.vias:
                 if net == n: stamp_disc(tm, vm, range(NL), cx, cy, r)
-            if n == 'GND':
+            if _is_ground(n):
                 hard |= tm; vhard |= vm
                 continue
             bn = bit_of[n]
@@ -2564,9 +2580,9 @@ def _plan_attempts(board_path, net, diag=None):
         return grid0.astar(blocked, via_block, start_xy, goal_xy, tuple(A[3]), tuple(Bp[3]))
     cands = set()
     for row in grid0.segs:
-        if row[0] != net and row[0] != 'GND': cands.add(row[0])
+        if row[0] != net and not _is_ground(row[0]): cands.add(row[0])
     for row in grid0.vias:
-        if row[0] != net and row[0] != 'GND': cands.add(row[0])
+        if row[0] != net and not _is_ground(row[0]): cands.add(row[0])
     # victim policy (learned the hard way): A* cost alone once picked
     # V_BAT+ -- a 10-pad 0.5 mm power net -- and the re-bridge failed,
     # leaving it split. Prefer short local signal victims: penalise
@@ -2581,7 +2597,7 @@ def _plan_attempts(board_path, net, diag=None):
     def victim_score(cand, c2):
         sc = c2 + 10.0 * pads_of.get(cand, 0)
         if width_of.get(cand, 0) >= 0.4: sc += 1000.0
-        if cand.startswith('+') or cand in ('V_BAT+', '3V3', 'GND') or cand.endswith('+'): sc += 1000.0
+        if _is_power(cand) or _is_ground(cand): sc += 1000.0
         return sc
     singles = []
     for cand in sorted(cands):
@@ -2598,7 +2614,7 @@ def _plan_attempts(board_path, net, diag=None):
     def phi_of(v):
         sc = 100.0 + 10.0 * pads_of.get(v, 0)
         if width_of.get(v, 0) >= 0.4: sc += 1000.0
-        if v.startswith('+') or v in ('V_BAT+', '3V3') or v.endswith('+'): sc += 1000.0
+        if _is_power(v): sc += 1000.0
         return sc
     # Scoped to the case it exists for: when the singles probe found
     # candidates, the legacy order already covers k=1 and pairs from
@@ -4348,7 +4364,7 @@ def _phi_maps(b0):
 def _phi_of(v, width_of, pads_of):
     sc = 100.0 + 10.0 * pads_of.get(v, 0)
     if width_of.get(v, 0) >= 0.4: sc += 1000.0
-    if v.startswith('+') or v in ('V_BAT+', '3V3') or v.endswith('+'): sc += 1000.0
+    if _is_power(v): sc += 1000.0
     return sc
 
 
@@ -5033,118 +5049,12 @@ def _stage_end_time(budget):
 # so the board file's own (setup (stackup ...)) block -- the primary
 # source KiCad itself persists -- is parsed directly.
 
-def _sexpr_at(text, start):
-    # Minimal s-expression reader: returns (tree, end_index) for the
-    # list starting at text[start] == '('.
-    def parse(i):
-        items = []
-        i += 1
-        while i < len(text):
-            c = text[i]
-            if c in ' \t\r\n':
-                i += 1
-            elif c == '(':
-                sub, i = parse(i)
-                items.append(sub)
-            elif c == ')':
-                return items, i + 1
-            elif c == '"':
-                j = i + 1
-                buf = []
-                while j < len(text) and text[j] != '"':
-                    if text[j] == '\\' and j + 1 < len(text):
-                        buf.append(text[j + 1]); j += 2
-                    else:
-                        buf.append(text[j]); j += 1
-                items.append(''.join(buf))
-                i = j + 1
-            else:
-                j = i
-                while j < len(text) and text[j] not in '() \t\r\n':
-                    j += 1
-                items.append(text[i:j])
-                i = j
-        return items, i
-    return parse(start)
-
-
-def _ply_props(atoms):
-    props = {'thickness_mm': None, 'material': None, 'er': None,
-             'loss_tangent': None}
-    for sub in atoms:
-        if not (isinstance(sub, list) and sub):
-            continue
-        if sub[0] == 'thickness' and len(sub) > 1:
-            try: props['thickness_mm'] = float(sub[1])
-            except Exception: pass
-        elif sub[0] == 'material' and len(sub) > 1:
-            props['material'] = sub[1]
-        elif sub[0] == 'epsilon_r' and len(sub) > 1:
-            try: props['er'] = float(sub[1])
-            except Exception: pass
-        elif sub[0] == 'loss_tangent' and len(sub) > 1:
-            try: props['loss_tangent'] = float(sub[1])
-            except Exception: pass
-    return props
-
-
 def _stackup_entries(board_path):
     try:
         with open(board_path, encoding='utf-8', errors='replace') as f:
-            text = f.read()
+            return kicad_text.stackup_entries(f.read())
     except OSError:
         return None
-    i = text.find('(stackup')
-    if i < 0:
-        return None
-    try:
-        tree, _end = _sexpr_at(text, i)
-    except Exception:
-        return None
-    entries = []
-    for node in tree[1:]:
-        if not (isinstance(node, list) and node and node[0] == 'layer'):
-            continue
-        e = {'name': node[1] if len(node) > 1 else '', 'type': None,
-             'thickness_mm': None, 'material': None, 'er': None,
-             'loss_tangent': None}
-        # #324: KiCad starts each further ply with the bare word
-        # addsublayer and lists its properties as siblings; it drops
-        # the parenthesised form when it loads a file.
-        ply_atoms = [[]]
-        for sub in node[2:]:
-            if sub == 'addsublayer': ply_atoms.append([])
-            else: ply_atoms[-1].append(sub)
-        for sub in ply_atoms[0]:
-            if isinstance(sub, list) and sub and sub[0] == 'type' and len(sub) > 1:
-                e['type'] = sub[1]
-        # #143 (B17): KiCad writes a multi-ply dielectric as ONE layer
-        # entry holding every ply;
-        # reading only the top-level atoms read the dielectric as its
-        # last-written ply.  Combine the plies: thicknesses add,
-        # epsilon_r combines as the series mean sum(t)/sum(t/er) (the
-        # field under a strip is mostly vertical), loss tangent is the
-        # thickness-weighted mean.
-        plies = [_ply_props(x) for x in ply_atoms]
-        ths = [(q['thickness_mm'], q['er']) for q in plies
-               if q['thickness_mm'] is not None]
-        if ths:
-            e['thickness_mm'] = sum(t for t, _er in ths)
-        pairs = [(t, er) for t, er in ths if er]
-        if pairs:
-            e['er'] = sum(t for t, _e in pairs) / sum(t / er for t, er in pairs)
-        else:
-            ers = [q['er'] for q in plies if q['er'] is not None]
-            if ers: e['er'] = ers[0]
-        lts = [(q['thickness_mm'], q['loss_tangent']) for q in plies
-               if q['loss_tangent'] is not None]
-        if lts:
-            tot = sum(t for t, _l in lts if t is not None)
-            e['loss_tangent'] = (sum((t or 0.0) * lt for t, lt in lts) / tot) if tot else lts[0][1]
-        mats = [q['material'] for q in plies if q['material'] is not None]
-        if mats: e['material'] = mats[0]
-        entries.append(e)
-    return entries
 
 
 def _stackup_finish(board_path):
@@ -5155,12 +5065,8 @@ def _stackup_finish(board_path):
             text = f.read()
     except OSError:
         return None
-    i = text.find('(stackup')
-    if i < 0:
-        return None
-    try:
-        tree, _end = _sexpr_at(text, i)
-    except Exception:
+    tree = kicad_text.stackup_tree(text)
+    if tree is None:
         return None
     for node in tree[1:]:
         if isinstance(node, list) and node and node[0] == 'copper_finish' and len(node) > 1:
@@ -5168,8 +5074,7 @@ def _stackup_finish(board_path):
     return None
 
 
-def _is_dielectric(e):
-    return (e['type'] in ('core', 'prepreg')) or e['name'].startswith('dielectric')
+_is_dielectric = kicad_text.is_dielectric
 
 
 def cmd_stackup(board_path, nets=None):
@@ -5204,36 +5109,9 @@ def cmd_stackup(board_path, nets=None):
         uniform = (len({e['er'] for e in diels}) == 1 and len({e['thickness_mm'] for e in diels}) == 1)
         if len(diels) > 1 and uniform:
             reasons.append('uniform_dielectric_suggests_defaults')
-        pos = {id(e): k for k, e in enumerate(entries)}
-        for k, lid in enumerate(stack):
-            fe = file_coppers[k]
-            j = pos[id(fe)]
-            above = next((entries[m] for m in range(j - 1, -1, -1)
-                          if _is_dielectric(entries[m])), None)
-            below = next((entries[m] for m in range(j + 1, len(entries))
-                          if _is_dielectric(entries[m])), None)
-            mask = None
-            if k == 0:
-                mask = next((entries[m] for m in range(j - 1, -1, -1)
-                             if entries[m]['type'] and 'Solder Mask' in entries[m]['type']), None)
-            elif k == ncu - 1:
-                mask = next((entries[m] for m in range(j + 1, len(entries))
-                             if entries[m]['type'] and 'Solder Mask' in entries[m]['type']), None)
-            def _d(e):
-                return None if e is None else {
-                    'thickness_mm': e['thickness_mm'], 'er': e['er'],
-                    'loss_tangent': e['loss_tangent'], 'material': e['material']}
-            copper.append({
-                'name': canon[k], 'board_name': b.GetLayerName(lid),
-                'thickness_mm': fe['thickness_mm'],
-                'class': ('surface_top' if k == 0 else
-                          'surface_bottom' if k == ncu - 1 else 'inner'),
-                'diel_above': _d(above), 'diel_below': _d(below),
-                'mask': None if mask is None else {
-                    'thickness_mm': mask['thickness_mm'], 'er': mask['er']},
-                'gnd_pour': canon[k] in gnd_layers,
-                'pour_nets': sorted(pour_by_layer.get(canon[k], ())),
-            })
+        for c, lid in zip(kicad_text.copper_model(entries, ncu), stack):
+            copper.append(dict(c, board_name=b.GetLayerName(lid), gnd_pour=c['name'] in gnd_layers,
+                               pour_nets=sorted(pour_by_layer.get(c['name'], ()))))
     net_info = {}
     if nets:
         want = set(nets)
@@ -7055,6 +6933,9 @@ def main():
         global DOMAINS_RAW, DOMAINS
         DOMAINS_RAW = a.domains
         with open(a.domains) as _f: DOMAINS = json.load(_f)
+        ROLES.clear()
+        for _e in DOMAINS:
+            if _e.get('kind') == 'role': ROLES[_e['name']] = set(_e['nets'])
     if getattr(a, 'tabu_file', None):
         global TABU_FILE
         TABU_FILE = a.tabu_file

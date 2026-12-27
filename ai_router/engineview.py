@@ -8,6 +8,11 @@ Two markings never reached the main routing pass (refs #326):
   Net-(J5-D-) was routed as two separate nets.
 * Quiet keepouts were only given to the finishing and repair steps.
 
+* The design intent's rules are written for KiCad.  One that names nets
+  makes the engine give up its precomputed clearances (ondras12345 with four
+  clock limits: 486 s in the engine against 186 s), and one for plated pads only is
+  kept round every via.
+
 prepare() writes a copy of the board in which such pairs have names the
 engine knows and each quiet keepout is a rule area with a rule in the
 .kicad_dru; restore() takes both out of the engine's output again.
@@ -21,6 +26,7 @@ import shutil
 
 PAIR = 'AIRPAIR'
 AREA = 'AIRQUIET'
+GAP = 'AIRGAP'
 
 
 def pair_suffix(name):
@@ -69,12 +75,12 @@ def _swap(text, old, new):
 
 
 def _read(p):
-    with open(p, encoding='utf-8', newline='') as f:
+    with open(p, encoding='utf-8', errors='surrogateescape', newline='') as f:
         return f.read()
 
 
 def _write(p, s):
-    with open(p, 'w', encoding='utf-8', newline='') as f:
+    with open(p, 'w', encoding='utf-8', errors='surrogateescape', newline='') as f:
         f.write(s)
 
 
@@ -124,7 +130,7 @@ class View:
         # the engine carries the project and rules along with its board
         for ext in ('.kicad_pro', '.kicad_dru'):
             p = os.path.splitext(outp)[0] + ext
-            if os.path.exists(p) and any(t in _read(p) for t in (PAIR, AREA)):
+            if os.path.exists(p) and any(t in _read(p) for t in (PAIR, AREA, GAP)):
                 os.remove(p)
         for group, enc in ((reports, _js), (logs, str)):
             for p in group:
@@ -134,6 +140,85 @@ class View:
                     for old, new in self.names.items():
                         s = s.replace(enc(new), enc(old))
                     _write(p, s)
+
+
+_RULE = re.compile(r'\(rule "AIR-(GAP-|FLOOR-|FAB-pad_annular|FAB-pad_hole_to_hole)')
+
+
+_LINE = re.compile(r'\(rule "AIR-(Z|DIFF)-')
+
+
+def rules_of_intent(dru):
+    """Whether simplify() has anything to do: rules it can put better, or
+    a line with a width, which comes with a tuning profile."""
+    return bool(_RULE.search(dru or '') or _LINE.search(dru or ''))
+
+
+def simplify(dru, ns, nc, nets=(), least=0.0):
+    """The rules as the engine is better asked them; ns (net_settings) gets
+    the classes they name.  nets: every net of the board; least: the
+    board's minimum clearance.
+
+    The intent's tuning profiles are for KiCad's own checks: the engine takes
+    a profile's width right up to the pads (SK21's 2.84 mm pair: 104 of 106
+    connections and no end after 12 minutes), while the rule for the same
+    width lets it narrow there (all of them, 48 s).
+
+    A spacing becomes a clearance by netclass, which the engine searches
+    fast.  Such a rule replaces the clearance the two nets have, so it is
+    never less than `least` and leaves out nets that need more.  Where a
+    rule of the user compares a net's class name the net names stay."""
+    out, last, gaps, has = [], 0, [], {}
+    for c in ns['classes']:
+        if str(c.get('tuning_profile') or '').startswith('AIR-'): c['tuning_profile'] = ''
+    def clearance(n):
+        if n not in has: has[n] = float(nc._nc_effective(ns, n).get('clearance') or 0)
+        return has[n]
+    def more_than(gap):
+        if not any(float(c.get('clearance') or 0) > gap for c in ns['classes']): return []
+        return [n for n in nets if n and clearance(n) > gap]
+    for m in _RULE.finditer(dru):
+        if m.start() < last: continue
+        end = _span(dru, m.start()); rule = dru[m.start():end]; new = rule
+        # routing changes neither a pad's ring nor the distance of two pads,
+        # and never goes below the board's minimum; KiCad's own check has them
+        if m.group(1) != 'GAP-': new = ''
+        elif not re.search(r"\.NetClass\b|'Default'", dru):
+            who = re.search(r"\((?:A\.NetName == '[^']*'(?: \|\| )?)+\)", rule); g = re.search(r'\(constraint physical_clearance \(min ([\d.]+)mm\)\)', rule)
+            if who and g:
+                gap = max(float(g.group(1)), least)
+                allow = re.findall(r" && B\.NetName != '([^']*)'", rule); mine = re.findall(r"== '([^']*)'", who.group(0))
+                allow = list(dict.fromkeys(allow + sorted(more_than(gap)))); mine = [n for n in mine if clearance(n) <= gap]
+                if not mine: out.append(dru[last:m.start()]); last = end; continue
+                gaps.append((mine, allow)); k = len(gaps)
+                new = rule.replace(who.group(0), "A.hasNetclass('%s%dA')" % (GAP, k)).replace(g.group(0), '(constraint clearance (min %gmm))' % gap).replace(' && A.NetName != B.NetName', '')
+                new = re.sub(r" && B\.NetName != '[^']*'", '', new).replace("B.Type == 'Track'", "B.Type == 'Track'" + (" && !B.hasNetclass('%s%dB')" % (GAP, k) if allow else ''), 1)
+        out += [dru[last:m.start()], new]; last = end
+    tokens = {}
+    for k, (nets, allow) in enumerate(gaps, 1):
+        for n in nets: tokens.setdefault(n, []).append('%s%dA' % (GAP, k))
+        for n in allow: tokens.setdefault(n, []).append('%s%dB' % (GAP, k))
+    # the engine judges all nets of one class alike, so nets that differ in
+    # any limit or value get a class of their own, listed first; the classes
+    # the rules name come last and give no values
+    groups = {}
+    for n, t in tokens.items():
+        v = nc._nc_effective(ns, n); own = sorted({q.get('netclass') for q in ns['netclass_patterns'] if nc._nc_match(str(q.get('pattern') or ''), n)} | set(_as_list((ns.get('netclass_assignments') or {}).get(n))))
+        groups.setdefault(json.dumps([t, v, own], sort_keys=True), (v, []))[1].append(n)
+    for v, nets in groups.values(): nc._nc_add(ns, GAP + 'C', v, nets)
+    for t in sorted({t for ts in tokens.values() for t in ts}):
+        nets = [n for n, ts in tokens.items() if t in ts]
+        ns['classes'].append(dict(nc._nc_effective(ns, nets[0]), name=t, priority=2147483646))
+        ns['netclass_patterns'] += [{'netclass': t, 'pattern': n} for n in nets]
+    return ''.join(out) + dru[last:], len(gaps)
+
+
+def net_names(text):
+    """Every net a board file names."""
+    return sorted({re.sub(r'\\(.)', r'\1', n) for n in re.findall(r'\(net\s+(?:\d+\s+)?"((?:[^"\\]|\\.)*)"', text)} - {''})
+
+
+def _as_list(v): return [v] if isinstance(v, str) else list(v or [])
 
 
 def prepare(board, outp, pairs, keepouts):
@@ -148,13 +233,13 @@ def prepare(board, outp, pairs, keepouts):
             used |= {a, b}
             k = len(names) // 2 + 1
             names[a], names[b] = '%s%d+' % (PAIR, k), '%s%d-' % (PAIR, k)
-    if not names and not keepouts:
-        return None
-    text = _read(board)
     stem, src = os.path.splitext(outp)[0], os.path.splitext(board)[0]
     dru = _read(src + '.kicad_dru') if os.path.exists(src + '.kicad_dru') else '(version 1)\n'
-    if any(t in s for t in (PAIR, AREA) for s in (text, dru)):
-        raise ValueError('the board already uses the names %s / %s' % (PAIR, AREA))
+    if not names and not keepouts and not rules_of_intent(dru):
+        return None
+    text = _read(board)
+    if any(t in s for t in (PAIR, AREA, GAP) for s in (text, dru)):
+        raise ValueError('the board already uses the names %s / %s' % (PAIR, '%s / %s' % (AREA, GAP)))
     for old, new in names.items():
         text = _swap(text, old, new)
         dru = dru.replace("'%s'" % old, "'%s'" % new)

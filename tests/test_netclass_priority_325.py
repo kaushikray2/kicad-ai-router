@@ -88,3 +88,13 @@ def test_kicad_applies_the_engineered_class(tmp_path):
     p.cfg = {}; p.board_path = board
     p._eng_verify_hv(ap)
     assert ap['M']['verified'] is True, ap
+
+
+def test_a_tuning_profile_survives_the_routers_own_classes(tmp_path):
+    """The constrained copy's classes carry the profile a match in ps needs;
+    the router makes those classes anew (audit J2)."""
+    p, ns = _setup(tmp_path, {'classes': [dict(DEF), dict(DEF, name='AI-IMP-50R', priority=-1, tuning_profile='AIR-Z-50R'), dict(DEF, name='AI-DIFF-90R', priority=-2, tuning_profile='AIR-DIFF-90R')],
+                              'netclass_patterns': [{'netclass': 'AI-IMP-50R', 'pattern': 'A'}, {'netclass': 'AI-DIFF-90R', 'pattern': 'P'}, {'netclass': 'AI-DIFF-90R', 'pattern': 'N'}]})
+    p._eng_patch_pro({'A': {'width_mm': .3}, 'B': {'width_mm': .3}}, {}); p._eng_patch_pro_diff({'d': {'nets': ['P', 'N'], 'width_mm': .2, 'gap_mm': .2}}, {})
+    got = {n: pl._nc_effective(ns(), n).get('tuning_profile') for n in 'ABPN'}
+    assert got['A'] == 'AIR-Z-50R' and got['P'] == got['N'] == 'AIR-DIFF-90R' and not got['B']

@@ -86,12 +86,19 @@ def load_sidecar_state(board_path):
         return {'state': 'invalid', 'path': path, 'data': None, 'error': str(e)}
     if mk is None:
         return {'state': 'none', 'path': path, 'data': None, 'error': None}
-    return {'state': 'valid', 'path': path, 'data': mk.data, 'error': None}
+    it = getattr(mk, 'intent', None)
+    return {'state': 'valid', 'path': path, 'data': mk.data, 'error': None, 'other': other_limits(it.data if it else None)}
 
 
 def section_counts(data):
     data = data or {}
     return {s: len(data.get(s) or []) for s in SECTIONS}
+
+
+def other_limits(data):
+    """How many limits of the design intent are not markings."""
+    pl = (data or {}).get('placement') or {}
+    return sum(len((data or {}).get(k) or []) for k in ('spacing', 'xnets', 'kelvin', 'hot_loops', 'thermal_pads', 'testpoints')) + sum(len(v) for v in pl.values() if isinstance(v, list))
 
 
 def evaluate_conditions(board_path, data):
@@ -874,6 +881,8 @@ ENTRY_FOR = {'impedance': impedance_entry, 'differential': differential_entry,
 #               FAIL only when the tree build itself failed.
 #   quiet:      FAIL when intrusions were found, else CONDITIONAL
 #               (checked; enforcement depends on Materialise).
+#   net roles:  the check's own word; CONDITIONAL while there is
+#               nothing routed to measure.
 #   #42 audit:  LIB GAP when footprints lack a qualifying neighbour,
 #               FAIL when rule checks failed, else PASS.
 # The amber DONE (n GATE FAIL) lamp count is the FAIL row count.
@@ -1103,6 +1112,14 @@ def summarize_report(rep, audit=None):
                     break
             rows.append({'section': 'quiet', 'marking': 'Quiet \u2014 %s' % label,
                          'verdict': verdict, 'detail': ' \u00b7 '.join(parts), 'at': at})
+        # Phase 2: the net roles of the design intent (rolecheck.py)
+        ro = rep.get('roles') or {}
+        for r in ro.get('rows') or []:
+            rows.append({'section': 'roles', 'marking': '%s \u2014 %s' % (r['role'][:1].upper() + r['role'][1:], r['name']),
+                         'verdict': r['status'] if r['status'] in ('PASS', 'FAIL', 'WARN') else 'CONDITIONAL',
+                         'detail': r['detail'], 'at': tuple(r['at']) if r.get('at') else None})
+        if ro.get('error'):
+            rows.append({'section': 'roles', 'marking': 'Net roles', 'verdict': 'WARN', 'detail': 'not checked: %s' % ro['error'], 'at': None})
     if audit:
         gaps = audit.get('gaps') or []
         fps = audit.get('footprints') or {}

@@ -110,7 +110,8 @@ def main():
     # The glob also satisfies the v1.12 (#167/#168) + v1.12.2 (#170)
     # invariant: every ai_router/*.py ships in the zip (CI asserts it).
     import glob as _glob
-    files = sorted(os.path.basename(f) for f in _glob.glob(os.path.join(pkg_src, '*.py'))) + ['icon.png']
+    # Phase 2: the shipped data files (fab_profiles.json) as well
+    files = sorted(os.path.basename(f) for ext in ('*.py', '*.json') for f in _glob.glob(os.path.join(pkg_src, ext))) + ['icon.png']
     with zipfile.ZipFile(zip_path, 'w', zipfile.ZIP_DEFLATED) as z:
         z.writestr('metadata.json', json.dumps(METADATA, indent=2))
         z.writestr('plugins/__init__.py', PCM_ENTRYPOINT)

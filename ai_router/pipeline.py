@@ -139,6 +139,13 @@ try:
 except Exception:
     import drc_caps
 
+try:
+    from . import netclasses as _netclasses
+    from .netclasses import _ENG_DEFAULT_CLASS, _nc_priority, _nc_open, _nc_match, _nc_effective, _nc_add, _nc_label, _nc_save
+except Exception:
+    import netclasses as _netclasses
+    from netclasses import _ENG_DEFAULT_CLASS, _nc_priority, _nc_open, _nc_match, _nc_effective, _nc_add, _nc_label, _nc_save
+
 # Engineered nets (#67 Step 1, branch-only): markings sidecar + TL
 # calculator.  Defensive import in the config pattern -- a run without
 # markings must behave byte-identically to before, so any failure here
@@ -147,6 +154,7 @@ _ENG_IMPORT_ERROR = None
 try:
     from ai_router import markings as _markings
     from ai_router import tlcalc as _tlcalc
+    from ai_router import linesize as _linesize
     from ai_router import rfcheck as _rfcheck
     from ai_router import engineview as _engineview
     from ai_router import powertree as _powertree
@@ -158,6 +166,10 @@ try:
     from ai_router import lengthmatch as _lengthmatch
     from ai_router import hvdomains as _hvdomains
     from ai_router import quietnets as _quietnets
+    from ai_router import intent as _intent_mod
+    from ai_router import kicad_writer as _kicad_writer
+    from ai_router import fabs as _fabs
+    from ai_router import rolecheck as _rolecheck
 except Exception as _e:
     # #140 (B14): the old flat-import fallback could never
     # succeed -- five of these modules use relative imports, so
@@ -167,8 +179,9 @@ except Exception as _e:
     # for the loud failure in setup() (#150), and every handle is
     # defined either way.
     _ENG_IMPORT_ERROR = repr(_e)
-    _markings = None
+    _markings = _rolecheck = _fabs = None
     _tlcalc = None
+    _linesize = None
     _rfcheck = None
     _engineview = None
     _powertree = None
@@ -180,106 +193,6 @@ except Exception as _e:
     _lengthmatch = None
     _hvdomains = None
     _quietnets = None
-
-# KiCad's built-in Default netclass values (what LoadBoard synthesises
-# when a board has no .kicad_pro); used as the clone source for an
-# engineered-net class when there is no project class to clone.
-_ENG_DEFAULT_CLASS = {'bus_width': 12, 'clearance': 0.2, 'diff_pair_gap': 0.2,
-                      'diff_pair_via_gap': 0.25, 'diff_pair_width': 0.25,
-                      'line_style': 0, 'microvia_diameter': 0.3,
-                      'microvia_drill': 0.1, 'name': 'Default',
-                      'pcb_color': 'rgba(0, 0, 0, 0.000)', 'priority': 2147483647,
-                      'schematic_color': 'rgba(0, 0, 0, 0.000)',
-                      'track_width': 0.2, 'tuning_profile': '',
-                      'via_diameter': 0.8, 'via_drill': 0.4, 'wire_width': 6}
-
-
-# ---- engineered netclasses (#325)
-# Two readers resolve a net's class differently.  KiCad 10 merges every
-# matching class field by field, LOWEST priority number first (Default is
-# INT_MAX).  The pinned engine takes the first match only, assignments
-# before patterns, and fills gaps from Default.  An engineered class
-# therefore carries every value the net already had, takes a priority
-# below all others, and is listed first.
-def _nc_priority(c):
-    p = c.get('priority')
-    return p if isinstance(p, int) else -1  # absent: assume it could outrank 0
-
-
-def _nc_open(pro_path, prefix):
-    """(project data, its net_settings) ready for `prefix` classes: a
-    Default is present and this step's earlier classes are gone."""
-    data = None
-    if os.path.exists(pro_path):
-        try:
-            with open(pro_path, encoding='utf-8') as fh:
-                data = json.load(fh)
-        except Exception:
-            data = None
-    if not isinstance(data, dict):
-        data = {}
-    if not isinstance(data.get('net_settings'), dict):
-        data['net_settings'] = {}
-    ns = data['net_settings']
-    mine = lambda n: str(n or '').startswith(prefix)
-    ns['classes'] = [c for c in ns.get('classes') or [] if isinstance(c, dict) and not mine(c.get('name'))]
-    ns['netclass_patterns'] = [q for q in ns.get('netclass_patterns') or []
-                               if isinstance(q, dict) and not mine(q.get('netclass'))]
-    if isinstance(ns.get('netclass_assignments'), dict):
-        for net, v in ns['netclass_assignments'].items():
-            if isinstance(v, list): ns['netclass_assignments'][net] = [n for n in v if not mine(n)]
-    if not any(c.get('name') == 'Default' for c in ns['classes']):
-        ns['classes'].insert(0, dict(_ENG_DEFAULT_CLASS))
-    return data, ns
-
-
-def _nc_match(pattern, net):
-    # KiCad's matcher: a wildcard match, or a regular expression for the whole name
-    wild = ''.join('.*' if ch == '*' else '.' if ch == '?' else re.escape(ch) for ch in pattern)
-    if re.fullmatch(wild, net, re.S): return True
-    try: return re.fullmatch(pattern, net) is not None
-    except re.error: return False
-
-
-def _nc_effective(ns, net):
-    """The class values a net has now, merged the way KiCad does."""
-    got = (ns.get('netclass_assignments') or {}).get(net) or []
-    names = set([got] if isinstance(got, str) else got)
-    names |= {q.get('netclass') for q in ns['netclass_patterns'] if _nc_match(str(q.get('pattern') or ''), net)}
-    found = sorted((c for c in ns['classes'] if c.get('name') in names and c.get('name') != 'Default'),
-                   key=lambda c: (_nc_priority(c), str(c.get('name'))))
-    out = dict(_ENG_DEFAULT_CLASS)
-    for c in [c for c in ns['classes'] if c.get('name') == 'Default'] + found[::-1]:
-        out.update({k: v for k, v in c.items()
-                    if v not in (None, '', 'rgba(0, 0, 0, 0.000)') and k not in ('name', 'priority')})
-    return out
-
-
-def _nc_add(ns, base_name, values, nets):
-    """Add one engineered class for `nets`; returns its name."""
-    used = {c.get('name') for c in ns['classes']}
-    name, k = base_name, 2
-    while name in used:
-        name = '%s_%d' % (base_name, k)
-        k += 1
-    low = min([0] + [_nc_priority(c) for c in ns['classes']])
-    ns['classes'].append(dict(values, name=name, priority=low - 1))
-    ns['netclass_patterns'][:0] = [{'netclass': name, 'pattern': n} for n in nets]
-    asg = ns.get('netclass_assignments')
-    for n in nets:
-        if isinstance(asg, dict) and asg.get(n):
-            asg[n] = [name] + ([asg[n]] if isinstance(asg[n], str) else list(asg[n]))
-    return name
-
-
-def _nc_label(prefix, text, fallback):
-    return prefix + (re.sub(r'[^A-Za-z0-9]+', '_', text).strip('_') or fallback)
-
-
-def _nc_save(pro_path, data):
-    with open(pro_path, 'w', encoding='utf-8') as fh:
-        json.dump(data, fh, indent=1)
-
 
 def resolve_ban_names(raw, aliases):
     # v1.10.1 (#49): the ONE layer-law resolution point. raw config
@@ -675,36 +588,7 @@ def _router_added(cur, base):
 
 
 def _hv_worst_pair_req_mm(d, doms, terminations=True):
-    """#200: the worst IPC-2221B spacing (mm) domain `d` must keep
-    against the whole declared domain set -- every other declared
-    domain AND the implicit rest-of-board domain at 0 V (coating
-    'uncoated', altitude the max over the declared set) -- with
-    each pair evaluated from BOTH sides (hvdomains'
-    pair_required_symmetric_mm) so the governing side's coating /
-    altitude wins.  terminations=True (the default) applies the
-    A6/A7 termination columns alongside the conductor columns:
-    the materialise paths stamp around PADS, and pads are
-    terminations, not conductors (at 30 V uncoated the conductor
-    column B2 reads 0.10 mm where terminations require 0.25 mm).
-    Shared by _domain_setup, _eng_patch_pro_hv and (through the
-    symmetric primitive) the tool_hv_domains check path, so all
-    three HV paths agree on the domain set and the requirement."""
-    if _hvdomains is None:
-        return 0.0
-    implicit = {'peak_v': 0.0, 'voltage_v': 0.0,
-                'coating': 'uncoated',
-                'altitude_m': max([float(x.get('altitude_m') or 0)
-                                   for x in doms] or [0])}
-    req = 0.0
-    for o in list(doms) + [implicit]:
-        if o is d:
-            continue
-        dv = _hvdomains.pair_delta_v(d, o)  # #323: AC peaks add
-        if dv <= 0:
-            continue
-        req = max(req, _hvdomains.pair_required_symmetric_mm(
-            dv, True, d, o, terminations)[0])
-    return req
+    return 0.0 if _hvdomains is None else _hvdomains.worst_pair_req_mm(d, doms, terminations)
 
 
 def dru_preflight_findings(text):
@@ -846,6 +730,8 @@ class Pipeline:
             # first would delete the copper the mode exists to keep.
             self.cfg['strip_existing'] = False
             self.log('route_open_only: strip_existing forced off (existing copper is kept)')
+        self._intent = None
+        self._intent_prepare()
         if self.cfg.get('strip_existing', True):
             self.base = os.path.join(self.workdir, 'base.kicad_pcb')
             r = self._worker('strip', '--board', src_copy, '--out', self.base)
@@ -877,8 +763,8 @@ class Pipeline:
             # that does not ship them) -- fail LOUDLY. Silently
             # running unmarked would route the board as if it had
             # no markings at all.
-            _sc = naming.project_sidecar_path(self.board_path, '.ai-router-markings.json')
-            if os.path.exists(_sc):
+            _sc = next((p for p in (naming.project_sidecar_path(self.board_path, x) for x in ('.ai-router-intent.json', '.ai-router-markings.json')) if os.path.exists(p)), None)
+            if _sc:
                 raise RuntimeError('markings sidecar present (%s) but the engineered-nets '
                                    'modules failed to import (%s) -- refusing to run unmarked'
                                    % (_sc, _ENG_IMPORT_ERROR))
@@ -907,7 +793,11 @@ class Pipeline:
             _mk = _markings.load_markings(self.board_path)
             # #138 (B13): domain setup is an engineered stage too
             if _mk is not None and (_mk.hv_domains or _mk.quiet)                     and self.cfg.get('engineered_nets', True):
-                self._domain_setup(_mk)
+                try:
+                    self._domain_setup(_mk)
+                except Exception as e:
+                    # the HV classes and the net roles do not depend on it
+                    self.log('Domain setup failed (%s) -- continuing' % e)
             if _mk is not None and _mk.hv_domains                     and self.cfg.get('engineered_nets', True):
                 # #148 (B24): HV spacing must bind the ENGINE, not
                 # only the finisher grid and a post-route report.
@@ -922,8 +812,38 @@ class Pipeline:
                 except Exception as e:
                     self.log('HV netclass setup failed (%s) -- '
                              'continuing report-only' % e)
+            if self._intent is not None and self.cfg.get('engineered_nets', True):
+                self._role_setup()
         except Exception as e:
             self.log('Domain setup failed (%s) -- continuing' % e)
+
+    def _intent_prepare(self):
+        """Phase 2: the design intent's keepouts, stackup and fab minimums
+        go into the working copy before anything is measured or routed.
+        Without them, and with a markings file alone, nothing changes."""
+        if _markings is None or not self.cfg.get('engineered_nets', True):
+            return
+        try:
+            mk = _markings.load_markings(self.board_path)
+        except _markings.MarkingsError:
+            return   # reported by _engineered_setup
+        self._intent = getattr(mk, 'intent', None)
+        if self._intent is None:
+            return
+        old = _intent_mod.stale_markings(self.board_path)
+        if old:
+            self.log('Design intent: %s was changed after it was taken over; those changes are not used' % old)
+        try:
+            rec = _kicad_writer.prepare_route(os.path.join(self.workdir, 'input.kicad_pcb'), os.path.join(self.workdir, 'input.kicad_pro'), self._intent)
+        except Exception as e:
+            self.log('Design intent: the working copy could not be prepared (%s) -- continuing without its keepouts and fab limits' % e)
+            self._record('intent', {'error': str(e)})
+            return
+        if rec:
+            self._record('intent', rec)
+            self.log('Design intent: %s' % '; '.join('%s (%s)' % (x['what'], x['how']) for x in rec['done']))
+            for x in rec['skipped']:
+                self.log('Design intent: %s left out -- %s' % (x['what'], x['why']))
 
     # ------------------------------------------------------------ internals
     def _record(self, step, data):
@@ -1301,100 +1221,18 @@ class Pipeline:
         self.log('Engineered nets: sized %s'
                  % {n: r['width_mm'] for n, r in sized.items()})
 
+    # one model for sizing, checking and writing: linesize.py
     def _eng_layer_model(self, entry, cu, ncu):
-        """Build the tlcalc model for ONE copper layer of an
-        impedance marking: {'fn': w -> TLResult, 'model': name,
-        'flags': [...]} or an {'error': ...} dict (with model/
-        flags where the original solver path carried them).
-        Extracted verbatim from _eng_layer_width so the width
-        solver and the per-layer Z0 band check (#67 tol_pct,
-        rfcheck GATE-13) share ONE model and can never drift."""
-        target = entry['z0_ohm']
-        f = entry.get('freq_hz') or 0.0
-        t = cu.get('thickness_mm')
-        flags = []
-        if t is None:
-            t = 0.035
-            flags.append('cu_thickness_assumed_0.035')
-        cls = cu.get('class')
-        if cls in ('surface_top', 'surface_bottom'):
-            diel = cu.get('diel_below') if cls == 'surface_top' else cu.get('diel_above')
-            if not diel or not diel.get('thickness_mm'):
-                return {'error': 'no dielectric inside the surface layer'}
-            h = diel['thickness_mm']
-            er = entry.get('dk') or diel.get('er')
-            if not er:
-                return {'error': 'dielectric er unknown and no dk in marking'}
-            tand = diel.get('loss_tangent') or 0.0
-            if entry.get('model') == 'coplanar':
-                gap = entry.get('gap_mm')
-                if not gap:
-                    return {'error': 'coplanar marking needs gap_mm'}
-                fn = lambda w: _tlcalc.coplanar(w, gap, h, t, er, f_hz=f,
-                                                grounded=ncu > 1, tand=tand)
-                model = 'coplanar'
-            else:
-                mask = None
-                want = entry.get('mask')
-                sm = cu.get('mask')
-                if want == 'covered' or (want is None and sm):
-                    if sm and sm.get('thickness_mm'):
-                        mask = (sm['thickness_mm'], sm.get('er') or 3.5)
-                        if not sm.get('er'):
-                            flags.append('mask_er_assumed_3.5')
-                    else:
-                        mask = (0.02, 3.5)
-                        flags.append('mask_assumed_0.02mm_er3.5')
-                fn = lambda w: _tlcalc.microstrip(w, h, t, er, f_hz=f,
-                                                  tand=tand, mask=mask)
-                model = 'microstrip'
-        elif cls == 'inner':
-            da, db = cu.get('diel_above'), cu.get('diel_below')
-            if (not da or not db or not da.get('thickness_mm')
-                    or not db.get('thickness_mm')):
-                return {'error': 'inner layer lacks dielectric on both sides'}
-            h1 = db['thickness_mm']  # gap from strip face to the lower plane
-            h2 = da['thickness_mm']
-            b = h1 + t + h2
-            if entry.get('dk'):
-                er = entry['dk']
-            elif da.get('er') and db.get('er'):
-                er = (da['er'] * h2 + db['er'] * h1) / (h1 + h2)
-                if abs(da['er'] - db['er']) > 0.05:
-                    flags.append('mixed_dielectric_er_weighted')
-            else:
-                er = da.get('er') or db.get('er')
-            if not er:
-                return {'error': 'dielectric er unknown and no dk in marking'}
-            tand = da.get('loss_tangent') or db.get('loss_tangent') or 0.0
-            fn = lambda w: _tlcalc.stripline(w, b, t, er, a=h1, f_hz=f, tand=tand)
-            model = 'stripline'
-        else:
-            return {'error': 'unknown layer class %r' % (cls,)}
-        return {'fn': fn, 'model': model, 'flags': flags}
+        return _linesize.layer_model(entry, cu, ncu)
 
     def _eng_layer_width(self, entry, cu, ncu):
-        m = self._eng_layer_model(entry, cu, ncu)
-        if m.get('error'):
-            return m
-        fn, model, flags = m['fn'], m['model'], m['flags']
-        target = entry['z0_ohm']
-        try:
-            w = _tlcalc.solve_width(lambda ww: fn(ww).z0, target)
-        except ValueError as e:
-            # #145 (B20 row 4): one unsolvable geometry (e.g. a
-            # coplanar gap the thickness correction consumes) must
-            # fail THIS net, not the whole sizing stage
-            return {'model': model, 'flags': flags,
-                    'error': 'geometry unsolvable: %s' % e}
-        if w is None:
-            return {'model': model, 'flags': flags,
-                    'error': 'target z0 unreachable in width range'}
-        res = fn(w)
-        return {'model': model, 'width_mm': round(w, 4),
-                'z0_at_width': round(res.z0, 3), 'eps_eff': round(res.eps_eff, 4),
-                'in_range': res.in_range, 'flags': flags + list(res.flags),
-                'loss_db_per_mm': res.loss_db_per_mm}
+        return _linesize.layer_width(entry, cu, ncu)
+
+    def _eng_diff_model(self, pair, cu):
+        return _linesize.diff_model(pair, cu)
+
+    def _eng_diff_layer(self, pair, cu, ncu):
+        return _linesize.diff_layer(pair, cu, ncu)
 
     def _eng_patch_pro(self, sized, su):
         # Write one AI-IMP-* netclass per sized net into the WORKDIR copy
@@ -1402,6 +1240,7 @@ class Pipeline:
         # values with the track width replaced.  _sidecars() propagates
         # the patched file beside every board the workers/engine touch.
         pro_path = os.path.join(self.workdir, 'input.kicad_pro')
+        profiles = _netclasses._nc_profiles(pro_path, 'AI-IMP-')
         data, ns = _nc_open(pro_path, 'AI-IMP-')
         applied = {}
         for net, rec in sized.items():
@@ -1409,6 +1248,7 @@ class Pipeline:
                 continue
             v = _nc_effective(ns, net)
             v['track_width'] = round(rec['width_mm'], 4)
+            if profiles.get(net) and not v.get('tuning_profile'): v['tuning_profile'] = profiles[net]
             applied[net] = _nc_add(ns, _nc_label('AI-IMP-', net, 'NET'), v, [net])
         _nc_save(pro_path, data)
         return applied
@@ -1476,72 +1316,13 @@ class Pipeline:
                 self.log('HV spacing for %s (%.3f mm) is NOT in force on %s -- '
                          'another netclass overrides it' % (name, v['clearance_mm'], bad))
 
-    def _eng_diff_model(self, pair, cu):
-        # #67 Step 3: edge-coupled pair geometry for one layer.  Surface
-        # layers use tlcalc's IPC-2141A / AN-905 differential microstrip
-        # form, inner layers the Cohn differential stripline; the
-        # single-ended companion is the same layer's Step 1 model.
-        # Solder mask is not modelled for pairs in this draft (flagged).
-        t = cu.get('thickness_mm') or 0.035
-        cls = cu.get('class')
-        flags = ['diff_mask_not_modelled'] if cls in ('surface_top', 'surface_bottom') else []
-        if cls in ('surface_top', 'surface_bottom'):
-            diel = cu.get('diel_below') if cls == 'surface_top' else cu.get('diel_above')
-            if not diel or not diel.get('thickness_mm'):
-                return {'error': 'no dielectric inside the surface layer'}
-            h = diel['thickness_mm']
-            er = pair.get('dk') or diel.get('er')
-            if not er:
-                return {'error': 'dielectric er unknown and no dk in marking'}
-            diff_of = lambda w, s: _tlcalc.diff_microstrip(w, s, h, t, er)
-            single_of = lambda w: _tlcalc.microstrip(w, h, t, er, f_hz=pair.get('freq_hz') or 0.0)
-            model = 'diff_microstrip'
-        elif cls == 'inner':
-            da, db = cu.get('diel_above'), cu.get('diel_below')
-            if (not da or not db or not da.get('thickness_mm')
-                    or not db.get('thickness_mm')):
-                return {'error': 'inner layer lacks dielectric on both sides'}
-            h1 = db['thickness_mm']
-            h2 = da['thickness_mm']
-            b = h1 + t + h2
-            if pair.get('dk'):
-                er = pair['dk']
-            elif da.get('er') and db.get('er'):
-                er = (da['er'] * h2 + db['er'] * h1) / (h1 + h2)
-            else:
-                er = da.get('er') or db.get('er')
-            if not er:
-                return {'error': 'dielectric er unknown and no dk in marking'}
-            if da.get('er') and db.get('er') and not pair.get('dk') and abs(da['er'] - db['er']) > 0.05:
-                flags.append('mixed_dielectric_er_weighted')
-            diff_of = lambda w, s: _tlcalc.diff_stripline(w, s, b, t, er, a=h1)
-            single_of = lambda w: _tlcalc.stripline(w, b, t, er, a=h1)
-            model = 'diff_stripline'
-        else:
-            return {'error': 'unknown layer class %r' % (cls,)}
-        return {'diff_of': diff_of, 'single_of': single_of, 'model': model, 'flags': flags}
-
-    def _eng_diff_layer(self, pair, cu, ncu):
-        m = self._eng_diff_model(pair, cu)
-        if m.get('error'):
-            return m
-        model, flags = m['model'], m['flags']
-        r = _tlcalc.solve_diff_geometry(m['diff_of'], m['single_of'], pair['zdiff_ohm'],
-                                        gap_mm=pair.get('gap_mm'),
-                                        width_mm=pair.get('width_mm'))
-        if 'error' in r:
-            return {'model': model, 'flags': flags, 'error': r['error']}
-        r = dict(r)
-        r['model'] = model
-        r['flags'] = flags + list(r.get('flags') or [])
-        return r
-
     def _eng_patch_pro_diff(self, dsized, su):
         # #67 Step 3: one AI-DIFF-* netclass per pair in the workdir
         # project file, same discipline as _eng_patch_pro: the first
         # leg's current values with track width, diff-pair width and
         # diff-pair gap replaced; both legs share it.
         pro_path = os.path.join(self.workdir, 'input.kicad_pro')
+        profiles = _netclasses._nc_profiles(pro_path, 'AI-DIFF-')
         data, ns = _nc_open(pro_path, 'AI-DIFF-')
         applied = {}
         for pname, rec in dsized.items():
@@ -1552,6 +1333,8 @@ class Pipeline:
                      track_width=round(rec['width_mm'], 4),
                      diff_pair_width=round(rec['width_mm'], 4),
                      diff_pair_gap=round(rec['gap_mm'], 4))
+            keep = next((profiles[n] for n in rec['nets'] if profiles.get(n)), None)
+            if keep and not v.get('tuning_profile'): v['tuning_profile'] = keep
             applied[pname] = _nc_add(ns, _nc_label('AI-DIFF-', pname, 'PAIR'), v, list(rec['nets']))
         _nc_save(pro_path, data)
         return applied
@@ -2532,6 +2315,23 @@ class Pipeline:
             len(pairs), sum(len(p['violations']) for p in pairs)))
         return rep
 
+    def _role_setup(self):
+        """#266: the ground and power nets the user confirmed, for the
+        repair legs, which otherwise know them by a few names only."""
+        roles = [{'kind': 'role', 'name': n, 'nets': nets, 'rects': []}
+                 for n, nets in (('ground', self._intent.nets_with_role('ground')),
+                                 ('power', self._intent.nets_with_role('power', 'high_voltage'))) if nets]
+        if not roles:
+            return
+        entries = []
+        if self._domains_path:
+            with open(self._domains_path) as f:
+                entries = json.load(f)
+        self._domains_path = os.path.join(self.workdir, 'domains.json')
+        with open(self._domains_path, 'w') as f:
+            json.dump(entries + roles, f)
+        self._record('net_roles', {r['name']: r['nets'] for r in roles})
+
     def _domain_setup(self, mk):
         # #80 (supersedes the #70/#71 materialise step): markings
         # flagged materialise used to be written onto the board as
@@ -2755,6 +2555,14 @@ class Pipeline:
                   if e2.get('step') in ('rf_vias', 'rf_fence', 'rf_smooth')]
         if treats:
             rep['treatments'] = treats
+        if self._intent is not None and _rolecheck is not None:
+            try:
+                with open(final_board, encoding='utf-8') as fh:
+                    roles = _rolecheck.check(fh.read(), self._intent)
+            except Exception as exc:
+                roles = {'error': str(exc)}
+            if roles:
+                rep['roles'] = roles
         plan = getattr(self, '_eng_power_plan', None)
         if plan is not None:
             rep['power'] = plan
@@ -2948,10 +2756,15 @@ class Pipeline:
             with open(self._domains_path) as f:
                 kos = [{'rect': r['rect'], 'allowed': sorted(set(e['nets']) | set(r.get('near') or []))}
                        for e in json.load(f) if e['kind'] == 'quiet' for r in e['rects']]
-        if _engineview is None or not (pairs or kos):
+        if _engineview is None or not (pairs or kos or getattr(self, '_intent', None) is not None):
             return inp, None
         try:
             self._sidecars(inp)
+            dru = os.path.splitext(inp)[0] + '.kicad_dru'; ours = False
+            if getattr(self, '_intent', None) is not None and os.path.exists(dru):
+                with open(dru, encoding='utf-8', errors='surrogateescape') as f: ours = _engineview.rules_of_intent(f.read())
+            if not (pairs or kos or ours):
+                return inp, None
             view = _engineview.prepare(inp, os.path.splitext(outp)[0] + '.engine.kicad_pcb', pairs, kos)
             if view is None:
                 return inp, None
@@ -2961,13 +2774,23 @@ class Pipeline:
                     data, ns = _nc_open(pro, '\0')
                     _engineview.alias_netclasses(ns, view.names, _nc_match)
                     _nc_save(pro, data)
+            by_class = 0
+            if ours:
+                vs = os.path.splitext(view.path)[0]; data, ns = _nc_open(vs + '.kicad_pro', '\0')
+                with open(vs + '.kicad_dru', encoding='utf-8', errors='surrogateescape') as f: text = f.read()
+                with open(view.path, encoding='utf-8') as f: nets = _engineview.net_names(f.read())
+                least = _fabs.board_min(((data.get('board') or {}).get('design_settings') or {}).get('rules'), 'min_clearance')
+                text, by_class = _engineview.simplify(text, ns, _netclasses, nets, least)
+                with open(vs + '.kicad_dru', 'w', encoding='utf-8', errors='surrogateescape') as f: f.write(text)
+                _nc_save(vs + '.kicad_pro', data)
         except Exception as e:
             self.log('Marked pairs and quiet areas could not be given to the engine (%s): routing without them' % e)
             self._record('engine_view', {'error': str(e)[:200]})
             return inp, None
-        rec = {'pairs': len(view.names) // 2, 'quiet_areas': view.areas, 'quiet_skipped': view.skipped}
+        rec = {'pairs': len(view.names) // 2, 'quiet_areas': view.areas, 'quiet_skipped': view.skipped, 'spacing_by_class': by_class}
         self._record('engine_view', rec)
-        self.log('Engine input: %d marked pair(s) named as pairs, %d quiet area(s) kept clear%s' % (rec['pairs'], rec['quiet_areas'],
+        if by_class: self.log('Engine input: %d spacing limit(s) given by netclass, so the engine keeps its fast search' % by_class)
+        if pairs or kos: self.log('Engine input: %d marked pair(s) named as pairs, %d quiet area(s) kept clear%s' % (rec['pairs'], rec['quiet_areas'],
                  ', %d left out (a net name with a quote or backslash)' % view.skipped if view.skipped else ''))
         return view.path, view
 
@@ -3050,8 +2873,10 @@ class Pipeline:
             # (the orchestrator absorbs a failed pass into a
             # best-so-far run; that run is host-timing-dependent).
             self._mark_nondeterministic('engine_pass_timeout')
+            self._note_memory(engine_run.memory_state(self.cfg, None, _t0))
             raise
         if not os.path.exists(outp):
+            self._note_memory(engine_run.memory_state(self.cfg, None, _t0))  # an engine that failed was running too
             _err = engine_run.engine_error(p.returncode, None, oom_baseline=_oom_base)
             if _err:
                 if p.returncode == -9 and oom_probe.oom_confirmed(_oom_base):
@@ -3108,6 +2933,7 @@ class Pipeline:
         # first and raised afterwards, so the failed board became
         # current, overwrote a prior valid last_route, and could
         # be delivered by the orchestrator's best-is-None path.
+        _mem = self._note_memory(engine_run.memory_state(self.cfg, rj.get('kb_used'), _t0))
         _err = engine_run.engine_error(p.returncode, rj, oom_baseline=_oom_base)
         if _err:
             if (p.returncode == -9 or rj.get('exit_code') == -9) and oom_probe.oom_confirmed(_oom_base):
@@ -3145,7 +2971,7 @@ class Pipeline:
         self.last_route['stopped_by'] = rj.get('stopped_by')
         self.last_route['route_open_only'] = bool(rj.get('route_open_only'))
         self.last_route['open_at_start'] = rj.get('open_at_start')
-        self.last_route['engine_memory'] = self._note_memory(engine_run.memory_state(self.cfg, rj.get('kb_used'), _t0))
+        self.last_route['engine_memory'] = _mem
         self.last_route['exit_reason'] = rj.get('exit_reason')  # Phase 1 item 3 Step 2: the engine's own reason the pass ended ('complete', 'open_connections', 'unconnected_after_refill', ...). The phase-4-end engine emits it; the phase-2-end engine does not -- None records absent, never an invented value
         if rj.get('stopped_by'):
             self.log('Pass %d: engine stopped: %s' % (self.pass_no, engine_run.stopped_by_text(rj.get('stopped_by'))))
@@ -3742,10 +3568,12 @@ class Pipeline:
             # label before the expiry propagates (in a race the
             # mark rides the leg outcome back to the parent).
             self._mark_nondeterministic('engine_variant_timeout')
+            self._note_memory(engine_run.memory_state(self.cfg, None, _t0))
             raise
         if _rc not in (0, 3):
             self.log('TraceMaker variant %s exited with code %d (log: %s)' % (eng, _rc, log_path))  # v1.9.6 (#40); #188: rc 3 is a normal partial result, not an error
         if not os.path.exists(outp):
+            self._note_memory(engine_run.memory_state(self.cfg, None, _t0))
             # #188: surface the engine's own message, as tool_route
             # does -- the bare 'produced no board' discarded the
             # refusal text (it sat unread in the .tm.log; the
@@ -4390,12 +4218,14 @@ class Pipeline:
             # attempt; it records as an error and the run moves
             # on -- previously unlabelled.
             self._mark_nondeterministic('engine_reroute_timeout')
+            self._note_memory(engine_run.memory_state(self.cfg, None, _t0))
             self._record('reroute_window', {'net': net, 'status': 'error', 'detail': str(e)[:200]})
             return {'status': 'error', 'net': net}
         except Exception as e:
             self._record('reroute_window', {'net': net, 'status': 'error', 'detail': str(e)[:200]})
             return {'status': 'error', 'net': net}
         if not os.path.exists(outp):
+            self._note_memory(engine_run.memory_state(self.cfg, None, _t0))
             self._record('reroute_window', {'net': net, 'status': 'no_output'})
             return {'status': 'no_output', 'net': net}
         # (#193): the return code used to be discarded and the
@@ -4689,6 +4519,15 @@ class Pipeline:
             self._locks_protected = False
             self._input_census = None
             self._record('lock_restore', {'locks_file': self._locks_file})
+        if self._intent is not None:
+            try:
+                n = _kicad_writer.finish_route(final, self._intent)
+                if n:
+                    self.log('Design intent: %d vias in pads marked with their protection' % n)
+                    self._record('intent_vias', {'marked': n})
+            except Exception as e:
+                self.log('Design intent: vias in pads could not be marked (%s)' % e)
+                self._record('intent_vias', {'error': str(e)})
         pro = os.path.join(self.workdir, 'input.kicad_pro')
         if os.path.exists(pro):
             shutil.copy(pro, os.path.join(self.workdir, 'final.kicad_pro'))

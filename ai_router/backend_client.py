@@ -99,7 +99,17 @@ def build_payload(board_path, overrides):
     if (overrides or {}).get('engineered_nets', True):
         sidecar = markings.markings_path_for(board_path)
         if os.path.exists(sidecar):
-            payload['markings_b64'] = base64.b64encode(open(sidecar, 'rb').read()).decode()
+            raw = open(sidecar, 'rb').read()
+            if sidecar.endswith(markings.INTENT_SUFFIX):
+                # the design intent, and its markings for a backend that
+                # does not know the intent file yet
+                payload['intent_b64'] = base64.b64encode(raw).decode()
+                try:
+                    raw = json.dumps(markings.load_markings(board_path).data).encode()
+                except markings.MarkingsError:
+                    raw = None   # the backend says what is wrong with it
+            if raw:
+                payload['markings_b64'] = base64.b64encode(raw).decode()
         nb = _netlist_bytes(board_path) if _wants_netlist(board_path) else None
         if nb:
             payload['netlist_b64'] = base64.b64encode(nb).decode()

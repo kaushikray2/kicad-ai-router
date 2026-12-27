@@ -1,0 +1,286 @@
+{
+ "instances": [
+  {
+   "anchor": "J5",
+   "capped": false,
+   "category": "usb2",
+   "confidence": 40,
+   "evidence": [
+    "pin_name +30",
+    "ref_prefix +10"
+   ],
+   "lib_id": "MyFootprints:MOLEX_105133-0011",
+   "roles": {
+    "connector": {
+     "nets": [],
+     "pads": [],
+     "parts": [
+      "J5"
+     ]
+    },
+    "dm": {
+     "nets": [
+      "Net-(J5-D-)"
+     ],
+     "pads": [
+      "J5.2"
+     ],
+     "parts": []
+    },
+    "dp": {
+     "nets": [
+      "Net-(J5-D+)"
+     ],
+     "pads": [
+      "J5.3"
+     ],
+     "parts": []
+    },
+    "transceiver": {
+     "nets": [],
+     "pads": [],
+     "parts": [
+      "U2"
+     ]
+    },
+    "vbus": {
+     "nets": [
+      "+5V"
+     ],
+     "pads": [],
+     "parts": []
+    }
+   },
+   "rules": [
+    {
+     "detail": "report only, not applied to routing:\n         90 Î© diff on F.Cu, B.Cu: 1.157 mm / gap 0.250 mm microstrip (h 1.510 mm, Îµr 4.50) = 90.0 Î©, 5.60 ps/mm, formula error Â±5 %; wider than 1 mm: plain coupled microstrip is impractical on this dielectric; prefer coplanar with ground or short, matched, coupled routing (doc 15 Â§5.3)\n           reference: F.Cu over B.Cu (GND); B.Cu over F.Cu (assumed)\n         45 Î© SE on F.Cu, B.Cu: 3.329 mm microstrip (h 1.510 mm, Îµr 4.50) = 45.0 Î©, 6.17 ps/mm, formula error Â±4 %\n           reference: F.Cu over B.Cu (GND); B.Cu over F.Cu (assumed)\n         (reference (GND): a ground zone is on that layer; (assumed): no ground zone, plane assumed; width >= 0.200 mm; pair gap 0.250 mm from the Default net class; solder mask ignored; fab tolerance Â±10 % typical: ask the fab for controlled impedance)",
+     "id": "USB2-01",
+     "impedance": {
+      "bounds": "width >= 0.200 mm; pair gap 0.250 mm from the Default net class",
+      "computed": true,
+      "coplanar_gap_mm": 0.2,
+      "lines": [
+       {
+        "differential": true,
+        "eps_eff": 2.8197483140308184,
+        "epsilon_r": 4.5,
+        "formula_error_pct": 5.0,
+        "gap_mm": 0.25,
+        "h_mm": 1.51,
+        "impedance_ohm": 89.99999710442498,
+        "layer": "F.Cu",
+        "note": "wider than 1 mm: plain coupled microstrip is impractical on this dielectric; prefer coplanar with ground or short, matched, coupled routing (doc 15 Â§5.3)",
+        "ok": true,
+        "ps_per_mm": 5.601243718732016,
+        "reference": "B.Cu (GND)",
+        "structure": "microstrip",
+        "target_ohm": 90.0,
+        "width_mm": 1.156774
+       },
+       {
+        "differential": false,
+        "eps_eff": 3.4174613884619895,
+        "epsilon_r": 4.5,
+        "formula_error_pct": 4.0,
+        "h_mm": 1.51,
+        "impedance_ohm": 45.000000753976785,
+        "layer": "F.Cu",
+        "ok": true,
+        "ps_per_mm": 6.166391655930808,
+        "reference": "B.Cu (GND)",
+        "structure": "microstrip",
+        "target_ohm": 45.0,
+        "width_mm": 3.329123
+       },
+       {
+        "differential": true,
+        "eps_eff": 2.8197483140308184,
+        "epsilon_r": 4.5,
+        "formula_error_pct": 5.0,
+        "gap_mm": 0.25,
+        "h_mm": 1.51,
+        "impedance_ohm": 89.99999710442498,
+        "layer": "B.Cu",
+        "note": "wider than 1 mm: plain coupled microstrip is impractical on this dielectric; prefer coplanar with ground or short, matched, coupled routing (doc 15 Â§5.3)",
+        "ok": true,
+        "ps_per_mm": 5.601243718732016,
+        "reference": "F.Cu (assumed)",
+        "structure": "microstrip",
+        "target_ohm": 90.0,
+        "width_mm": 1.156774
+       },
+       {
+        "differential": false,
+        "eps_eff": 3.4174613884619895,
+        "epsilon_r": 4.5,
+        "formula_error_pct": 4.0,
+        "h_mm": 1.51,
+        "impedance_ohm": 45.000000753976785,
+        "layer": "B.Cu",
+        "ok": true,
+        "ps_per_mm": 6.166391655930808,
+        "reference": "F.Cu (assumed)",
+        "structure": "microstrip",
+        "target_ohm": 45.0,
+        "width_mm": 3.329123
+       }
+      ],
+      "min_width_mm": 0.2,
+      "pair_gap_mm": 0.25,
+      "tol_pct": 10.0,
+      "z0_ohm": 45.0,
+      "zdiff_ohm": 90.0
+     },
+     "kind": "impedance",
+     "severity": "soft",
+     "status": "not-applied"
+    }
+   ],
+   "value": "105133-0011"
+  },
+  {
+   "anchor": "D2",
+   "capped": false,
+   "category": "rf_line",
+   "confidence": 40,
+   "evidence": [
+    "lib_id +40"
+   ],
+   "lib_id": "Diode_SMD:D_SMA",
+   "roles": {
+    "anchor": {
+     "nets": [],
+     "pads": [],
+     "parts": [
+      "D2"
+     ]
+    }
+   },
+   "rules": [
+    {
+     "detail": "report only, not applied to routing:\n         50 Î© SE on F.Cu, B.Cu: 1.123 mm / ground gap 0.200 mm gcpw (h 1.510 mm, Îµr 4.50) = 50.0 Î©, 5.26 ps/mm, formula error Â±7 %\n           reference: F.Cu over B.Cu (GND); B.Cu over F.Cu (assumed)\n         (reference (GND): a ground zone is on that layer; (assumed): no ground zone, plane assumed; width >= 0.200 mm; pair gap 0.250 mm from the Default net class; solder mask ignored; fab tolerance Â±10 % typical: ask the fab for controlled impedance)",
+     "id": "RF-01",
+     "impedance": {
+      "bounds": "width >= 0.200 mm; pair gap 0.250 mm from the Default net class",
+      "computed": true,
+      "coplanar_gap_mm": 0.2,
+      "lines": [
+       {
+        "differential": false,
+        "eps_eff": 2.4866070495038235,
+        "epsilon_r": 4.5,
+        "formula_error_pct": 7.0,
+        "gap_mm": 0.2,
+        "h_mm": 1.51,
+        "impedance_ohm": 49.999995134985966,
+        "layer": "F.Cu",
+        "ok": true,
+        "ps_per_mm": 5.259965278415583,
+        "reference": "B.Cu (GND)",
+        "structure": "gcpw",
+        "target_ohm": 50.0,
+        "width_mm": 1.123021
+       },
+       {
+        "differential": false,
+        "eps_eff": 2.4866070495038235,
+        "epsilon_r": 4.5,
+        "formula_error_pct": 7.0,
+        "gap_mm": 0.2,
+        "h_mm": 1.51,
+        "impedance_ohm": 49.999995134985966,
+        "layer": "B.Cu",
+        "ok": true,
+        "ps_per_mm": 5.259965278415583,
+        "reference": "F.Cu (assumed)",
+        "structure": "gcpw",
+        "target_ohm": 50.0,
+        "width_mm": 1.123021
+       }
+      ],
+      "min_width_mm": 0.2,
+      "pair_gap_mm": 0.25,
+      "tol_pct": 10.0,
+      "z0_ohm": 50.0
+     },
+     "kind": "impedance",
+     "severity": "soft",
+     "status": "not-applied"
+    }
+   ],
+   "value": "1N4007"
+  },
+  {
+   "anchor": "D3",
+   "capped": false,
+   "category": "rf_line",
+   "confidence": 40,
+   "evidence": [
+    "lib_id +40"
+   ],
+   "lib_id": "MyFootprints:SMA(DO-214AC)",
+   "roles": {
+    "anchor": {
+     "nets": [],
+     "pads": [],
+     "parts": [
+      "D3"
+     ]
+    }
+   },
+   "rules": [
+    {
+     "detail": "report only, not applied to routing:\n         50 Î© SE on F.Cu, B.Cu: 1.123 mm / ground gap 0.200 mm gcpw (h 1.510 mm, Îµr 4.50) = 50.0 Î©, 5.26 ps/mm, formula error Â±7 %\n           reference: F.Cu over B.Cu (GND); B.Cu over F.Cu (assumed)\n         (reference (GND): a ground zone is on that layer; (assumed): no ground zone, plane assumed; width >= 0.200 mm; pair gap 0.250 mm from the Default net class; solder mask ignored; fab tolerance Â±10 % typical: ask the fab for controlled impedance)",
+     "id": "RF-01",
+     "impedance": {
+      "bounds": "width >= 0.200 mm; pair gap 0.250 mm from the Default net class",
+      "computed": true,
+      "coplanar_gap_mm": 0.2,
+      "lines": [
+       {
+        "differential": false,
+        "eps_eff": 2.4866070495038235,
+        "epsilon_r": 4.5,
+        "formula_error_pct": 7.0,
+        "gap_mm": 0.2,
+        "h_mm": 1.51,
+        "impedance_ohm": 49.999995134985966,
+        "layer": "F.Cu",
+        "ok": true,
+        "ps_per_mm": 5.259965278415583,
+        "reference": "B.Cu (GND)",
+        "structure": "gcpw",
+        "target_ohm": 50.0,
+        "width_mm": 1.123021
+       },
+       {
+        "differential": false,
+        "eps_eff": 2.4866070495038235,
+        "epsilon_r": 4.5,
+        "formula_error_pct": 7.0,
+        "gap_mm": 0.2,
+        "h_mm": 1.51,
+        "impedance_ohm": 49.999995134985966,
+        "layer": "B.Cu",
+        "ok": true,
+        "ps_per_mm": 5.259965278415583,
+        "reference": "F.Cu (assumed)",
+        "structure": "gcpw",
+        "target_ohm": 50.0,
+        "width_mm": 1.123021
+       }
+      ],
+      "min_width_mm": 0.2,
+      "pair_gap_mm": 0.25,
+      "tol_pct": 10.0,
+      "z0_ohm": 50.0
+     },
+     "kind": "impedance",
+     "severity": "soft",
+     "status": "not-applied"
+    }
+   ],
+   "value": "SS36"
+  }
+ ]
+}

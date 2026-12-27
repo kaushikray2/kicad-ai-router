@@ -53,6 +53,7 @@ SCHEMA_VERSION = 1
 # band CHECK only -- the fab note's TDR disclaimer stands.
 DEFAULT_TOL_PCT = 10.0
 SIDECAR_SUFFIX = '.ai-router-markings.json'
+INTENT_SUFFIX = '.ai-router-intent.json'   # intent.py
 SECTIONS = ('impedance', 'differential', 'power', 'length_groups', 'hv_domains', 'quiet')
 
 
@@ -63,8 +64,11 @@ class MarkingsError(ValueError):
 def markings_path_for(board_path):
     """Sidecar path for a board file path -- #182 project-stem
     resolution (#204): a generated result board (timestamped
-    name) finds the project's sidecar, not a namesake of its own."""
-    return _naming.project_sidecar_path(board_path, SIDECAR_SUFFIX)
+    name) finds the project's sidecar, not a namesake of its own.
+
+    A project with a design-intent file keeps its markings in there."""
+    p = _naming.project_sidecar_path(board_path, INTENT_SUFFIX)
+    return p if os.path.exists(p) else _naming.project_sidecar_path(board_path, SIDECAR_SUFFIX)
 
 
 def _check_impedance_entry(entry, idx):
@@ -152,8 +156,18 @@ def _check_impedance_entry(entry, idx):
     return out
 
 
+def _intent():
+    try:
+        from . import intent
+    except ImportError:
+        import intent
+    return intent
+
+
 class Markings:
-    """A loaded sidecar.  `data` is the full versioned dict."""
+    """A loaded sidecar.  `data` is the full versioned dict; `intent` the
+    design intent it comes from, or None."""
+    intent = None
 
     def __init__(self, data, path=None):
         self.data = data
@@ -596,6 +610,15 @@ def load_markings(board_path):
     path = markings_path_for(board_path)
     if not os.path.exists(path):
         return None
+    if path.endswith(INTENT_SUFFIX):
+        intent = _intent()
+        try:
+            it = intent.read(path)
+            mk = Markings(validate(it.markings_dict()), path=path)
+        except intent.IntentError as exc:
+            raise MarkingsError(str(exc))
+        mk.intent = it
+        return mk
     try:
         with open(path, 'r', encoding='utf-8') as fh:
             # #145 (B20 row 7): Python's json accepts NaN/Infinity
@@ -609,8 +632,17 @@ def load_markings(board_path):
 
 
 def save_markings(path, data):
-    """Validate and write a sidecar dict (atomic via a temp file)."""
+    """Validate and write a sidecar dict (atomic via a temp file).  Into
+    an intent file only its markings sections go; the rest stays."""
     data = validate(data)
+    if str(path).endswith(INTENT_SUFFIX):
+        intent = _intent()
+        try:
+            now = intent.read(path).data if os.path.exists(path) else None
+            intent.save(path, intent.with_markings(now, data))
+        except intent.IntentError as exc:
+            raise MarkingsError(str(exc))
+        return path
     tmp = path + '.tmp'
     with open(tmp, 'w', encoding='utf-8') as fh:
         json.dump(data, fh, indent=2, sort_keys=True)

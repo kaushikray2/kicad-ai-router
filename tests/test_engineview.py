@@ -155,3 +155,102 @@ def test_an_unmarked_board_goes_in_as_it_is(tmp_path):
     p = str(tmp_path / 'b.kicad_pcb'); S._build_board(p)
     pipe = pl.Pipeline({'strip_existing': False, 'tracemaker_path': '/bin/true'}, p, lambda m: None)
     assert pipe._engine_view(pipe.base, str(tmp_path / 'o.kicad_pcb')) == (pipe.base, None)
+
+
+# ---- the design intent's rules, put so that the engine keeps its fast search
+
+GAPS = """(version 1)
+(rule "AIR-FAB-pad_annular"
+  (constraint annular_width (min 0.18mm))
+  (condition "A.Type == 'Pad' && A.isPlated()"))
+(rule "AIR-GAP-c"
+  (severity warning)
+  (constraint physical_clearance (min 0.4mm))
+  (condition "A.Type == 'Track' && B.Type == 'Track' && A.NetName != B.NetName && (A.NetName == 'CK1' || A.NetName == 'CK2') && B.NetName != 'G'"))
+(rule "AIR-GAP-d"
+  (constraint physical_clearance (min 0.5mm))
+  (condition "A.Type == 'Track' && B.Type == 'Track' && A.NetName != B.NetName && (A.NetName == 'CK2')"))
+(rule "AIR-FAB-pad_hole_clearance"
+  (constraint hole_clearance (min 0.3mm))
+  (condition "A.Type == 'Pad' && A.isPlated()"))
+(rule "AIR-FLOOR-Z-50R"
+  (constraint track_width (min 0.2mm))
+  (condition "(A.NetName == 'CK1') && A.Width < 0.2mm"))
+(rule "mine" (constraint track_width (min 0.2mm)))
+"""
+
+
+def _ns():
+    return {'classes': [{'name': 'Default', 'clearance': .2, 'track_width': .2}, {'name': 'Fast', 'clearance': .15, 'track_width': .15, 'priority': 0}],
+            'netclass_patterns': [{'netclass': 'Fast', 'pattern': 'CK2'}], 'netclass_assignments': None}
+
+
+def test_spacing_by_class_means_the_same():
+    from ai_router import netclasses as nc
+    ns = _ns(); dru, n = V.simplify(GAPS, ns, nc); assert n == 2 and 'NetName' not in dru and 'annular' not in dru and 'FLOOR' not in dru and '(rule "mine"' in dru
+    assert 'AIR-FAB-pad_hole_clearance' in dru, 'it limits tracks'
+    assert '(constraint clearance (min 0.4mm))' in dru and 'physical' not in dru
+    def classes(net):          # every class of a net, first the one that gives its values (the engine's rule)
+        return [q['netclass'] for q in ns['netclass_patterns'] if q['pattern'] == net] or ['Default']
+    assert "!B.hasNetclass('AIRGAP1B') && A.hasNetclass('AIRGAP1A')" in dru and "A.hasNetclass('AIRGAP2A')" in dru
+    assert {t for t in classes('CK1') if t[-1] in 'AB'} == {'AIRGAP1A'} and {t for t in classes('CK2') if t[-1] in 'AB'} == {'AIRGAP1A', 'AIRGAP2A'} and 'Fast' in classes('CK2')
+    assert {t for t in classes('G') if t[-1] in 'AB'} == {'AIRGAP1B'} and classes('X') == ['Default']
+    first = {net: next(c for c in ns['classes'] if c['name'] == classes(net)[0]) for net in ('CK1', 'CK2', 'G')}
+    assert len({c['name'] for c in first.values()}) == 3, 'nets with other limits must not share a class'
+    assert [first[k]['clearance'] for k in ('CK1', 'CK2', 'G')] == [.2, .15, .2] and first['CK2']['track_width'] == .15
+
+
+@pytest.mark.parametrize('more', ['(rule "x" (constraint clearance (min 1mm)) (condition "A.NetClass == \'Fast\'"))', '(rule "x" (constraint clearance (min 1mm)) (condition "A.hasNetclass(\'Default\')"))'])
+def test_a_rule_about_class_names_keeps_the_net_names(more):
+    from ai_router import netclasses as nc
+    ns = _ns(); dru, n = V.simplify(GAPS + more, ns, nc); assert n == 0 and "A.NetName == 'CK1'" in dru and ns == _ns()
+
+
+def test_the_intents_rules_alone_make_a_view(tmp_path):
+    board, view = _files(tmp_path, GAPS); assert V.prepare(board, view, [], []) is not None
+    (tmp_path / 'in.kicad_dru').write_text('(version 1)\n(rule "mine" (constraint clearance (min 1mm)))\n'); assert V.prepare(board, view, [], []) is None
+
+
+def test_the_engines_spacing_never_lowers_what_a_net_needs():
+    """Its rule replaces the clearance, so nets that need more stay out and
+    the board's minimum holds."""
+    from ai_router import netclasses as nc
+    ns = _ns(); ns['classes'].append({'name': 'HV', 'clearance': 2.0, 'priority': 1}); ns['netclass_patterns'].append({'netclass': 'HV', 'pattern': 'M*'})
+    dru, _n = V.simplify(GAPS, ns, nc, ['CK1', 'CK2', 'G', 'MAINS', 'X'], .45); in_b = {q['pattern'] for q in ns['netclass_patterns'] if q['netclass'] == 'AIRGAP1B'}
+    assert in_b == {'G', 'MAINS'} and '(constraint clearance (min 0.45mm))' in dru and "!B.hasNetclass('AIRGAP2B')" in dru
+    ns = _ns(); ns['classes'][0]['clearance'] = .6    # Default needs more than the gap: only Fast nets get the rule
+    V.simplify(GAPS, ns, nc, ['CK1', 'CK2', 'G', 'X']); assert {q['pattern'] for q in ns['netclass_patterns'] if q['netclass'] == 'AIRGAP2B'} >= {'G', 'X', 'CK1'}
+
+
+def test_net_names_of_old_and_new_files():
+    assert V.net_names('(net 0 "") (net 3 "A") (pad (net 3 "A")) (segment (net 3)) (via (net "B\\"c"))') == ['A', 'B"c']
+
+
+def test_the_engine_gets_the_width_by_rule_not_by_our_profile():
+    from ai_router import netclasses as nc
+    ns = _ns(); ns['classes'][0]['tuning_profile'] = 'mine'; ns['classes'].append({'name': 'P', 'clearance': .2, 'priority': 1, 'tuning_profile': 'AIR-DIFF-90R'})
+    V.simplify('(version 1)\n(rule "AIR-FLOOR-DIFF-90R" (constraint track_width (min 0.2mm)))\n', ns, nc)
+    assert [c.get('tuning_profile') for c in ns['classes'] if c['name'] in ('Default', 'P')] == ['mine', '']
+
+
+def test_a_net_that_needs_more_itself_gets_no_smaller_spacing():
+    from ai_router import netclasses as nc
+    ns = _ns(); ns['classes'][0]['clearance'] = 5.0
+    for c in ns['classes']: c['clearance'] = 5.0
+    dru, n = V.simplify(GAPS, ns, nc, ['CK1', 'CK2', 'G', 'X']); assert n == 0 and 'AIR-GAP' not in dru
+
+
+@pytest.mark.parametrize('least', [0.0, .2])
+def test_our_profile_never_reaches_the_engine(tmp_path, least):
+    """Also on a board without a minimum track width, where no other rule of
+    ours needs a change."""
+    import json, shutil
+    from ai_router import intent as I, kicad_writer as KW, pipeline as PL
+    from test_kicad_writer_native import board, line
+    b = tmp_path / 'x.kicad_pcb'; b.write_text(board(line('A', 20))); (tmp_path / 'x.kicad_pro').write_text(json.dumps({'board': {'design_settings': {'rules': {'min_track_width': least}}}}))
+    it = I.Intent(I.validate({'version': 2, 'rf': {'impedance': [{'net': 'A', 'z0_ohm': 50}]}})); KW.write(str(b), str(tmp_path / 'o'), it)
+    for e in ('pcb', 'pro', 'dru'): shutil.copy(tmp_path / 'o' / ('x.kicad_' + e), tmp_path / ('input.kicad_' + e))
+    q = PL.Pipeline.__new__(PL.Pipeline); q.log = q._record = lambda *a: None; q.workdir = str(tmp_path); q._intent = it; q._eng = q._domains_path = None
+    got = lambda p: {c.get('tuning_profile') or '' for c in json.load(open(os.path.splitext(p)[0] + '.kicad_pro'))['net_settings']['classes']}
+    inp, view = q._engine_view(str(tmp_path / 'input.kicad_pcb'), str(tmp_path / 'pass1.kicad_pcb'))
+    assert view is not None and got(inp) == {''} and 'AIR-Z-50R' in got(str(tmp_path / 'input.kicad_pcb'))

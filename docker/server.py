@@ -759,8 +759,8 @@ def _raise_if_queue_full():
     if _job_queue.qsize() >= cap:
         raise _QueueFull('job queue is full: %d jobs pending (cap %d); try again later' % (_job_queue.qsize(), cap))
 
-def submit_job(board_bytes, pro_bytes, board_name, overrides, kind='route', dru_bytes=None, markings_bytes=None, netlist_bytes=None):
-    digest = hashlib.sha256(board_bytes + (markings_bytes or b'') + (netlist_bytes or b'') + json.dumps(overrides or {}, sort_keys=True).encode()).hexdigest()
+def submit_job(board_bytes, pro_bytes, board_name, overrides, kind='route', dru_bytes=None, markings_bytes=None, netlist_bytes=None, intent_bytes=None):
+    digest = hashlib.sha256(board_bytes + (markings_bytes or b'') + (intent_bytes or b'') + (netlist_bytes or b'') + json.dumps(overrides or {}, sort_keys=True).encode()).hexdigest()
     with _jobs_lock:
         for rec in _jobs.values():
             if rec.get('digest') == digest and rec.get('status') in ('queued', 'running') and rec.get('kind') == kind:
@@ -778,6 +778,8 @@ def submit_job(board_bytes, pro_bytes, board_name, overrides, kind='route', dru_
         # markings loader derives from the job's board path
         # (input.kicad_pcb -> input.ai-router-markings.json).
         with open(os.path.join(jd, 'input.ai-router-markings.json'), 'wb') as f: f.write(markings_bytes)
+    if intent_bytes:   # Phase 2: wins over the markings, which are the same thing for older backends
+        with open(os.path.join(jd, 'input.ai-router-intent.json'), 'wb') as f: f.write(intent_bytes)
     if netlist_bytes:
         # The pipeline's power stage finds the netlist beside the
         # board (input.kicad_pcb -> input.net).
@@ -1857,8 +1859,9 @@ class Handler(BaseHTTPRequestHandler):
                     dru = base64.b64decode(req['dru_b64']) if req.get('dru_b64') else None
                     markings = base64.b64decode(req['markings_b64']) if req.get('markings_b64') else None
                     netlist = base64.b64decode(req['netlist_b64']) if req.get('netlist_b64') else None
+                    intent = base64.b64decode(req['intent_b64']) if req.get('intent_b64') else None
                 except (ValueError, TypeError, binascii.Error):
-                    self._send(400, {'error': 'board_b64/pro_b64/dru_b64/markings_b64/netlist_b64 must be valid base64'}); return
+                    self._send(400, {'error': 'board_b64/pro_b64/dru_b64/markings_b64/netlist_b64/intent_b64 must be valid base64'}); return
                 if not board: self._send(400, {'error': 'board_b64 required'}); return
                 _ov = req.get('overrides') or {}
                 if not isinstance(_ov, dict):
@@ -1867,7 +1870,7 @@ class Handler(BaseHTTPRequestHandler):
                 if _refused:
                     self._send(_refused[0], {'error': _refused[2], 'field': _refused[1]}); return
                 try:
-                    jid, dup = submit_job(board, pro, req.get('board_name', 'board.kicad_pcb'), _ov, dru_bytes=dru, markings_bytes=markings, netlist_bytes=netlist)
+                    jid, dup = submit_job(board, pro, req.get('board_name', 'board.kicad_pcb'), _ov, dru_bytes=dru, markings_bytes=markings, netlist_bytes=netlist, intent_bytes=intent)
                 except _QueueFull as e:
                     self._send(429, {'error': str(e), 'retry_after': _QUEUE_RETRY_AFTER_S}, headers={'Retry-After': str(_QUEUE_RETRY_AFTER_S)}); return
                 self._send(200, {'job_id': jid, 'duplicate': dup}); return
