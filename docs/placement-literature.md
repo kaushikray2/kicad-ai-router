@@ -32,13 +32,29 @@ Dev boards, KiCad 10.0.9, router phase-4-end, 600 s test route, one try, placer 
 
 - **Ours is better on both estimates and still routes worse.** Where the two sides differ, fewer crossings goes with fewer open connections on 7 boards and with more on 7.
 - **Seven settings of the estimates gave no clear winner** on six hard boards. Taking the best of the seven by routing left 99 open against 213 for the average setting (240 s routes). This is what choosing by routing is worth before any part is moved for it.
-- The engine's `closure` mode, which moves parts next to failed connections and keeps what routes more, cut 58 open to 32 on 14 human-placed boards at equal route effort (TraceMaker `docs/04-placement.md` section 11). It has not been measured on automatic placements yet.
+- The engine's `closure` mode, which moves parts next to failed connections and keeps what routes more, cut 58 open to 32 on 14 human-placed boards at equal route effort (TraceMaker `docs/04-placement.md` section 11). On our automatic placements it did little: 106 open before, 102 after, over six hard boards, most of it on one board (about 20 minutes a board on one core). It is not built into the flow.
+
+### What the failures were (2026-12-27)
+
+Most open connections on the hard boards ended at one main chip. On four of the six, parts stood within 2 mm straight in front of its signal pins: 0 to 5 pins in the human layouts, 10 to 21 in ours. The free space round a big chip had left out the chip's whole group of parts, and connector pins coming through from the other side were not seen.
+
+Now only the parts tied to a chip's supply pins may come near, and they keep a distance too. Connections left open by the 600 s test route, six hard boards (mlab, juniper, harmalkar, zl2brg, ThePurple, RWeick), KiCad 10.0.9, router phase-4-end:
+
+| Placement | Open, one number per try |
+|---|---|
+| Human | 42 |
+| Before | 128, 117, 114, 107, 106 |
+| Clear zone x 1, own parts 1.2 mm away | 90, 92 |
+| Clear zone x 2, own parts 1.2 mm away | 105, 84 |
+| Clear zone x 2, own parts 2 mm away (**the default now**) | 79, 87 |
+
+The spread between tries is wide, so the last three rows are close to each other; all three are better than before. On most of these boards the capacitors end up about as far from their chip as in the human layouts. RWeick (four chips on shared address and data buses) did not improve: 31 and 36 open against 18.
 
 ## What stays and what changes
 
 - **Stays:** grouping parts with their chip, distances and rooms as constraints, simulated annealing with crossings in the cost, the audit and DRC gate, and the benchmark against human layouts.
 - **Changes:** no more tuning of estimate weights; routing chooses among more candidates and then drives the moves. The Python annealer is no longer the automatic fallback.
-- **Kept in reserve:** ordering a chip's own parts by its pins as in [3], if the failures left are mostly at chip pins.
+- **Done:** the way out of a chip's pins is kept clear (above), the simple form of [3]. Ordering a chip's own parts by its pins stays in reserve.
 
 ## Sources
 
