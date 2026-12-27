@@ -368,6 +368,17 @@ got done by then depends on machine speed. A deadline that
 never binds changes nothing and labels nothing, and
 deadline-free runs keep the usual determinism contract.
 
+#### Engine memory
+
+The routing engine can remember connections that failed in earlier
+runs and route them first next time. It is **off by default**, so a
+board does not come out differently because of what was routed before
+it. Turn it on with *Engine memory* in the plugin or on the backend's
+settings page (`engine_memory`, also a per-job override); it is never
+used in a Reproducible run. The job's `status.json` says what
+happened in `engine_memory`: `off`, `used`, `not_confirmed` (on, but
+the engine left no trace of using it) or `null` (no engine run).
+
 #### Memory limit
 
 The compose service carries a container memory limit,
@@ -428,7 +439,7 @@ with lockout after repeated failures, an audit log at
 A job may override only these settings: `mode`, `max_passes`,
 `no_tracks_on`, `layer_cost`, `strip_existing`, `max_tool_calls`,
 `deterministic`, `route_open_only`, `finish_rip_walls`,
-`pair_negotiate`, `engineered_nets` and `time_limit_s`. `POST /api/runs` refuses any
+`pair_negotiate`, `engine_memory`, `engineered_nets` and `time_limit_s`. `POST /api/runs` refuses any
 other key with a 400 that names it; everything else comes from the
 backend's own settings.
 

@@ -64,6 +64,7 @@ DEFAULTS = {
     'route_open_only': False,  # v1.12.2 (#171): Finish this board -- engine --route-open-only; forces strip_existing off (the existing copper is the point)
     'finish_rip_walls': False,  # Phase 1 item 3 Step 2: opt-in engine --finish-rip-walls -- with the engine's --finish ladder, after the rungs, free pins the best board walls in with its own routed copper (rip the wall the proof names, route the opened connections again, keep only when open + walled improves). Experimental; off by default; unmeasured in the shipped benchmarks
     'pair_negotiate': False,  # Phase 1 item 3 Step 2: opt-in engine --pair-negotiate -- a coupled pair that finds no coupled path tries once more letting the pair displace routed connections, kept only if every displaced connection routes again. Experimental; off by default; unmeasured in the shipped benchmarks
+    'engine_memory': False,  # #368: the engine's own memory of earlier runs (kb.sqlite). On, a board can route differently depending on what ran before; off (owner's ruling 2026-12-26) the engine gets --no-kb. Never used in a Reproducible run
     'max_tool_calls': 48,
     'request_timeout_s': 600,
     'use_backend': False,

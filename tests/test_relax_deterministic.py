@@ -66,9 +66,9 @@ def test_route_flags_other_shapes_unchanged():
     # round-bounded in every mode, with --time kept as the
     # backstop in default mode; test_relax_round_budget.py pins
     # the new shapes. An unusable budget keeps the old line.
-    assert er.route_flags({'deterministic': False}, 40000000, 1800, relax=True) == ['--work', '40000000', '--round-work', '20000000', '--rounds', '50', '--time', '1800']
-    assert er.route_flags({}, 40000000, 1800, relax=True) == ['--work', '40000000', '--round-work', '20000000', '--rounds', '50', '--time', '1800']
-    assert er.route_flags({}, 0, 1800, relax=True) == ['--work', '0', '--time', '1800']
+    assert er.route_flags({'deterministic': False}, 40000000, 1800, relax=True) == ['--work', '40000000', '--no-kb', '--round-work', '20000000', '--rounds', '50', '--time', '1800']
+    assert er.route_flags({}, 40000000, 1800, relax=True) == ['--work', '40000000', '--no-kb', '--round-work', '20000000', '--rounds', '50', '--time', '1800']
+    assert er.route_flags({}, 0, 1800, relax=True) == ['--work', '0', '--no-kb', '--time', '1800']
     # route_open_only still composes, ahead of the round budget
     flags = er.route_flags({'deterministic': True, 'route_open_only': True}, 40000000, relax=True)
     assert flags == ['--work', '40000000', '--route-open-only', '--round-work', '20000000',

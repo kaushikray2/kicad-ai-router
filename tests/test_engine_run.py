@@ -27,9 +27,9 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', 'ai_router'))
 import engine_run as er
 
 
-def test_default_flags_reproduce_the_pre_phase2_command_line():
-    assert er.route_flags({}, 20000000) == ['--work', '20000000', '--time', '3600']
-    assert er.route_flags({'deterministic': False, 'route_open_only': False}, 500, 1800) == ['--work', '500', '--time', '1800']
+def test_default_flags():
+    assert er.route_flags({}, 20000000) == ['--work', '20000000', '--no-kb', '--time', '3600']
+    assert er.route_flags({'deterministic': False, 'route_open_only': False}, 500, 1800) == ['--work', '500', '--no-kb', '--time', '1800']
 
 
 def test_deterministic_drops_the_time_limit():
@@ -39,7 +39,7 @@ def test_deterministic_drops_the_time_limit():
 
 
 def test_route_open_only_flag_and_reroute_suppression():
-    assert er.route_flags({'route_open_only': True}, 100) == ['--work', '100', '--route-open-only', '--time', '3600']
+    assert er.route_flags({'route_open_only': True}, 100) == ['--work', '100', '--no-kb', '--route-open-only', '--time', '3600']
     assert '--route-open-only' not in er.route_flags({'route_open_only': True}, 100, open_only=False)
     both = er.route_flags({'route_open_only': True, 'deterministic': True}, 100)
     assert both == ['--work', '100', '--route-open-only', '--deterministic']

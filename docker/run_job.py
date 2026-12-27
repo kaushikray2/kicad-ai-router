@@ -137,6 +137,7 @@ def build_cfg(rt, llm, tm_exe):
     cfg['route_open_only'] = _bool_or(rt, 'route_open_only', cfg.get('route_open_only', False))  # v1.12.2 (#171)
     cfg['finish_rip_walls'] = _bool_or(rt, 'finish_rip_walls', cfg.get('finish_rip_walls', False))  # Phase 1 item 3 Step 2
     cfg['pair_negotiate'] = _bool_or(rt, 'pair_negotiate', cfg.get('pair_negotiate', False))  # Phase 1 item 3 Step 2
+    cfg['engine_memory'] = _bool_or(rt, 'engine_memory', cfg.get('engine_memory', False))  # #368
     if cfg['mode'] == 'llm' and cfg['deterministic']:
         # v1.12.2 (#185): Reproducible is an Auto-mode property --
         # the LLM path varies run to run by design. The dialog
@@ -162,7 +163,7 @@ def build_cfg(rt, llm, tm_exe):
                 'ilp_repair_cap', 'attempt_select', 'layer_law_policy',
                 'layer_cost', 'first_nets_policy', 'engine_portfolio',
                 'deterministic', 'route_open_only', 'time_limit_s',
-                'finish_rip_walls', 'pair_negotiate'}
+                'finish_rip_walls', 'pair_negotiate', 'engine_memory'}
     try:
         for _k in _cm.DEFAULTS:
             if _k not in _handled and _k in rt: cfg[_k] = _bool_or(rt, _k, False) if isinstance(_cm.DEFAULTS[_k], bool) else rt[_k]
@@ -302,6 +303,7 @@ def main():
             # non-deterministic even without a deadline.
             _dl = {'nondeterministic': True}
         write_status(status='done', gate={k: gate.get(k) for k in ('unconnected_total', 'pour_items', 'split_nets', 'split_signal_nets', 'split_pour_nets', 'pour_nets', 'violations_total', 'copper_violations', 'vias', 'wirelength_mm', 'banned_layer_tracks', 'banned_layer_tracks_delta', 'tracks_by_layer')}, route=res.get('route'), engine_flags_ignored=res.get('engine_flags_ignored') or [], native_kernel=res.get('native_kernel'),
+                     engine_memory=res.get('engine_memory'),  # #368: 'off', 'used' or 'not_confirmed'; None: no engine ran
                      engineered_nets=res.get('engineered_nets'),  # v1.11.5 (#150): the engineered-nets report travels with the result
                      placement_audit=res.get('placement_audit'), **_dl)  # (#196): the gate record carries the #175 delta -- selftest_status gates on it
     except Exception as e:

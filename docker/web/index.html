@@ -363,6 +363,8 @@ SPDX-License-Identifier: GPL-3.0-or-later
             <div class="form-check"><input class="form-check-input" type="checkbox" id="rt_pn" x-model="form.pn" :disabled="!can('operator') || flagOff('pair_negotiate')">
               <label class="form-check-label" for="rt_pn">Pair negotiation (experimental, opt-in) — a coupled pair with no coupled path may displace routed connections, kept only if they all route again; off by default</label>
               <div class="form-text" x-show="flagOff('pair_negotiate')">Needs engine phase-4-end or later — the selected engine does not support this flag.</div></div>
+            <div class="form-check mt-2"><input class="form-check-input" type="checkbox" id="rt_mem" x-model="form.mem" :disabled="!can('operator')">
+              <label class="form-check-label" for="rt_mem">Engine memory — let the engine use what it learned from earlier jobs; the same board can then come out differently; off by default</label></div>
           </div></div>
           <div class="card mb-3"><div class="card-body">
             <h3 class="h6 card-title">Advanced routing keys</h3>
@@ -541,7 +543,7 @@ SPDX-License-Identifier: GPL-3.0-or-later
           </ul>
           <div class="mt-3"><label class="form-label" for="nj_overrides">Overrides (JSON object, optional)</label>
             <textarea class="form-control air-mono" id="nj_overrides" rows="4" x-model="njOverrides" placeholder='{"max_passes": 2}' :disabled="!can('operator')"></textarea>
-            <div class="form-text">Allowed keys: mode, max_passes, no_tracks_on, layer_cost, strip_existing, max_tool_calls, deterministic, route_open_only, finish_rip_walls, pair_negotiate, engineered_nets, time_limit_s. Any other key is refused. Leave empty to use the saved routing defaults.</div>
+            <div class="form-text">Allowed keys: mode, max_passes, no_tracks_on, layer_cost, strip_existing, max_tool_calls, deterministic, route_open_only, finish_rip_walls, pair_negotiate, engine_memory, engineered_nets, time_limit_s. Any other key is refused. Leave empty to use the saved routing defaults.</div>
           </div>
           <div class="alert alert-danger py-2 mt-3" x-cloak x-show="njError" x-text="njError" role="alert"></div>
           <div class="d-flex align-items-center gap-3 mt-3">

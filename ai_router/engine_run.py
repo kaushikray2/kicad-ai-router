@@ -118,11 +118,46 @@ def engine_flag_support(engine_path):
     return support
 
 
+def memory_on(cfg):
+    """Is the engine's memory of earlier runs wanted (#368)?"""
+    return bool(cfg.get('engine_memory')) and not cfg.get('deterministic')
+
+
+def memory_path():
+    # the engine's KnowledgeBase::default_path
+    base = os.environ.get('XDG_DATA_HOME') or os.path.join(os.environ.get('HOME') or '.', '.local', 'share')
+    return os.path.join(base, 'tracemaker', 'kb.sqlite')
+
+
+def memory_state(cfg, kb_used, started, path=None):
+    """'off', 'used' or 'not_confirmed' for one engine run that began
+    at `started` (epoch).  The engine's kb_used only says the file was
+    opened; it is true for one that cannot be read or written (#368).
+    A run that really used it leaves a row, so the row is the proof."""
+    if not memory_on(cfg):
+        return 'off'
+    if kb_used is False:
+        return 'not_confirmed'   # wanted, but the engine could not open it
+    try:
+        import sqlite3
+        from urllib.request import pathname2url
+        db = sqlite3.connect('file:%s?mode=ro' % pathname2url(path or memory_path()), uri=True, timeout=2)
+        try:
+            last = db.execute("SELECT MAX(CAST(strftime('%s', created) AS INTEGER)) FROM runs").fetchone()[0]
+        finally:
+            db.close()
+        return 'used' if last is not None and last >= int(started) else 'not_confirmed'
+    except Exception:
+        return 'not_confirmed'
+
+
 def route_flags(cfg, work, time_s=3600, open_only=True, relax=False, ignored_out=None):
     """The work/mode tail of an engine route command line.
 
-    A default config reproduces the pre-Phase-2 command line
-    exactly: ['--work', W, '--time', T]. route_open_only appends
+    A default config is ['--work', W, '--no-kb', '--time', T]:
+    --no-kb unless engine_memory is on (#368; older engines have
+    the flag too). A deterministic line does not need it: the
+    engine leaves its memory alone there by itself. route_open_only appends
     '--route-open-only' (suppressed for the --reroute call, where
     the mode does not apply). deterministic appends
     '--deterministic' and drops '--time': the run is bounded by
@@ -153,6 +188,8 @@ def route_flags(cfg, work, time_s=3600, open_only=True, relax=False, ignored_out
     deterministic).
     """
     flags = ['--work', str(work)]
+    if not cfg.get('engine_memory') and not cfg.get('deterministic'):
+        flags.append('--no-kb')
     if open_only and cfg.get('route_open_only'):
         flags.append('--route-open-only')
     _rb = relax_round_budget(work) if relax else None

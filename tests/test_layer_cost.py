@@ -124,7 +124,7 @@ def test_cmdline_unset_is_byte_identical():
                 '--json', os.path.join(d, 'route1.json'), '--stuck-report', os.path.join(d, 'stuck1.json'),
                 '--advice', os.path.join(d, 'advice1.json'), '--soft-zones', '--keep-vias-off-pads',
                 '--diff-pairs', '--si-rules', '--critical-auto', '--cut-report',
-                '--no-tracks-on', 'In1.Cu', '--work', '1000', '--time', '3600']
+                '--no-tracks-on', 'In1.Cu', '--work', '1000', '--no-kb', '--time', '3600']
     assert seen == [expected], seen
     assert not any('--layer-cost' in a for a in seen[0])
 

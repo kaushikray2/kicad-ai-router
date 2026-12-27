@@ -344,10 +344,14 @@ class RouterDialog(wx.Dialog):
         self.pair_neg_ctrl.SetToolTip('Engine --pair-negotiate: when a coupled pair finds no coupled path, it tries once more letting the pair displace routed connections, kept only if every displaced connection routes again. Experimental and unmeasured in the shipped benchmarks — off by default.')
         self.pair_neg_ctrl.Bind(wx.EVT_CHECKBOX, self._on_settings_changed)
         box.Add(self.pair_neg_ctrl, 0, wx.LEFT | wx.BOTTOM, 4)
+        self.memory_ctrl = wx.CheckBox(panel, label='Engine memory \u2014 let the engine use what it learned from earlier runs')
+        self.memory_ctrl.SetToolTip('Off (default): the engine routes a board without looking at earlier runs. On: connections that failed before are routed first, which can finish more of a board, but the same board can then come out differently depending on what was routed before it. Not used in a Reproducible run.')
+        self.memory_ctrl.Bind(wx.EVT_CHECKBOX, self._on_settings_changed)
+        box.Add(self.memory_ctrl, 0, wx.LEFT | wx.BOTTOM, 4)
         self.flag_note = wx.StaticText(panel, label='')
         box.Add(self.flag_note, 0, wx.LEFT | wx.BOTTOM, 4)
         self._config_controls += [self.mode_auto_rb, self.mode_llm_rb, self.passes_ctrl, self.strip_ctrl,
-                                  self.finish_ctrl, self.det_ctrl, self.rip_walls_ctrl, self.pair_neg_ctrl]
+                                  self.finish_ctrl, self.det_ctrl, self.rip_walls_ctrl, self.pair_neg_ctrl, self.memory_ctrl]
         return box
 
     # ---------------------------------------------------------- Layers group
@@ -547,6 +551,7 @@ class RouterDialog(wx.Dialog):
         self.det_ctrl.SetValue(bool(cfg.get('deterministic', False)))
         self.rip_walls_ctrl.SetValue(bool(cfg.get('finish_rip_walls', False)))
         self.pair_neg_ctrl.SetValue(bool(cfg.get('pair_negotiate', False)))
+        self.memory_ctrl.SetValue(bool(cfg.get('engine_memory', False)))
         self._apply_finish_state()
         self._apply_det_state()
         if cfg.get('use_backend'):
@@ -1207,6 +1212,7 @@ class RouterDialog(wx.Dialog):
         cfg['deterministic'] = self.det_ctrl.GetValue()
         cfg['finish_rip_walls'] = self.rip_walls_ctrl.GetValue()
         cfg['pair_negotiate'] = self.pair_neg_ctrl.GetValue()
+        cfg['engine_memory'] = self.memory_ctrl.GetValue()
         cfg['use_backend'] = self.run_backend_rb.GetValue()
         cfg['backend_url'] = self.backend_url_ctrl.GetValue().strip()
         cfg['backend_token'] = self.backend_tok_ctrl.GetValue()
@@ -1466,7 +1472,7 @@ class RouterDialog(wx.Dialog):
                         pass
                 self.log('Result downloaded to %s' % dest)
                 out = {'final_board': dest, 'gate': job.get('gate') or {}}
-                for _k in ('engineered_nets', 'placement_audit'):
+                for _k in ('engineered_nets', 'placement_audit', 'engine_memory'):
                     if job.get(_k) is not None:
                         out[_k] = job[_k]
                 if job.get('ledger') is not None:
