@@ -64,6 +64,21 @@ class KbCache:
             json.dump(self.data, fh, indent=1, sort_keys=True)
         os.replace(tmp, self.path)
 
+    @staticmethod
+    def _covers(rec, e):
+        """Is this the estimate the user confirmed?  A confirmation is
+        for one value under one set of conditions: when the server later
+        gives another for the same part, it needs confirming again
+        (#326).  Records from before the value was kept count while the
+        estimate still carries the mark confirm() left on it, which
+        store_estimates strips from anything new."""
+        if not rec:
+            return False
+        if 'value_a' not in rec:
+            return bool(e.get('confirmed'))
+        return (rec['value_a'] == e.get('value_a')
+                and rec.get('conditions') == e.get('conditions'))
+
     def store_estimates(self, estimates):
         for e in estimates:
             # #137 (B12): server data is untrusted at this boundary
@@ -91,7 +106,9 @@ class KbCache:
             if e.get('kind') == kind:
                 e['confirmed'] = True
                 slot['confirmed'][kind] = {'by': confirmed_by,
-                                           'citation': e.get('citation')}
+                                           'citation': e.get('citation'),
+                                           'value_a': e.get('value_a'),
+                                           'conditions': e.get('conditions')}
                 self.save()
                 return True
         return False
@@ -107,7 +124,7 @@ class KbCache:
         if not rec:
             return None
         for e in slot.get('estimates') or []:
-            if e.get('kind') == kind:
+            if e.get('kind') == kind and self._covers(rec, e):
                 out = dict(e)
                 out['confirmed'] = True
                 if rec.get('citation'):
@@ -119,7 +136,7 @@ class KbCache:
         slot = self.data['entries'].get(cache_key(mpn, datasheet_rev)) or {}
         done = slot.get('confirmed') or {}
         return [e for e in slot.get('estimates') or []
-                if e.get('kind') not in done]
+                if not self._covers(done.get(e.get('kind')), e)]
 
 
 class DictKb:

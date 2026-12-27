@@ -391,9 +391,9 @@ def _check_hv_domain(entry, idx):
     if 'pollution_degree' in e and e['pollution_degree'] not in (1, 2, 3):
         raise MarkingsError('%s: "pollution_degree" must be 1|2|3' % p)
     # IEC 62368-1 / 60664-1 Tier 1 fields (#70 follow-up): carried
-    # and validated now; rms_v and the explicit overrides are
-    # consumed by the checker, insulation/material_group are
-    # recorded for the Tier 2 estimator (not yet applied).
+    # and validated now; the explicit overrides are consumed by the
+    # checker, rms_v/insulation/material_group are recorded for the
+    # Tier 2 estimator (not yet applied; the editor says so, #326).
     if 'insulation' in e and e['insulation'] not in (
             'functional', 'basic', 'supplementary', 'reinforced'):
         raise MarkingsError('%s: "insulation" must be functional|basic|supplementary|reinforced' % p)

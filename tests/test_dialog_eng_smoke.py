@@ -130,6 +130,15 @@ def smoke_editor_forms(app):
                 dlg.list.GetEventHandler().ProcessEvent(evt)
                 wx.Yield()
                 seen[net] = type(dlg.form).__name__
+                if net == 'HV_A':
+                    # every control of the tallest form can be reached (#326)
+                    host = dlg.form_host
+                    shots.append(shoot(dlg, 'editor-hv.png'))
+                    assert host.GetVirtualSize().height >= dlg.form.GetBestSize().height
+                    host.Scroll(0, 999); _pump(4)
+                    end = dlg.form.pairs.GetScreenRect().GetBottom()
+                    assert end <= host.GetScreenRect().GetBottom(), 'spacing preview cut off'
+                    shots.append(shoot(dlg, 'editor-hv-end.png'))
         assert seen == want, seen
         shots.append(shoot(dlg, 'editor-power.png'))
         dlg._set_view('group')

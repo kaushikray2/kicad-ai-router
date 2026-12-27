@@ -880,6 +880,7 @@ class Pipeline:
                                    'modules failed to import (%s) -- refusing to run unmarked'
                                    % (_sc, _ENG_IMPORT_ERROR))
         self._domains_path = None  # #80: set by _domain_setup when materialise markings exist
+        self._quiet_enforced = set()  # indices of the quiet entries whose keepout is in that file
         try:
             self._engineered_setup()
         except Exception as e:
@@ -2441,11 +2442,13 @@ class Pipeline:
                                   'derived_ac_peak' if d.get('ac')
                                   else 'peak_dc'),
                  'insulation': d.get('insulation'),
+                 'insulation_applied': False,
                  'min_clearance_mm': d.get('min_clearance_mm'),
                  'min_creepage_mm': d.get('min_creepage_mm'),
                  'pollution_degree': d.get('pollution_degree'),
                  'pollution_degree_applied': False,
                  'material_group': d.get('material_group'),
+                 'material_group_applied': False,
                  'implicit': bool(d.get('implicit'))}
                 for d in doms_ext],
             'missing_nets': missing_nets,
@@ -2551,7 +2554,7 @@ class Pipeline:
                     p = dict(p, net=net)
                     pads_by_net.setdefault(net, []).append(p)
                     pads_by_ref.setdefault(p.get('ref'), []).append(p)
-            for e in [e for e in mk.quiet if e.get('materialise')]:
+            for qi, e in [(i, e) for i, e in enumerate(mk.quiet) if e.get('materialise')]:
                 cfg = _quietnets.resolve(e)
                 iso = cfg['isolation_mm']
                 raw = []
@@ -2575,6 +2578,7 @@ class Pipeline:
                 if cfg.get('guard_net'):
                     allowed.add(cfg['guard_net'])
                 if raw:
+                    self._quiet_enforced.add(qi)
                     entries.append({'kind': 'quiet', 'name': cfg['name'],
                                     'nets': sorted(allowed),
                                     'rects': [{'rect': r, 'layers': layers}
@@ -2636,14 +2640,15 @@ class Pipeline:
         # component entry's quiet set is its signal nets only.
         ctx['power_nets'] = [e['net'] for e in mk.power if e.get('net')]
         results = []
-        for e in mk.quiet:
+        for qi, e in enumerate(mk.quiet):
             r = _quietnets.evaluate(e, ctx)
             # #219: intent is not enforcement -- stamp whether this
             # entry's keepout actually landed in the domains.json
             # the finisher legs read (written by _domain_setup at
             # construction when materialise entries produced rects).
+            # #326: per entry -- another entry's keepout used to count.
             r['enforced_in_domains'] = bool(
-                getattr(self, '_domains_path', None) and e.get('materialise'))
+                self._domains_path and qi in self._quiet_enforced)
             results.append(r)
         rep = {'limitation': 'geometric isolation only -- no coupling '
                              'simulation, no dB claims',
