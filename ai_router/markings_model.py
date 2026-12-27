@@ -35,7 +35,7 @@ CONDITIONAL (power sizes only when a schematic netlist AND a
 defined stackup are both present; quiet keepouts apply only where
 an entry's Materialise is on).
 """
-import copy, html, os
+import copy, html, math, os
 
 try:
     from . import markings
@@ -347,24 +347,29 @@ class MarkingsEditorModel:
 # exact shapes markings.validate() checks (numbers as numbers,
 # absent optionals omitted).  Bad numbers raise ValueError with a
 # field-named message for the form to show.
+def _finite(v, label):
+    # float() also reads 'nan', 'inf' and '1e999' (#326)
+    try:
+        x = float(v)
+    except (TypeError, ValueError):
+        x = math.nan
+    if not math.isfinite(x):
+        raise ValueError('%s must be a number' % label)
+    return x
+
+
 def _req_float(form, key, label):
     v = form.get(key)
     if v is None or v == '':
         raise ValueError('%s is required' % label)
-    try:
-        return float(v)
-    except (TypeError, ValueError):
-        raise ValueError('%s must be a number' % label)
+    return _finite(v, label)
 
 
 def _opt_float(form, key, label):
     v = form.get(key)
     if v is None or v == '':
         return None
-    try:
-        return float(v)
-    except (TypeError, ValueError):
-        raise ValueError('%s must be a number' % label)
+    return _finite(v, label)
 
 
 def _csv_list(v):

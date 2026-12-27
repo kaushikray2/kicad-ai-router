@@ -10,6 +10,17 @@ open-schematics) are named as published by their authors.
 
 Entries below are in a single descending order, newest first (the pre-version dated records from 2026-11-21 close the file).  The README-style sections that used to sit here (Install / Use / Modes / Honest limits) moved to the README appendix on 2026-11-25 (#149 D10).
 
+## Unreleased -- engineered nets: netlist upload and NaN (2026-12-26)
+
+refs #326.
+
+- The schematic netlist is sent to the backend only for a board with a
+  power marking, the one thing that reads it. It used to go along with
+  every board, marked or not.
+- The markings editor refuses NaN, infinity and numbers too large to
+  store. It used to save them, and the next load then refused the whole
+  markings file.
+
 ## Unreleased -- engineered nets merged with main (2026-12-26)
 
 refs #322, #323, #324, #325, #326.

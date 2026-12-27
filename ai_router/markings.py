@@ -34,6 +34,7 @@ later step never loses data written by an earlier one.
 """
 
 import json
+import math
 import os
 
 try:
@@ -210,10 +211,25 @@ class Markings:
         save_markings(path or self.path, self.data)
 
 
+def _refuse_non_finite(v, where):
+    # #326: NaN passes every "<= 0" check, so the editor saved one and
+    # the next load refused the whole file.  Checked here because every
+    # load, save and editor check comes through validate().
+    if isinstance(v, float) and not math.isfinite(v):
+        raise MarkingsError('%s must be a finite number, not %s' % (where, v))
+    if isinstance(v, dict):
+        for k, x in v.items():
+            _refuse_non_finite(x, '%s.%s' % (where, k) if where else str(k))
+    elif isinstance(v, (list, tuple)):
+        for i, x in enumerate(v):
+            _refuse_non_finite(x, '%s[%d]' % (where, i))
+
+
 def validate(data):
     """Validate + normalise a parsed sidecar dict.  Raises MarkingsError."""
     if not isinstance(data, dict):
         raise MarkingsError('sidecar root must be a JSON object')
+    _refuse_non_finite(data, '')
     version = data.get('version', SCHEMA_VERSION)
     if version != SCHEMA_VERSION:
         raise MarkingsError('unsupported markings version: %r' % (version,))
