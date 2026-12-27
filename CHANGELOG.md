@@ -24,6 +24,13 @@ Entries below are in a single descending order, newest first (the pre-version da
 - Ground and power nets confirmed in the wizard are protected in the
   repair steps whatever they are called (#266). Without roles the old
   names decide, as before.
+- Nothing written is weaker than what the project had. KiCad uses one rule
+  per kind of limit, so clock spacing is a physical_clearance beside the
+  normal clearance, widths and pads keep the board's minimum as an error,
+  and a value the project does not give counts as KiCad's default.
+- Writing again never overwrites a copy that was changed since: the wizard
+  asks and keeps the changed files in a folder beside it.
+- A fab's plated-pad hole to copper distance is also kept while routing.
 - The engine is given clock spacing by netclass in its private copy: a
   rule that names nets turns off its precomputed clearances. ondras12345
   with four clock limits: 486 s in the engine before, 186 s after, 51 s

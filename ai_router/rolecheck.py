@@ -22,10 +22,10 @@ loops, thermal pads, test points and vias in pads.
 
 Each measures the board file as it is and says pass, fail or that there
 is nothing to measure yet; none of them moves copper."""
-import math
+import math, re
 
 from . import hvdomains as H, intent as I, kicad_text as K
-from .kicad_writer import gap_for
+from .kicad_writer import gap_for, named_mates
 
 SCOPE = 'Measured on the board file: geometry only, no signal or thermal simulation.'
 ESCAPE_MM = 1.5          # stated default: track this close to its own pads may be tighter
@@ -52,6 +52,37 @@ def _pieces(segs):
 class _Facts:
     def __init__(self, text):
         self.b = K.Board(text); self.tracks = self.b.tracks(); self.refs = self.b.by_ref(); self._grid = None
+        self.widest = max((s[5] for segs in self.tracks.values() for s in segs), default=0.0)
+        self._zones = None
+
+    def joined(self, net):
+        """Do tracks and vias join all pads of the net?  A net with fewer
+        than two pads needs none; one with a copper area counts as joined
+        when it has any track, since the fill may do the rest."""
+        pads = self.b.pads_of(net)
+        if len(pads) < 2: return True
+        segs = self.tracks.get(net) or []; vias = [v for v in self.b.vias if v['net'] == net]
+        if self._zones is None: self._zones = {K._unq(m.group(1)) for a, _z in self.b.spans('zone') for m in [re.search(r'\((?:net_name|net)\s+"((?:[^"\\]|\\.)*)"', self.b.text[a:a + 2000])] if m}
+        if net in self._zones: return bool(segs or vias)
+        up = list(range(len(segs) + len(vias) + len(pads)))
+        def root(i):
+            while up[i] != i: up[i] = up[up[i]]; i = up[i]
+            return i
+        def tie(i, j): up[root(i)] = root(j)
+        on = lambda p, l: l in p['layers'] or '*.Cu' in p['layers'] or ('F&B.Cu' in p['layers'] and l in ('F.Cu', 'B.Cu'))
+        ns, nv = len(segs), len(vias)
+        for i, s in enumerate(segs):
+            for j in range(i):
+                q = segs[j]
+                if s[0] == q[0] and root(i) != root(j) and H._seg_seg(s[1:5], q[1:5])[0] <= (s[5] + q[5]) / 2: tie(i, j)
+            for j, v in enumerate(vias):
+                if H._seg_seg(s[1:5], (v['x'], v['y'], v['x'], v['y']))[0] <= (s[5] + v['d']) / 2: tie(i, ns + j)
+            for j, p in enumerate(pads):
+                if on(p, s[0]) and _gap(p, [([tuple(s[1:3]), tuple(s[3:5])], s[5] / 2)]) <= 0: tie(i, ns + nv + j)
+        for i, v in enumerate(vias):
+            for j, p in enumerate(pads):
+                if K.in_pad(v['x'], v['y'], p, v['d'] / 2): tie(ns + i, ns + nv + j)
+        return len({root(ns + nv + j) for j in range(len(pads))}) == 1
 
     def near(self, l, x1, y1, x2, y2, r):
         """Track pieces of every net on this layer around a piece."""
@@ -60,9 +91,34 @@ class _Facts:
             for n, segs in self.tracks.items():
                 for s in segs:
                     for p in _pieces([s]): self._grid.setdefault((p[0], int((p[1] + p[3]) // 2), int((p[2] + p[4]) // 2)), []).append((n, p))
-        k = int(r + 2)
-        for gx in range(int((x1 + x2) // 2) - k, int((x1 + x2) // 2) + k + 1):
-            for gy in range(int((y1 + y2) // 2) - k, int((y1 + y2) // 2) + k + 1): yield from self._grid.get((l, gx, gy), ())
+        # cells of 1 mm by midpoint; r is measured between pieces of at most _STEP
+        k = int(r + _STEP) + 1; cx, cy = int((x1 + x2) // 2), int((y1 + y2) // 2)
+        if (2 * k + 1) ** 2 >= len(self._grid):
+            for (gl, gx, gy), ps in self._grid.items():
+                if gl == l and abs(gx - cx) <= k and abs(gy - cy) <= k: yield from ps
+            return
+        for gx in range(cx - k, cx + k + 1):
+            for gy in range(cy - k, cy + k + 1): yield from self._grid.get((l, gx, gy), ())
+
+
+def _shape(p):
+    """[(points, radius)]: a pad as outlines, or a line for a round one."""
+    if p['shape'] in ('circle', 'oval') and not p.get('polys'):
+        r = min(p['w'], p['h']) / 2; q = K.pad_outlines(dict(p, w=max(p['w'] - 2 * r, 0), h=max(p['h'] - 2 * r, 0)))[0]
+        return [([q[0], q[2]], r)]
+    return [(o + o[:1], 0.0) for o in K.pad_outlines(p)]
+
+
+def _gap(p, other):
+    """Edge to edge distance from a pad to shapes of _shape's form; 0
+    when they touch."""
+    best = None
+    for pts, r in _shape(p):
+        for qts, s in other:
+            if K.in_pad(*qts[0], p) or len(qts) > 2 and K._in_poly(*pts[0], qts[:-1], 0): return 0.0
+            d = min(H._seg_seg((*a, *b), (*c, *e))[0] for a, b in zip(pts, pts[1:]) for c, e in zip(qts, qts[1:])) - r - s
+            best = d if best is None else min(best, d)
+    return max(best, 0.0)
 
 
 def _xnets(it, f):
@@ -74,6 +130,8 @@ def _xnets(it, f):
             elif not {a, b} <= on: bad = '%s does not join %s and %s' % (r, a, b)
             if bad: break
         if bad: yield _row('extended net', x['name'], 'FAIL', bad); continue
+        gone = [n for n in x['nets'] if not f.joined(n)]
+        if gone: yield _row('extended net', x['name'], 'OPEN', '%s is not routed yet' % ', '.join(gone)); continue
         yield _row('extended net', x['name'], 'PASS', '%s through %s, %.2f mm of track in all' % (' - '.join(x['nets']), ', '.join(x['through']), sum(_length(f.tracks.get(n, [])) for n in x['nets'])))
 
 
@@ -82,8 +140,9 @@ def _xgroups(it, f):
     for g in I._xnet_groups(it.data):
         sets = [xs.get(n) or of.get(n) or [n] for n in g['nets']]
         lens = [sum(_length(f.tracks.get(m, [])) for m in s) for s in sets]
-        if not all(lens): yield _row('length over extended nets', g['name'], 'OPEN', 'not every net is routed yet'); continue
-        if g.get('tolerance_mm') is None: yield _row('length over extended nets', g['name'], 'WARN', 'a tolerance in ps is not checked across series parts; give one in mm'); continue
+        gone = [m for s in sets for m in s if not f.joined(m)]
+        if gone or not all(lens): yield _row('length over extended nets', g['name'], 'OPEN', 'not every net is routed yet' + (': ' + ', '.join(gone) if gone else '')); continue
+        if g['target_mode'] == 'delay' or g.get('tolerance_mm') is None: yield _row('length over extended nets', g['name'], 'WARN', 'a tolerance in ps is not checked across series parts; give one in mm'); continue
         goal = g['target_value'] if g['target_mode'] == 'length' else max(lens)
         off = max(abs(v - goal) for v in lens)
         yield _row('length over extended nets', g['name'], 'PASS' if off <= g['tolerance_mm'] + 1e-6 else 'FAIL',
@@ -94,39 +153,44 @@ def _spacing(it, f):
     pairs = {}
     for p in it.markings_dict().get('differential') or []: pairs[p['nets'][0]], pairs[p['nets'][1]] = p['nets'][1], p['nets'][0]
     for e in it.get('spacing'):
-        esc = e.get('escape_mm', ESCAPE_MM); worst = None; bad = 0.0; routed = 0.0
+        mates = dict(named_mates(e['nets']), **pairs); esc = e.get('escape_mm'); esc = ESCAPE_MM if esc is None else esc; worst = None; bad = 0.0; routed = seen = 0
         for n in e['nets']:
-            pads = f.b.pads_of(n); free = {n, pairs.get(n)} | set(e.get('allow_nets') or [])
+            pads = f.b.pads_of(n); free = {n, mates.get(n)} | set(e.get('allow_nets') or [])
             for l, x1, y1, x2, y2, w in _pieces(f.tracks.get(n, [])):
                 routed += 1; mx, my = (x1 + x2) / 2, (y1 + y2) / 2
                 if any(K.in_pad(mx, my, p, esc) for p in pads): continue
-                need = gap_for(e, w)
-                got = min(((H._seg_seg((x1, y1, x2, y2), q[1:5])[0] - w / 2 - q[5] / 2, m) for m, q in f.near(l, x1, y1, x2, y2, need + 1) if m not in free), default=None)
+                need = gap_for(e, w); seen += 1
+                got = min(((H._seg_seg((x1, y1, x2, y2), q[1:5])[0] - w / 2 - q[5] / 2, m) for m, q in f.near(l, x1, y1, x2, y2, need + (w + f.widest) / 2) if m not in free), default=None)
                 if got and got[0] < need - 1e-3:
                     bad += math.hypot(x2 - x1, y2 - y1)
                     if worst is None or got[0] - need < worst[0] - worst[1]: worst = (got[0], need, n, got[1], (mx, my))
         if not routed: yield _row(e['kind'] + ' spacing', e['name'], 'OPEN', 'not routed yet')
         elif worst: yield _row(e['kind'] + ' spacing', e['name'], 'FAIL', '%s is %.3f mm from %s where %.3f mm is wanted; %.1f mm of track is too close' % (worst[2], worst[0], worst[3], worst[1], bad), worst[4])
-        else: yield _row(e['kind'] + ' spacing', e['name'], 'PASS', 'every track keeps its distance (%.1f mm around its own pads is not counted)' % esc)
+        elif not seen: yield _row(e['kind'] + ' spacing', e['name'], 'WARN', 'nothing was measured: all its track lies within %.1f mm of its own pads' % esc)
+        else:
+            open_ = [n for n in e['nets'] if not f.joined(n)]
+            yield _row(e['kind'] + ' spacing', e['name'], 'OPEN' if open_ else 'PASS', ('%s is not routed yet; the tracks there are keep their distance' % ', '.join(open_) if open_ else
+                       'every track keeps its distance to other tracks') + ' (%.1f mm around its own pads is not counted)' % esc)
 
 
 def _kelvin(it, f):
     for e in it.get('kelvin'):
         part = f.refs.get(e['ref']); force = e['force_net']
         if not part: yield _row('Kelvin sense', e['name'], 'FAIL', '%s is not on the board' % e['ref']); continue
-        fpads = [p for p in part['pads'] if p['net'] == force]; own = {p['net'] for p in part['pads']}; out = []; at = None; dist = []
+        fpads = [p for p in part['pads'] if p['net'] == force]; own = {p['net'] for p in part['pads']} - {''}; out = []; at = None
         for n in e['sense_nets']:
-            if n in own: dist.append(0.0); continue           # a four-terminal part has its own sense pads
+            if n in own: continue           # a four-terminal part has its own sense pads
             ties = [t for t in f.b.footprints if t['net_ties'] and {n} <= {p['net'] for p in t['pads']} and {p['net'] for p in t['pads']} & own]
             if not ties: out.append('%s does not reach %s: no pad on it and no net tie' % (n, e['ref'])); continue
-            t = ties[0]; d = min(math.hypot(p['x'] - q['x'], p['y'] - q['y']) - max(p['w'], p['h']) / 2 for p in part['pads'] if p['net'] in {x['net'] for x in t['pads']} for q in t['pads'])
-            dist.append(max(d, 0.0)); lim = e.get('max_tap_mm', 1.0)
+            lim = e.get('max_tap_mm'); lim = 1.0 if lim is None else lim
+            # from the pad's edge to the nearest edge of the tie on the same net
+            d, t = min(((_gap(p, _shape(q)), t) for t in ties for p in part['pads'] for q in t['pads'] if p['net'] == q['net']), key=lambda x: x[0])
             if d > lim: out.append('the net tie %s is %.2f mm from the pad of %s (at most %g mm)' % (t['ref'], d, e['ref'], lim)); at = (t['x'], t['y'])
         if not fpads: out.append('%s has no pad on %s' % (e['ref'], force))
         vias = {n: sum(v['net'] == n for v in f.b.vias) for n in e['sense_nets']}
         if e.get('max_vias') is not None:
             out += ['%s has %d vias (at most %d)' % (n, k, e['max_vias']) for n, k in vias.items() if k > e['max_vias']]
-        if not out and not all(f.tracks.get(n) for n in e['sense_nets']): yield _row('Kelvin sense', e['name'], 'OPEN', 'the sense net is not routed yet'); continue
+        if not out and not all(f.tracks.get(n) and f.joined(n) for n in e['sense_nets']): yield _row('Kelvin sense', e['name'], 'OPEN', 'the sense net is not routed yet'); continue
         yield _row('Kelvin sense', e['name'], 'FAIL' if out else 'PASS', '; '.join(out) or '%s taps %s at the pad, %d vias' % (', '.join(e['sense_nets']), e['ref'], sum(vias.values())), at)
 
 
@@ -150,7 +214,7 @@ def _loops(it, f):
         gone = [r for r in e['parts'] if r not in f.refs]
         if gone: yield _row('switching loop', e['name'], 'FAIL', '%s is not on the board' % ', '.join(gone)); continue
         want = set(e['nets']) | {e['switch_net']}
-        pads = [p for r in e['parts'] for p in f.refs[r]['pads'] if p['net'] in want]; h = hull([(round(p['x'], 4), round(p['y'], 4)) for p in pads])
+        pads = [p for r in e['parts'] for p in f.refs[r]['pads'] if p['net'] in want]; h = hull([(round(x, 4), round(y, 4)) for p in pads for o in K.pad_outlines(p) for x, y in o])
         idle = [r for r in e['parts'] if not any(p['net'] in want for p in f.refs[r]['pads'])]
         a = area(h); lim = e.get('max_area_mm2'); out = []; k = sum(v['net'] == e['switch_net'] for v in f.b.vias)
         if idle: out.append('%s has no pad on the loop\'s nets' % ', '.join(idle))
@@ -159,7 +223,7 @@ def _loops(it, f):
         if e.get('allow_switch_vias') is False and k: out.append('%d vias on %s' % (k, e['switch_net']))
         c = (sum(p['x'] for p in pads) / len(pads), sum(p['y'] for p in pads) / len(pads)) if pads else None
         yield _row('switching loop', e['name'], 'FAIL' if out else 'PASS' if lim else 'WARN',
-                   '; '.join(out) or 'spans %.1f mm2 between its pads%s' % (a, '' if lim else '; no limit was given'), c if out else None)
+                   '; '.join(out) or 'spans %.1f mm2 around its pads%s' % (a, '' if lim else '; no limit was given'), c if out else None)
 
 
 def _drilled(f, p):
@@ -174,7 +238,7 @@ def _protected(v, kind):
     if v is None: return None
     has = I.VIA_TYPES[kind]
     return not ('filled' in has and not v['filling'] or 'capped' in has and not v['capping']
-                or any(w in has and k not in v['keys'] for w, k in (('tented', 'tenting'), ('covered', 'covering'), ('plugged', 'plugging'))))
+                or any(w in has and not v['sides'][k] for w, k in (('tented', 'tenting'), ('covered', 'covering'), ('plugged', 'plugging'))))
 
 
 def _thermal(it, f):
@@ -182,7 +246,7 @@ def _thermal(it, f):
     for e in it.get('thermal_pads'):
         part = f.refs.get(e['ref']); ps = [p for p in (part or {'pads': []})['pads'] if p['type'] == 'smd' and p['net'] and (not e.get('pad') or p['num'] == e['pad'])]
         if not ps: yield _row('thermal pad', e['ref'], 'FAIL', 'no such SMD pad on the board'); continue
-        p = max(ps, key=lambda q: q['w'] * q['h']); holes = _drilled(f, p); out = []
+        p = max(ps, key=K.pad_area); holes = _drilled(f, p); out = []
         if len(holes) < e['min_vias']: out.append('%d vias in the pad, %d wanted' % (len(holes), e['min_vias']))
         if e.get('drill_mm') and any((h[2] or 0) < e['drill_mm'] - 1e-6 for h in holes): out.append('a hole is under %g mm' % e['drill_mm'])
         if e.get('pitch_mm') and len(holes) > 1:
@@ -215,11 +279,15 @@ def _via_in_pad(it, f):
     kind = it.get('via_protection').get('in_pad') if it.get('via_protection') else None
     if not kind: return
     n, bare = 0, []
+    # a thermal pad may ask for another type than the rest
+    special = [(p, e['protection']) for e in it.get('thermal_pads') if e.get('protection') for p in (f.refs.get(e['ref']) or {'pads': []})['pads'] if not e.get('pad') or p['num'] == e['pad']]
+    over = lambda v: next((t for p, t in special if K.in_pad(v['x'], v['y'], p)), kind)
     pads = [p for fp in f.b.footprints for p in fp['pads'] if p['type'] == 'smd' and any(l.endswith('.Cu') for l in p['layers'])]
+    find = K.pad_finder(pads)
     for v in f.b.vias:
-        if any(abs(v['x'] - p['x']) < 10 and K.in_pad(v['x'], v['y'], p) for p in pads):
+        if find(v['x'], v['y']):
             n += 1
-            if not _protected(v, kind): bare.append(v)
+            if not _protected(v, over(v)): bare.append(v)
     yield _row('via in pad', 'type ' + kind, 'FAIL' if bare else 'PASS', '%d of %d vias in pads lack the protection' % (len(bare), n) if bare else '%d vias in pads, all protected' % n, (bare[0]['x'], bare[0]['y']) if bare else None)
 
 

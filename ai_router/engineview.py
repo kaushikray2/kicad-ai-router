@@ -142,7 +142,7 @@ class View:
                     _write(p, s)
 
 
-_RULE = re.compile(r'\(rule "AIR-(GAP-|FAB-pad_)')
+_RULE = re.compile(r'\(rule "AIR-(GAP-|FLOOR-|FAB-pad_annular|FAB-pad_hole_to_hole)')
 
 
 def rules_of_intent(dru):
@@ -150,22 +150,33 @@ def rules_of_intent(dru):
     return bool(_RULE.search(dru or ''))
 
 
-def simplify(dru, ns, nc):
-    """The rules as the engine is better asked them, in the same words
-    otherwise; ns (net_settings) gets the classes they name.  Only what
-    means the same is changed: a rule about pairs, or a board whose rules
-    compare a net's class name, keeps its net names."""
+def simplify(dru, ns, nc, nets=(), least=0.0):
+    """The rules as the engine is better asked them; ns (net_settings) gets
+    the classes they name.  nets: every net of the board; least: the
+    board's minimum clearance.
+
+    A spacing becomes a clearance by netclass, which the engine searches
+    fast.  Such a rule replaces the clearance the two nets have, so it is
+    never less than `least` and leaves out nets that need more.  Where a
+    rule of the user compares a net's class name the net names stay."""
     out, last, gaps = [], 0, []
+    def more_than(gap):
+        if not any(float(c.get('clearance') or 0) > gap for c in ns['classes']): return []
+        return [n for n in nets if n and float(nc._nc_effective(ns, n).get('clearance') or 0) > gap]
     for m in _RULE.finditer(dru):
         if m.start() < last: continue
         end = _span(dru, m.start()); rule = dru[m.start():end]; new = rule
-        if m.group(1) != 'GAP-': new = ''      # pads do not move while routing; KiCad's own check still has the rule
-        elif not re.search(r'isCoupledDiffPair', rule) and not re.search(r"\.NetClass\b|'Default'", dru):
-            who = re.search(r"\((?:A\.NetName == '[^']*'(?: \|\| )?)+\)", rule)
-            if who:
-                k = len(gaps) + 1; allow = re.findall(r" && B\.NetName != '([^']*)'", rule)
-                gaps.append((re.findall(r"== '([^']*)'", who.group(0)), allow))
-                new = rule.replace(who.group(0), "A.hasNetclass('%s%dA')" % (GAP, k))
+        # routing changes neither a pad's ring nor the distance of two pads,
+        # and never goes below the board's minimum; KiCad's own check has them
+        if m.group(1) != 'GAP-': new = ''
+        elif not re.search(r"\.NetClass\b|'Default'", dru):
+            who = re.search(r"\((?:A\.NetName == '[^']*'(?: \|\| )?)+\)", rule); g = re.search(r'\(constraint physical_clearance \(min ([\d.]+)mm\)\)', rule)
+            if who and g:
+                gap = max(float(g.group(1)), least)
+                k = len(gaps) + 1; allow = re.findall(r" && B\.NetName != '([^']*)'", rule); mine = re.findall(r"== '([^']*)'", who.group(0))
+                allow = list(dict.fromkeys(allow + sorted(n for n in more_than(gap) if n not in mine)))
+                gaps.append((mine, allow))
+                new = rule.replace(who.group(0), "A.hasNetclass('%s%dA')" % (GAP, k)).replace(g.group(0), '(constraint clearance (min %gmm))' % gap).replace(' && A.NetName != B.NetName', '')
                 new = re.sub(r" && B\.NetName != '[^']*'", '', new).replace("B.Type == 'Track'", "B.Type == 'Track'" + (" && !B.hasNetclass('%s%dB')" % (GAP, k) if allow else ''), 1)
         out += [dru[last:m.start()], new]; last = end
     tokens = {}
@@ -185,6 +196,11 @@ def simplify(dru, ns, nc):
         ns['classes'].append(dict(nc._nc_effective(ns, nets[0]), name=t, priority=2147483646))
         ns['netclass_patterns'] += [{'netclass': t, 'pattern': n} for n in nets]
     return ''.join(out) + dru[last:], len(gaps)
+
+
+def net_names(text):
+    """Every net a board file names."""
+    return sorted({re.sub(r'\\(.)', r'\1', n) for n in re.findall(r'\(net\s+(?:\d+\s+)?"((?:[^"\\]|\\.)*)"', text)} - {''})
 
 
 def _as_list(v): return [v] if isinstance(v, str) else list(v or [])

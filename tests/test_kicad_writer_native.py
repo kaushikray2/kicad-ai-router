@@ -75,7 +75,7 @@ def _thermal(filled):
 SK = [{'name': 'g', 'nets': ['A', 'B'], 'target_mode': 'longest'}]
 # name: (intent, good items, bad items, DRC type, rule)
 CASES = {
-    'width': (lambda: {'rf': {'impedance': [{'net': 'A', 'z0_ohm': 50}]}}, lambda: line('A', 20, w=round(width(), 4)), lambda: line('A', 20, w=.15), 'track_width', 'AIR-Z-50R-F.Cu'),
+    'width': (lambda: {'rf': {'impedance': [{'net': 'A', 'z0_ohm': 50}]}}, lambda: line('A', 20, w=round(width(), 4)), lambda: line('A', 20, w=.22), 'track_width', 'AIR-Z-50R-F.Cu'),
     'pair gap': (lambda: {'rf': {'differential': [{'name': 'd', 'nets': ['D+', 'D-'], 'zdiff_ohm': 90}]}}, lambda: _pair(pair_geometry()[1]), lambda: _pair(pair_geometry()[1] * 1.6), 'diff_pair_gap_out_of_range', 'AIR-DIFF-90R-gap-F.Cu'),
     'skew mm': (lambda: {'rf': {'length_groups': [dict(SK[0], tolerance_mm=1)]}}, lambda: line('A', 20) + line('B', 25), lambda: line('A', 20) + line('B', 25, 34), 'skew_out_of_range', 'AIR-LEN-g'),
     # 4 mm of outer track is about 23 ps, 1 mm about 6 ps
@@ -131,6 +131,54 @@ def test_spacing_never_lowers_a_wider_clearance(tmp_path):
     it = {'spacing': [{'name': 'clk', 'kind': 'clock', 'nets': ['CLK'], 'widths': 3}], 'hv': [{'name': 'm', 'nets': ['HV'], 'peak_v': 400}]}
     vs = drc(str(tmp_path), it, line('CLK', 20) + line('HV', 21.4))
     assert [v for v in vs if v['type'] == 'clearance' and 'AI-HV-m' in v['description']], vs
+
+
+SP = {'spacing': [{'name': 'clk', 'kind': 'clock', 'nets': ['CLK'], 'widths': 3}]}
+PAR = lambda gap, w=.2: line('CLK', 20) + [seg('A', 18, 20 + .1 + w / 2 + gap, 24, 20 + .1 + w / 2 + gap, w)]
+Z = {'rf': {'impedance': [{'net': 'A', 'z0_ohm': 50}]}}
+PAD = lambda size=1.6, dy=0.0: [part('J1', 20, 20, [('1', '', 0, 0, size, .8, 'A')])] + ([seg('B', 18, 20 + dy, 24, 20 + dy)] if dy else [])
+# name: (intent, items, the project's rules, its netclasses, the error KiCad gives without the intent)
+KEEPS = {
+    'netclass clearance': (SP, PAR(.1), {}, {}, 'clearance'),
+    'Default clearance over the clock class': (SP, PAR(.45), {}, {'Default': .5, 'FAST': .2}, 'clearance'),
+    'board minimum clearance': (SP, PAR(.45), {'min_clearance': .5}, {}, 'clearance'),
+    'board minimum width': (Z, line('A', 20, w=.1), {'min_track_width': .15}, {}, 'track_width'),
+    "KiCad's own minimum width": (Z, line('A', 20, w=.1), {}, {}, 'track_width'),
+    'pad ring': ({'fab_profile': {'id': 'jlcpcb'}}, PAD(1.2), {'min_via_annular_width': .25}, {}, 'annular_width'),
+    'pad hole': ({'fab_profile': {'id': 'jlcpcb'}}, PAD(1.0, .9), {'min_hole_clearance': .6}, {}, 'hole_clearance'),
+}
+
+
+@needs_cli
+@pytest.mark.parametrize('name', KEEPS)
+def test_an_error_kicad_gave_before_stays_an_error(tmp_path, name):
+    from ai_router.netclasses import _ENG_DEFAULT_CLASS as D
+    intent, items, rules, classes, kind = KEEPS[name]; src = tmp_path / 'src'; src.mkdir(); b = str(src / 'b.kicad_pcb'); open(b, 'w').write(board(items))
+    cs = [dict(D, clearance=classes.get('Default', .2))] + [dict(D, name=n, clearance=c, priority=i) for i, (n, c) in enumerate(classes.items()) if n != 'Default']
+    json.dump({'board': {'design_settings': {'rules': rules}}, 'meta': {'filename': 'b.kicad_pro', 'version': 3}, 'net_settings': {'classes': cs, 'meta': {'version': 4}, 'netclass_patterns': [{'netclass': 'FAST', 'pattern': 'CLK'}] if 'FAST' in classes else []}}, open(str(src / 'b.kicad_pro'), 'w'))
+    r = W.write(b, str(tmp_path / 'o'), I.Intent(I.validate(dict(intent, version=2))))
+    def errors(p):
+        out = str(tmp_path / 'r.json'); subprocess.run([CLI, 'pcb', 'drc', '--severity-all', '--format', 'json', '-o', out, p], capture_output=True, timeout=120)
+        return sum(v['type'] == kind and v['severity'] == 'error' for v in json.load(open(out))['violations'])
+    was = errors(b); assert was and errors(r['board']) >= was
+
+
+@needs_cli
+def test_a_clock_pair_keeps_its_own_gap(tmp_path):
+    it = {'spacing': [{'name': 'clk', 'kind': 'clock', 'nets': ['D+', 'D-'], 'widths': 3}], 'rf': {'differential': [{'name': 'd', 'nets': ['D+', 'D-'], 'zdiff_ohm': 90}]}}
+    w, g = pair_geometry(); hit = lambda vs: [v for v in vs if 'AIR-GAP' in v['description']]
+    (tmp_path / 'a').mkdir(); (tmp_path / 'b').mkdir(); far = 20 + 1.5 * w + g + .1 + .25
+    assert not hit(drc(str(tmp_path / 'a'), it, _pair(g))) and hit(drc(str(tmp_path / 'b'), it, _pair(g) + [seg('A', 18, far, 24, far)]))
+
+
+@needs_cli
+@pytest.mark.parametrize('name', ['${X}', 'a\nb', "U'1"])
+def test_kicad_still_reads_the_rules(tmp_path, name):
+    """One bad name used to switch every rule of the file off."""
+    it = {'kelvin': [{'name': 'k', 'force_net': 'A', 'sense_nets': ['S'], 'ref': 'RS1', 'max_vias': 0}], 'spacing': [{'name': name, 'kind': 'clock', 'nets': ['A']}],
+          'thermal_pads': [{'ref': "U'1", 'min_vias': 1, 'protection': 'VII'}], 'placement': {'rooms': [{'name': name, 'refs': ['RA1'], 'rect': [0, 0, 50, 50]}]}}
+    vs = drc(str(tmp_path), it, line('S', 20) + line('A', 25) + [via('S', 20, 20), smd("U'1", 45, 45, 'GND', size=3)])
+    assert [v for v in vs if v['type'] == 'too_many_vias' and 'AIR-KELVIN-k-S' in v['description']], vs
 
 
 def test_kicad_reads_the_rest(tmp_path):

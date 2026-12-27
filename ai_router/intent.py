@@ -119,12 +119,13 @@ class _Check:
             self.fail('"%s" must be a list of %s different names' % (key, 'at least %d' % least if least else 'zero or more'))
         return v
 
-    def num(self, key, need=False, zero=False, whole=False):
+    def num(self, key, need=False, zero=False, whole=False, most=1000):
         v = self.e.get(key)
         if v is None and not need:
             return None
         if not _isnum(v) or v < 0 or (v == 0 and not zero) or (whole and v != int(v)):
             self.fail('"%s" must be a %s%s number' % (key, 'whole ' if whole else '', 'non-negative' if zero else 'positive'))
+        if v > most: self.fail('"%s" must be at most %g' % (key, most))
         return v
 
     def flag(self, key):
@@ -133,7 +134,7 @@ class _Check:
 
     def rect(self, key):
         v = self.e.get(key)
-        if not (isinstance(v, list) and len(v) == 4 and all(map(_isnum, v)) and v[0] < v[2] and v[1] < v[3]):
+        if not (isinstance(v, list) and len(v) == 4 and all(_isnum(x) and abs(x) <= 2000 for x in v) and v[0] < v[2] and v[1] < v[3]):
             self.fail('"%s" must be [left, top, right, bottom] in mm' % key)
 
 
@@ -156,14 +157,14 @@ def _spacing(c):
 
 
 def _kelvin(c):
-    c.text('name'); f = c.text('force_net'); s = c.names('sense_nets'); c.text('ref'); c.num('max_vias', zero=True, whole=True)
+    c.text('name'); f = c.text('force_net'); s = c.names('sense_nets'); c.text('ref'); c.num('max_vias', zero=True, whole=True); c.num('max_tap_mm', zero=True)
     if len(s) > 2: c.fail('"sense_nets" is one net, or the two of a pair')
     if f in s: c.fail('the sense net has the same name as the force net: KiCad cannot tell them apart; '
                       'split it in the schematic with a net tie')
 
 
 def _hot_loop(c):
-    c.text('name'); c.text('switch_net'); c.names('parts', 2); c.names('nets', 1); c.num('max_area_mm2'); c.flag('allow_switch_vias')
+    c.text('name'); c.text('switch_net'); c.names('parts', 2); c.names('nets', 1); c.num('max_area_mm2', most=1e6); c.flag('allow_switch_vias')
 
 
 def _thermal(c):
@@ -204,8 +205,32 @@ def _named_once(out, key, where):
         seen.add(e['name'])
 
 
+def _written(w):
+    """What the KiCad writer noted down in a working copy (kicad_writer.py)."""
+    if not isinstance(w, dict): raise IntentError('"written" must be an object')
+    xy = lambda v: isinstance(v, list) and len(v) == 2
+    ok = {'rules': lambda v: isinstance(v, dict) and all(xy(x) and all(y is None or _isnum(y) for y in x) for x in v.values()),
+          'locked': lambda v: isinstance(v, list) and all(isinstance(x, str) for x in v),
+          'vias': lambda v: isinstance(v, list) and all(xy(x) and all(map(_isnum, x)) for x in v),
+          'files': lambda v: isinstance(v, dict) and all(isinstance(x, str) for x in v.values()),
+          'stackup_before': lambda v: isinstance(v, str), 'thickness_before': lambda v: isinstance(v, str)}
+    for k, v in w.items():
+        if k in ok and not ok[k](v): raise IntentError('written: "%s" is not as the plugin writes it' % k)
+
+
+def _overrides(v):
+    if v is None: return
+    if not isinstance(v, dict) or not all(_isnum(x) and 0 < x <= 100 for x in v.values()):
+        raise IntentError('fab_profile: "overrides" must give a positive number of mm for each rule')
+
+
 def validate(data):
     """Checked and normalised copy; IntentError names the first problem."""
+    try: return _validate(data)
+    except RecursionError: raise IntentError('the intent file is nested too deeply')
+
+
+def _validate(data):
     if not isinstance(data, dict):
         raise IntentError('the intent file must hold a JSON object')
     M = _markings()
@@ -216,7 +241,7 @@ def validate(data):
     if data.get('version') != VERSION:
         raise IntentError('unsupported intent version: %r' % (data.get('version'),))
     out = copy.deepcopy(data)
-    for k in ('rf', 'currents', 'placement', 'stitch', 'via_protection', 'fab_profile', 'stackup_ref'):
+    for k in ('rf', 'currents', 'placement', 'stitch', 'via_protection', 'fab_profile', 'stackup_ref', 'markings_extra'):
         if out.get(k) is not None and not isinstance(out[k], dict):
             raise IntentError('"%s" must be an object' % k)
     try:   # the v1 sections keep their own rules
@@ -239,10 +264,11 @@ def validate(data):
     _placement(p)
     for k in ('clusters', 'rooms', 'keepouts'): _named_once(p, k, 'placement.' + k)
     vp = out.get('via_protection') or {}
-    if vp.get('in_pad') is not None and vp['in_pad'] not in VIA_TYPES:
+    if vp.get('in_pad') is not None and not (isinstance(vp['in_pad'], str) and vp['in_pad'] in VIA_TYPES):
         raise IntentError('via_protection: "in_pad" must be an IPC-4761 type: %s' % ', '.join(VIA_TYPES))
     fp = out.get('fab_profile') or {}
-    if fp: _Check('fab_profile', fp).text('id')
+    if fp: _Check('fab_profile', fp).text('id'); _overrides(fp.get('overrides'))
+    if out.get('written') is not None: _written(out['written'])
     sr = out.get('stackup_ref') or {}
     if sr:
         c = _Check('stackup_ref', sr); c.text('source', among=('board', 'preset'))
@@ -351,7 +377,7 @@ def _no_constant(name):
 def read(path):
     try:
         with open(path, encoding='utf-8') as f: data = json.load(f, parse_constant=_no_constant)
-    except (OSError, ValueError) as e:
+    except (OSError, ValueError, RecursionError) as e:
         raise e if isinstance(e, IntentError) else IntentError('cannot read %s: %s' % (os.path.basename(path), e))
     return Intent(validate(data), path)
 
@@ -367,7 +393,7 @@ def load(board_path, migrate=True):
     try:
         with open(old, 'rb') as f: raw = f.read()
         v1 = M.validate(json.loads(raw.decode('utf-8'), parse_constant=_no_constant))
-    except (OSError, ValueError) as e:
+    except (OSError, ValueError, RecursionError) as e:
         raise IntentError('%s: %s' % (os.path.basename(old), e))
     return Intent(validate(from_markings(v1, os.path.basename(old), raw)), p)
 
@@ -379,8 +405,11 @@ def stale_markings(board_path):
     if not (os.path.exists(p) and os.path.exists(old)): return None
     try:
         with open(p, encoding='utf-8') as f: want = (json.load(f).get('migrated_from') or {}).get('sha256')
-        with open(old, 'rb') as f: got = hashlib.sha256(f.read()).hexdigest()
-    except (OSError, ValueError, AttributeError):
+        with open(old, 'rb') as f: raw = f.read()
+        got = hashlib.sha256(raw).hexdigest()
+        # a backend job carries markings made from the intent itself
+        if want != got and json.loads(raw.decode('utf-8')).get('tool') == 'ai-router-intent': return None
+    except (OSError, ValueError, AttributeError, RecursionError):
         return None
     return None if want == got else os.path.basename(old)
 

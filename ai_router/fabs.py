@@ -28,10 +28,21 @@ RULES = ('min_track_width', 'min_clearance', 'min_via_diameter', 'min_through_ho
          'min_via_annular_width', 'min_hole_clearance', 'min_hole_to_hole', 'min_copper_edge_clearance')
 # limits KiCad only takes as custom rules
 PAD_RULES = ('pad_annular', 'pad_hole_clearance', 'pad_hole_to_hole')
+# what KiCad 10 uses for a value the project file does not give
+KICAD_MIN = {'min_track_width': .2, 'min_clearance': 0.0, 'min_via_diameter': .5, 'min_through_hole_diameter': .3,
+             'min_via_annular_width': .1, 'min_hole_clearance': .25, 'min_hole_to_hole': .25, 'min_copper_edge_clearance': .5}
+# the board value KiCad holds pads to while there is no rule for them
+PAD_BASE = {'pad_annular': 'min_via_annular_width', 'pad_hole_clearance': 'min_hole_clearance', 'pad_hole_to_hole': 'min_hole_to_hole'}
 
 
 def _load():
     with open(_FILE, encoding='utf-8') as f: return json.load(f)
+
+
+def board_min(rules, key):
+    """The minimum a board has now (mm); rules: the project's values."""
+    v = (rules or {}).get(PAD_BASE.get(key, key))
+    return float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) else KICAD_MIN[PAD_BASE.get(key, key)]
 
 
 def profiles(): return _load()['profiles']

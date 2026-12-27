@@ -176,7 +176,7 @@ class IntentModel:
         """[(rule, the board's value now, the fab's, what will be written)]"""
         fp = self.data.get('fab_profile') or {}; lim = fabs.with_overrides(fp, self.ncopper()) if fp else {}
         now = (((self.project()[0].get('board') or {}).get('design_settings') or {}).get('rules') or {})
-        return [(k, now.get(k), lim.get(k), lim[k] if k in fabs.PAD_RULES and k in lim else max(filter(None, (now.get(k), lim.get(k))), default=None)) for k in fabs.RULES + fabs.PAD_RULES]
+        return [(k, fabs.board_min(now, k), lim.get(k), max(fabs.board_min(now, k), lim.get(k) or 0)) for k in fabs.RULES + fabs.PAD_RULES]
 
     def fab_note(self):
         p = fabs.profile((self.data.get('fab_profile') or {}).get('id'))
@@ -193,10 +193,10 @@ class IntentModel:
         a copy in folder that has the preset chosen here."""
         ref = self.data.get('stackup_ref') or {}; st = fabs.stackup(ref.get('id')) if ref.get('source') == 'preset' else None
         if not st: return self.path
-        i = self.text.find('(stackup'); p = os.path.join(folder, os.path.basename(self.path))
-        if i >= 0: text = self.text[:i] + K.stackup_text(st) + self.text[K.span_end(self.text, i):]
+        at = K.stackup_span(self.text); p = os.path.join(folder, os.path.basename(self.path))
+        if at: text = self.text[:at[0]] + K.stackup_text(st) + self.text[at[1]:]
         else:
-            i = self.text.index('(setup') + 6; text = self.text[:i] + ' ' + K.stackup_text(st) + self.text[i:]
+            i = K.child_span(self.text, 'setup')[0] + 6; text = self.text[:i] + ' ' + K.stackup_text(st) + self.text[i:]
         with open(p, 'w', encoding='utf-8') as f: f.write(text)
         return p
 
@@ -490,7 +490,9 @@ class IntentModel:
     # ------------------------------------------------------------ write
     def copy_dir(self): return os.path.join(os.path.dirname(os.path.abspath(self.path)), os.path.splitext(os.path.basename(self.path))[0] + '-constrained')
 
-    def write(self, out_dir=None):
-        """Save the intent and write the constrained working copy."""
+    def write(self, out_dir=None, keep=False):
+        """Save the intent and write the constrained working copy.  Raises
+        kicad_writer.CopyChanged when that copy holds other work, unless
+        `keep`, which puts that work into a folder beside it first."""
         self.save()
-        return kicad_writer.write(self.path, out_dir or self.copy_dir(), self.intent())
+        return kicad_writer.write(self.path, out_dir or self.copy_dir(), self.intent(), keep=keep)

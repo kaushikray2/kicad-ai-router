@@ -165,11 +165,17 @@ GAPS = """(version 1)
   (condition "A.Type == 'Pad' && A.isPlated()"))
 (rule "AIR-GAP-c"
   (severity warning)
-  (constraint clearance (min 0.4mm))
-  (condition "A.Type == 'Track' && B.Type == 'Track' && (A.NetName == 'CK1' || A.NetName == 'CK2') && B.NetName != 'G' && !B.hasNetclass('HV')"))
+  (constraint physical_clearance (min 0.4mm))
+  (condition "A.Type == 'Track' && B.Type == 'Track' && A.NetName != B.NetName && (A.NetName == 'CK1' || A.NetName == 'CK2') && B.NetName != 'G'"))
 (rule "AIR-GAP-d"
-  (constraint clearance (min 0.5mm))
-  (condition "A.Type == 'Track' && B.Type == 'Track' && (A.NetName == 'CK2')"))
+  (constraint physical_clearance (min 0.5mm))
+  (condition "A.Type == 'Track' && B.Type == 'Track' && A.NetName != B.NetName && (A.NetName == 'CK2')"))
+(rule "AIR-FAB-pad_hole_clearance"
+  (constraint hole_clearance (min 0.3mm))
+  (condition "A.Type == 'Pad' && A.isPlated()"))
+(rule "AIR-FLOOR-Z-50R"
+  (constraint track_width (min 0.2mm))
+  (condition "(A.NetName == 'CK1') && A.Width < 0.2mm"))
 (rule "mine" (constraint track_width (min 0.2mm)))
 """
 
@@ -181,10 +187,12 @@ def _ns():
 
 def test_spacing_by_class_means_the_same():
     from ai_router import netclasses as nc
-    ns = _ns(); dru, n = V.simplify(GAPS, ns, nc); assert n == 2 and 'NetName' not in dru and 'AIR-FAB' not in dru and '(rule "mine"' in dru
+    ns = _ns(); dru, n = V.simplify(GAPS, ns, nc); assert n == 2 and 'NetName' not in dru and 'annular' not in dru and 'FLOOR' not in dru and '(rule "mine"' in dru
+    assert 'AIR-FAB-pad_hole_clearance' in dru, 'it limits tracks'
+    assert '(constraint clearance (min 0.4mm))' in dru and 'physical' not in dru
     def classes(net):          # every class of a net, first the one that gives its values (the engine's rule)
         return [q['netclass'] for q in ns['netclass_patterns'] if q['pattern'] == net] or ['Default']
-    assert "!B.hasNetclass('AIRGAP1B') && A.hasNetclass('AIRGAP1A') && !B.hasNetclass('HV')" in dru and "A.hasNetclass('AIRGAP2A')" in dru
+    assert "!B.hasNetclass('AIRGAP1B') && A.hasNetclass('AIRGAP1A')" in dru and "A.hasNetclass('AIRGAP2A')" in dru
     assert {t for t in classes('CK1') if t[-1] in 'AB'} == {'AIRGAP1A'} and {t for t in classes('CK2') if t[-1] in 'AB'} == {'AIRGAP1A', 'AIRGAP2A'} and 'Fast' in classes('CK2')
     assert {t for t in classes('G') if t[-1] in 'AB'} == {'AIRGAP1B'} and classes('X') == ['Default']
     first = {net: next(c for c in ns['classes'] if c['name'] == classes(net)[0]) for net in ('CK1', 'CK2', 'G')}
@@ -201,3 +209,18 @@ def test_a_rule_about_class_names_keeps_the_net_names(more):
 def test_the_intents_rules_alone_make_a_view(tmp_path):
     board, view = _files(tmp_path, GAPS); assert V.prepare(board, view, [], []) is not None
     (tmp_path / 'in.kicad_dru').write_text('(version 1)\n(rule "mine" (constraint clearance (min 1mm)))\n'); assert V.prepare(board, view, [], []) is None
+
+
+def test_the_engines_spacing_never_lowers_what_a_net_needs():
+    """Its rule replaces the clearance, so nets that need more stay out and
+    the board's minimum holds."""
+    from ai_router import netclasses as nc
+    ns = _ns(); ns['classes'].append({'name': 'HV', 'clearance': 2.0, 'priority': 1}); ns['netclass_patterns'].append({'netclass': 'HV', 'pattern': 'M*'})
+    dru, _n = V.simplify(GAPS, ns, nc, ['CK1', 'CK2', 'G', 'MAINS', 'X'], .45); in_b = {q['pattern'] for q in ns['netclass_patterns'] if q['netclass'] == 'AIRGAP1B'}
+    assert in_b == {'G', 'MAINS'} and '(constraint clearance (min 0.45mm))' in dru and "!B.hasNetclass('AIRGAP2B')" in dru
+    ns = _ns(); ns['classes'][0]['clearance'] = .6    # Default needs more than the gap: only Fast nets get the rule
+    V.simplify(GAPS, ns, nc, ['CK1', 'CK2', 'G', 'X']); assert {q['pattern'] for q in ns['netclass_patterns'] if q['netclass'] == 'AIRGAP2B'} >= {'G', 'X', 'CK1'}
+
+
+def test_net_names_of_old_and_new_files():
+    assert V.net_names('(net 0 "") (net 3 "A") (pad (net 3 "A")) (segment (net 3)) (via (net "B\\"c"))') == ['A', 'B"c']

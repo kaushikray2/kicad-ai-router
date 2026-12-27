@@ -168,6 +168,7 @@ try:
     from ai_router import quietnets as _quietnets
     from ai_router import intent as _intent_mod
     from ai_router import kicad_writer as _kicad_writer
+    from ai_router import fabs as _fabs
     from ai_router import rolecheck as _rolecheck
 except Exception as _e:
     # #140 (B14): the old flat-import fallback could never
@@ -178,7 +179,7 @@ except Exception as _e:
     # for the loud failure in setup() (#150), and every handle is
     # defined either way.
     _ENG_IMPORT_ERROR = repr(_e)
-    _markings = _rolecheck = None
+    _markings = _rolecheck = _fabs = None
     _tlcalc = None
     _linesize = None
     _rfcheck = None
@@ -792,7 +793,11 @@ class Pipeline:
             _mk = _markings.load_markings(self.board_path)
             # #138 (B13): domain setup is an engineered stage too
             if _mk is not None and (_mk.hv_domains or _mk.quiet)                     and self.cfg.get('engineered_nets', True):
-                self._domain_setup(_mk)
+                try:
+                    self._domain_setup(_mk)
+                except Exception as e:
+                    # the HV classes and the net roles do not depend on it
+                    self.log('Domain setup failed (%s) -- continuing' % e)
             if _mk is not None and _mk.hv_domains                     and self.cfg.get('engineered_nets', True):
                 # #148 (B24): HV spacing must bind the ENGINE, not
                 # only the finisher grid and a post-route report.
@@ -1235,6 +1240,7 @@ class Pipeline:
         # values with the track width replaced.  _sidecars() propagates
         # the patched file beside every board the workers/engine touch.
         pro_path = os.path.join(self.workdir, 'input.kicad_pro')
+        profiles = _netclasses._nc_profiles(pro_path, 'AI-IMP-')
         data, ns = _nc_open(pro_path, 'AI-IMP-')
         applied = {}
         for net, rec in sized.items():
@@ -1242,6 +1248,7 @@ class Pipeline:
                 continue
             v = _nc_effective(ns, net)
             v['track_width'] = round(rec['width_mm'], 4)
+            if profiles.get(net) and not v.get('tuning_profile'): v['tuning_profile'] = profiles[net]
             applied[net] = _nc_add(ns, _nc_label('AI-IMP-', net, 'NET'), v, [net])
         _nc_save(pro_path, data)
         return applied
@@ -1315,6 +1322,7 @@ class Pipeline:
         # leg's current values with track width, diff-pair width and
         # diff-pair gap replaced; both legs share it.
         pro_path = os.path.join(self.workdir, 'input.kicad_pro')
+        profiles = _netclasses._nc_profiles(pro_path, 'AI-DIFF-')
         data, ns = _nc_open(pro_path, 'AI-DIFF-')
         applied = {}
         for pname, rec in dsized.items():
@@ -1325,6 +1333,8 @@ class Pipeline:
                      track_width=round(rec['width_mm'], 4),
                      diff_pair_width=round(rec['width_mm'], 4),
                      diff_pair_gap=round(rec['gap_mm'], 4))
+            keep = next((profiles[n] for n in rec['nets'] if profiles.get(n)), None)
+            if keep and not v.get('tuning_profile'): v['tuning_profile'] = keep
             applied[pname] = _nc_add(ns, _nc_label('AI-DIFF-', pname, 'PAIR'), v, list(rec['nets']))
         _nc_save(pro_path, data)
         return applied
@@ -2768,7 +2778,9 @@ class Pipeline:
             if ours:
                 vs = os.path.splitext(view.path)[0]; data, ns = _nc_open(vs + '.kicad_pro', '\0')
                 with open(vs + '.kicad_dru', encoding='utf-8') as f: text = f.read()
-                text, by_class = _engineview.simplify(text, ns, _netclasses)
+                with open(view.path, encoding='utf-8') as f: nets = _engineview.net_names(f.read())
+                least = _fabs.board_min(((data.get('board') or {}).get('design_settings') or {}).get('rules'), 'min_clearance')
+                text, by_class = _engineview.simplify(text, ns, _netclasses, nets, least)
                 with open(vs + '.kicad_dru', 'w', encoding='utf-8') as f: f.write(text)
                 _nc_save(vs + '.kicad_pro', data)
         except Exception as e:
@@ -2919,6 +2931,7 @@ class Pipeline:
         # first and raised afterwards, so the failed board became
         # current, overwrote a prior valid last_route, and could
         # be delivered by the orchestrator's best-is-None path.
+        _mem = self._note_memory(engine_run.memory_state(self.cfg, rj.get('kb_used'), _t0))  # an engine that failed was running too
         _err = engine_run.engine_error(p.returncode, rj, oom_baseline=_oom_base)
         if _err:
             if (p.returncode == -9 or rj.get('exit_code') == -9) and oom_probe.oom_confirmed(_oom_base):
@@ -2956,7 +2969,7 @@ class Pipeline:
         self.last_route['stopped_by'] = rj.get('stopped_by')
         self.last_route['route_open_only'] = bool(rj.get('route_open_only'))
         self.last_route['open_at_start'] = rj.get('open_at_start')
-        self.last_route['engine_memory'] = self._note_memory(engine_run.memory_state(self.cfg, rj.get('kb_used'), _t0))
+        self.last_route['engine_memory'] = _mem
         self.last_route['exit_reason'] = rj.get('exit_reason')  # Phase 1 item 3 Step 2: the engine's own reason the pass ended ('complete', 'open_connections', 'unconnected_after_refill', ...). The phase-4-end engine emits it; the phase-2-end engine does not -- None records absent, never an invented value
         if rj.get('stopped_by'):
             self.log('Pass %d: engine stopped: %s' % (self.pass_no, engine_run.stopped_by_text(rj.get('stopped_by'))))

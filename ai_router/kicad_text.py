@@ -77,6 +77,28 @@ def children(text, start=None, end=None):
     return out
 
 
+def child_span(text, *path):
+    """(start, end) of the first list at this path below the file's own,
+    or None.  Stops as soon as it is found; words in strings do not count."""
+    depth, want, at = 0, 1, 0
+    for m in _TOK.finditer(text):
+        c = text[m.start()]
+        if c == '(':
+            depth += 1
+            if depth == want + 1 and re.match(r'\(\s*%s[\s()]' % re.escape(path[want - 1]), text[m.start():m.start() + len(path[want - 1]) + 40]):
+                if want == len(path): return m.start(), span_end(text, m.start())
+                want += 1
+        elif c == ')':
+            depth -= 1
+            if depth < want: return None   # the list we were in has ended
+    return None
+
+
+def stackup_span(text):
+    """Where the board's own stackup is, or None."""
+    return (0, len(text)) if text.startswith('(stackup') else child_span(text, 'setup', 'stackup') or child_span(text, 'stackup')
+
+
 def get(tree, key):
     return next((n for n in tree if isinstance(n, list) and n and n[0] == key), None)
 
@@ -124,9 +146,9 @@ def _ply(atoms):
 
 
 def stackup_tree(text):
-    i = text.find('(stackup')
-    if i < 0: return None
-    try: return parse(text, i)[0]
+    try:
+        s = stackup_span(text)
+        return parse(text, s[0])[0] if s else None
     except ValueError: return None
 
 
@@ -228,6 +250,13 @@ class Board:
             for n in parse(text, lay[1])[0][1:]:
                 if len(n) > 2 and isinstance(n[1], str) and n[1].endswith('.Cu'): self.copper.append((n[1], n[3] if len(n) > 3 else n[1]))
         self._fps = self._vias = None
+        # KiCad 9 and before number the nets; tracks and vias give the number only
+        self.numbered = {n: _unq(s) for n, s in re.findall(r'\(net\s+(\d+)\s+"((?:[^"\\]|\\.)*)"\)', text)}
+
+    def _net(self, tree):
+        n = get(tree, 'net')
+        if not n or len(n) < 2: return ''
+        return n[-1] if len(n) > 2 else self.numbered.get(n[1], n[1])
 
     def spans(self, kind): return [(a, b) for k, a, b in self.kids if k == kind]
 
@@ -254,11 +283,11 @@ class Board:
         for n in t:
             if not (isinstance(n, list) and n and n[0] == 'pad'): continue
             p = _pt(n); w, h = (_pt(n, 'size') + [0, 0])[:2]
-            net = get(n, 'net'); drill = get(n, 'drill')
+            drill = get(n, 'drill')
             d = [float(v) for v in (drill or [])[1:] if isinstance(v, str) and re.fullmatch(r'[\d.]+', v)]
             f['pads'].append({'num': n[1], 'type': n[2], 'shape': n[3], 'x': x + p[0] * c + p[1] * s, 'y': y - p[0] * s + p[1] * c,
                               'rot': p[2] if len(p) > 2 else 0.0, 'w': w, 'h': h, 'drill': min(d) if d else None,
-                              'net': net[-1] if net and len(net) > 1 else '', 'layers': (get(n, 'layers') or [])[1:], 'ref': ref, 'uuid': _val(n, 'uuid')})
+                              'net': self._net(n), 'polys': _primitives(n) if n[3] == 'custom' else [], 'layers': (get(n, 'layers') or [])[1:], 'ref': ref, 'uuid': _val(n, 'uuid')})
         return f
 
     @property
@@ -266,9 +295,9 @@ class Board:
         if self._vias is None:
             self._vias = []
             for a, b in self.spans('via'):
-                t = parse(self.text, a)[0]; net = get(t, 'net'); p = _pt(t)
-                self._vias.append({'x': p[0], 'y': p[1], 'd': float(_val(t, 'size') or 0), 'drill': float(_val(t, 'drill') or 0), 'net': net[-1] if net else '',
-                                   'span': (a, b), 'keys': {n[0] for n in t if isinstance(n, list) and n}, 'capping': _val(t, 'capping') == 'yes', 'filling': _val(t, 'filling') == 'yes'})
+                t = parse(self.text, a)[0]; p = _pt(t)
+                self._vias.append({'x': p[0], 'y': p[1], 'd': float(_val(t, 'size') or 0), 'drill': float(_val(t, 'drill') or 0), 'net': self._net(t),
+                                   'span': (a, b), 'keys': {n[0] for n in t if isinstance(n, list) and n}, 'sides': {k: _both(get(t, k)) for k in ('tenting', 'covering', 'plugging')}, 'capping': _val(t, 'capping') == 'yes', 'filling': _val(t, 'filling') == 'yes'})
         return self._vias
 
     def tracks(self):
@@ -276,10 +305,10 @@ class Board:
         out = {}
         for kind in ('segment', 'arc'):
             for a, b in self.spans(kind):
-                t = parse(self.text, a)[0]; net = get(t, 'net'); w = float(_val(t, 'width') or 0); lay = _val(t, 'layer')
+                t = parse(self.text, a)[0]; w = float(_val(t, 'width') or 0); lay = _val(t, 'layer')
                 pts = [_pt(t, 'start')[:2], _pt(t, 'end')[:2]]
                 if kind == 'arc': pts = arc_points(pts[0], _pt(t, 'mid')[:2], pts[1])
-                out.setdefault(net[-1] if net and len(net) > 1 else '', []).extend((lay, *p, *q, w) for p, q in zip(pts, pts[1:]))
+                out.setdefault(self._net(t), []).extend((lay, *p, *q, w) for p, q in zip(pts, pts[1:]))
         return out
 
     def nets(self):
@@ -305,13 +334,73 @@ def arc_points(a, m, b, step=math.pi / 18):
     return [a] + [[cx + r * math.cos(t[0] + span * i / n), cy + r * math.sin(t[0] + span * i / n)] for i in range(1, n)] + [b]
 
 
+def _both(node):
+    """Is a via's tenting, covering or plugging on, front and back?"""
+    if not node: return False
+    sides = {n[0]: n[1:] == ['yes'] for n in node[1:] if isinstance(n, list) and n}
+    return bool(sides.get('front') and sides.get('back')) if sides else 'front' in node and 'back' in node
+
+
+def _primitives(pad):
+    """The copper of a custom pad beyond its anchor, as outlines in the
+    pad's own frame."""
+    out = []
+    for g in (get(pad, 'primitives') or [])[1:]:
+        if not isinstance(g, list) or not g: continue
+        w = float(_val(g, 'width') or 0) / 2
+        if g[0] == 'gr_poly': out.append([tuple(float(v) for v in p[1:3]) for p in (get(g, 'pts') or [])[1:] if isinstance(p, list) and p[0] == 'xy'])
+        elif g[0] == 'gr_circle':
+            c, e = _pt(g, 'center'), _pt(g, 'end'); r = math.dist(c[:2], e[:2]) + w
+            out.append([(c[0] + r * math.cos(k * math.pi / 12), c[1] + r * math.sin(k * math.pi / 12)) for k in range(24)])
+        elif g[0] == 'gr_rect':
+            (x0, x1), (y0, y1) = [sorted(q) for q in zip(_pt(g, 'start')[:2], _pt(g, 'end')[:2])]
+            out.append([(x0 - w, y0 - w), (x1 + w, y0 - w), (x1 + w, y1 + w), (x0 - w, y1 + w)])
+        elif g[0] in ('gr_line', 'gr_arc'):
+            pts = [_pt(g, 'start')[:2], _pt(g, 'end')[:2]]
+            if g[0] == 'gr_arc': pts = arc_points(pts[0], _pt(g, 'mid')[:2], pts[1])
+            for p, q in zip(pts, pts[1:]):
+                d = math.dist(p, q) or 1.0; ux, uy = (q[0] - p[0]) / d * w, (q[1] - p[1]) / d * w
+                out.append([(p[0] - ux - uy, p[1] - uy + ux), (q[0] + ux - uy, q[1] + uy + ux), (q[0] + ux + uy, q[1] + uy - ux), (p[0] - ux + uy, p[1] - uy - ux)])
+    return [p for p in out if len(p) > 2]
+
+
+def _in_poly(u, v, poly, grow):
+    inside = False
+    for (x1, y1), (x2, y2) in zip(poly, poly[1:] + poly[:1]):
+        if (y1 > v) != (y2 > v) and u < (x2 - x1) * (v - y1) / (y2 - y1) + x1: inside = not inside
+        if grow > 0:
+            dx, dy = x2 - x1, y2 - y1; n = dx * dx + dy * dy
+            t = max(0.0, min(1.0, ((u - x1) * dx + (v - y1) * dy) / n)) if n else 0.0
+            if math.hypot(u - x1 - t * dx, v - y1 - t * dy) <= grow: return True
+    return inside
+
+
 def in_pad(x, y, p, grow=0.0):
     a = math.radians(p['rot']); dx, dy = x - p['x'], y - p['y']
     u, v = dx * math.cos(a) - dy * math.sin(a), dx * math.sin(a) + dy * math.cos(a)
-    return abs(u) <= p['w'] / 2 + grow and abs(v) <= p['h'] / 2 + grow
+    return abs(u) <= p['w'] / 2 + grow and abs(v) <= p['h'] / 2 + grow or any(_in_poly(u, v, q, grow) for q in p.get('polys') or ())
+
+
+def pad_outlines(p):
+    """The pad's anchor and its other copper as outlines on the board."""
+    a = math.radians(p['rot']); c, s = math.cos(a), math.sin(a); w, h = p['w'] / 2, p['h'] / 2
+    return [[(p['x'] + u * c + v * s, p['y'] - u * s + v * c) for u, v in q] for q in [[(-w, -h), (w, -h), (w, h), (-w, h)]] + (p.get('polys') or [])]
 
 
 def pad_box(p, grow=0.0):
-    a = math.radians(p['rot']); c, s = abs(math.cos(a)), abs(math.sin(a))
-    w, h = (p['w'] * c + p['h'] * s) / 2 + grow, (p['w'] * s + p['h'] * c) / 2 + grow
-    return [p['x'] - w, p['y'] - h, p['x'] + w, p['y'] + h]
+    pts = [q for o in pad_outlines(p) for q in o]; xs, ys = zip(*pts)
+    return [min(xs) - grow, min(ys) - grow, max(xs) + grow, max(ys) + grow]
+
+
+def pad_area(p):
+    x0, y0, x1, y1 = pad_box(dict(p, rot=0.0)); return (x1 - x0) * (y1 - y0)
+
+
+def pad_finder(pads, cell=5.0):
+    """find(x, y) -> the pads whose copper covers the point."""
+    at = {}
+    for p in pads:
+        x0, y0, x1, y1 = pad_box(p)
+        for gx in range(int(x0 // cell), int(x1 // cell) + 1):
+            for gy in range(int(y0 // cell), int(y1 // cell) + 1): at.setdefault((gx, gy), []).append(p)
+    return lambda x, y: [p for p in at.get((int(x // cell), int(y // cell)), ()) if in_pad(x, y, p)]

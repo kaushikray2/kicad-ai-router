@@ -19,16 +19,16 @@
 """The design-intent wizard's window: fab, stackup, net roles, limits,
 checks, write.  All it knows is in intent_model.IntentModel; the page
 code only shows that and passes the user's answers on."""
-import os, tempfile
+import copy, os, tempfile, threading
 import wx
 
 try:
-    from . import intent as I, intent_model as W, markings_dialog as md, markings_model as mm, ui_model
+    from . import intent as I, intent_model as W, kicad_writer, markings_dialog as md, markings_model as mm, ui_model
 except ImportError:   # loaded as a loose file: the model is only importable as a package
     import importlib, sys
     _here = os.path.dirname(os.path.abspath(__file__))
     sys.path.append(os.path.dirname(_here))
-    I, W, md, mm, ui_model = (importlib.import_module('%s.%s' % (os.path.basename(_here), m)) for m in ('intent', 'intent_model', 'markings_dialog', 'markings_model', 'ui_model'))
+    I, W, kicad_writer, md, mm, ui_model = (importlib.import_module('%s.%s' % (os.path.basename(_here), m)) for m in ('intent', 'intent_model', 'kicad_writer', 'markings_dialog', 'markings_model', 'ui_model'))
 
 _label = md._label
 
@@ -106,6 +106,12 @@ class EntryDialog(wx.Dialog):
             blank = {'impedance': {'net': '', 'z0_ohm': 50.0}, 'differential': {'name': '', 'nets': []}, 'power': {'net': ''}, 'length_groups': {'name': '', 'target_mode': 'longest', 'tolerance_mm': 1.0},
                      'hv_domains': {'name': '', 'nets': [], 'peak_v': 0.0}, 'quiet': {'profile': 'crystal', 'isolation_mm': 1.0}}[section]
             self.form.set_entry(entry or dict(blank, **(start or {})))
+            # what the older forms have no field for stays with the entry
+            self.rest = {}
+            if entry:
+                try: known = self.form.get_entry()
+                except ValueError: known = entry
+                self.rest = {k: v for k, v in entry.items() if k not in known}
         else: self.form = _PlainForm(host, wiz.model, section, entry or start)
         hs.Add(self.form, 1, wx.EXPAND | wx.ALL, 8); box.Add(host, 1, wx.EXPAND)
         box.Add(_label(self, 'Checked by: %s' % W.SECTIONS[section][2]), 0, wx.LEFT | wx.RIGHT, 8)
@@ -117,7 +123,7 @@ class EntryDialog(wx.Dialog):
 
     def accept(self):
         try:
-            self.entry = self.form.get_entry(); self.wiz.model.set_entry(self.section, self.entry, self.index); return True
+            self.entry = dict(getattr(self, 'rest', {}), **self.form.get_entry()); self.wiz.model.set_entry(self.section, self.entry, self.index); return True
         except ValueError as e:
             self.note.SetLabel(str(e)); self.note.Wrap(self.GetClientSize().width - 24); self.Layout(); return False
 
@@ -294,14 +300,38 @@ class IntentWizard(wx.Dialog):
     def _checks(self, p, s):
         self.ch_b = wx.Button(p, label='Run the checks'); s.Add(self.ch_b, 0, wx.ALL, 8)
         self.ch_l = _columns(wx.ListCtrl(p, style=wx.LC_REPORT | wx.LC_SINGLE_SEL), ('Check', 210), ('Result', 90), ('Detail', 560)); s.Add(self.ch_l, 1, wx.EXPAND | wx.LEFT | wx.RIGHT, 8)
-        self.ch_n = _label(p, ''); s.Add(self.ch_n, 0, wx.EXPAND | wx.ALL, 8); self.ch_b.Bind(wx.EVT_BUTTON, lambda e: self.run_checks())
+        self.ch_n = _label(p, ''); s.Add(self.ch_n, 0, wx.EXPAND | wx.ALL, 8); self.ch_b.Bind(wx.EVT_BUTTON, lambda e: self.start_checks())
         self.ch_l.Bind(wx.EVT_LIST_ITEM_SELECTED, lambda e: (self.ch_n.SetLabel(self.ch_l.GetItemText(e.GetIndex(), 2)), self.ch_n.Wrap(860), p.Layout()))
 
+    def _check_job(self):
+        """The checks on a copy of the limits as they are now, for another thread."""
+        m = copy.copy(self.model); m.data = copy.deepcopy(self.model.data); eng = self.cfg.get('tracemaker_path'); refs = self.cfg.get('footprint_refs')
+        def job():
+            rows = m.checks(self.cfg.get('kicad_cli'), eng if eng and os.path.isfile(eng) else None, refs)
+            self.model.engine = m.engine; return rows
+        return job
+
     def run_checks(self):
-        busy = wx.BusyCursor(); eng = self.cfg.get('tracemaker_path'); refs = self.cfg.get('footprint_refs')
-        try: rows = self.model.checks(self.cfg.get('kicad_cli'), eng if eng and os.path.isfile(eng) else None, refs)
+        """Run the checks and wait for them."""
+        try: return self._show_checks(self._check_job()())
         except Exception as e: self.error('The checks stopped: %s' % e); return []
-        finally: del busy
+
+    def start_checks(self):
+        """Run them beside the window: KiCad and the engine can take minutes."""
+        job = self._check_job(); self.ch_b.Disable(); self.ch_n.SetLabel('Running. This can take a few minutes on a large board.')
+        def work():
+            try: rows, err = job(), None
+            except Exception as e: rows, err = [], e
+            wx.CallAfter(self._checked, rows, err)
+        threading.Thread(target=work, daemon=True).start()
+
+    def _checked(self, rows, err):
+        if not self: return      # the window was closed meanwhile
+        self.ch_b.Enable(); self.ch_n.SetLabel('')
+        if err: self.error('The checks stopped: %s' % err)
+        else: self._show_checks(rows)
+
+    def _show_checks(self, rows):
         _fill(self.ch_l, [(r['check'], r['status'], r['detail']) for r in rows])
         for i, r in enumerate(rows):
             if r['status'] in ('FAIL', 'WARN'): self.ch_l.SetItemTextColour(i, wx.Colour(200, 0, 0) if r['status'] == 'FAIL' else wx.Colour(170, 100, 0))
@@ -312,15 +342,25 @@ class IntentWizard(wx.Dialog):
         self.wr_t = _label(p, ''); s.Add(self.wr_t, 0, wx.EXPAND | wx.ALL, 8); self.wr_b = wx.Button(p, label='Save and write the KiCad copy'); s.Add(self.wr_b, 0, wx.LEFT, 8)
         self.wr_l = _columns(wx.ListCtrl(p, style=wx.LC_REPORT | wx.LC_SINGLE_SEL), ('', 100), ('What', 300), ('How', 460)); s.Add(self.wr_l, 1, wx.EXPAND | wx.ALL, 8); self.wr_b.Bind(wx.EVT_BUTTON, lambda e: self.write())
 
+    def _ask_keep(self, files):
+        dlg = wx.MessageDialog(self, 'The copy in %s was changed after it was written (%s). Writing it again replaces those files.\n\nYour changed files can be put into a folder beside it first.'
+                               % (os.path.basename(self.model.copy_dir()), ', '.join(files)), 'Design intent', wx.YES_NO | wx.NO_DEFAULT | wx.ICON_WARNING)
+        dlg.SetYesNoLabels('Keep them and write again', 'Do not write')
+        try: return dlg.ShowModal() == wx.ID_YES
+        finally: dlg.Destroy()
+
     def _show_write(self):
         self.wr_t.SetLabel('Your limits are saved in %s. This also writes them into a copy of the board, its project and its rules, so KiCad checks them itself. The copy goes to the folder %s; your own board is not changed.\nSave the board in KiCad first: the copy is made from the file.' % (os.path.basename(I.path_for(self.model.path)), os.path.basename(self.model.copy_dir())))
         self.wr_t.Wrap(860); self.wr_t.GetParent().Layout()
 
-    def write(self):
+    def write(self, keep=False):
         busy = wx.BusyCursor()
-        try: r = self.model.write()
+        try: r = self.model.write(keep=keep)
+        except kicad_writer.CopyChanged as e:
+            del busy
+            return self.write(True) if self._ask_keep(e.files) else None
         except (OSError, ValueError) as e: self.error('The copy was not written: %s' % e); return None
-        finally: del busy
+        finally: busy = None
         self.saved = True
-        _fill(self.wr_l, [('written', d['what'], d['how']) for d in r['done']] + [('left out', d['what'], d['why']) for d in r['skipped']] + [('note', n, '') for n in r['notes']])
+        _fill(self.wr_l, [('kept', 'Your changed copy', r['kept'])] * bool(r['kept']) + [('written', d['what'], d['how']) for d in r['done']] + [('left out', d['what'], d['why']) for d in r['skipped']] + [('note', n, '') for n in r['notes']])
         self.status.SetLabel('Written \u2014 %s' % r['board']); return r

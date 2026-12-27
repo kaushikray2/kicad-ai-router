@@ -112,6 +112,16 @@ def _nc_add(ns, base_name, values, nets):
     return name
 
 
+def _nc_profiles(pro_path, prefix):
+    """{net: tuning profile} of a project's `prefix` classes: what a step
+    that makes those classes anew has to carry over."""
+    try:
+        with open(pro_path, encoding='utf-8') as fh: ns = json.load(fh).get('net_settings') or {}
+        named = {c.get('name'): c.get('tuning_profile') for c in ns.get('classes') or [] if str(c.get('name') or '').startswith(prefix) and c.get('tuning_profile')}
+        return {q.get('pattern'): named[q.get('netclass')] for q in ns.get('netclass_patterns') or [] if q.get('netclass') in named}
+    except (OSError, ValueError, AttributeError): return {}
+
+
 def _nc_label(prefix, text, fallback):
     return prefix + (re.sub(r'[^A-Za-z0-9]+', '_', text).strip('_') or fallback)
 

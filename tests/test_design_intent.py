@@ -80,6 +80,11 @@ def test_a_target_holds_along_an_extended_net():
     ({'rf': {'impedance': [{'net': 'A', 'z0_ohm': -1}]}}, 'z0_ohm'),
     ({'spacing': [{'name': 's', 'kind': 'clock', 'nets': ['A'], 'gap_mm': float('nan')}]}, 'finite'),
     ({'stackup_ref': {'source': 'preset'}}, 'id'),
+    ({'markings_extra': [1]}, 'markings_extra'),
+    ({'via_protection': {'in_pad': ['VII']}}, 'IPC-4761'),
+    ({'fab_profile': {'id': 'jlcpcb', 'overrides': [1]}}, 'overrides'),
+    ({'fab_profile': {'id': 'jlcpcb', 'overrides': {'min_clearance': 'x'}}}, 'overrides'),
+    ({'written': 'x'}, 'written'), ({'written': {'vias': [5]}}, 'vias'), ({'written': {'rules': {'a': 1}}}, 'rules'),
 ])
 def test_bad_intent_is_named(part, says):
     with pytest.raises(I.IntentError, match=says):
@@ -103,3 +108,16 @@ def test_the_backend_gets_both_forms(tmp_path):
     old = M.validate(json.loads(base64.b64decode(p['markings_b64'])))   # an older backend reads this
     assert old['differential'][0]['name'] == 'usb' and old['version'] == 1
     assert 'intent_b64' not in backend_client.build_payload(b, {'engineered_nets': False})
+
+
+def test_a_file_nested_too_deeply_is_an_answer_not_a_crash(tmp_path):
+    p = tmp_path / 'x.json'; p.write_text('{"version": 2, "x": ' + '[' * 100000 + ']' * 100000 + '}')
+    with pytest.raises(I.IntentError): I.read(str(p))
+    d = {'version': 2}; n = d
+    for _ in range(5000): n['x'] = {}; n = n['x']
+    with pytest.raises(I.IntentError, match='deeply'): I.validate(d)
+
+
+def test_markings_made_for_a_backend_are_not_called_stale(tmp_path):
+    b = _board(tmp_path, V1, I.from_markings(V1, 'b.ai-router-markings.json', b'other')); assert I.stale_markings(b)
+    (tmp_path / 'b.ai-router-markings.json').write_text(json.dumps(I.markings_view(I.validate(I.from_markings(V1))))); assert I.stale_markings(b) is None

@@ -110,3 +110,87 @@ def test_the_router_gets_only_what_it_needs(tmp_path):
     assert (raw(b), raw(p)) == first and first[0].count('AIR-') == 1 and 'AI-IMP-' not in first[1]
     assert K.Board(first[0]).copper_model()[0]['diel_below']['thickness_mm'] == 1.524
     assert W.finish_route(b, two) == 0
+
+
+CLOCK = {'spacing': [{'name': 'c', 'kind': 'clock', 'nets': ['QUIET_X'], 'widths': 3}]}
+
+
+def test_a_rules_file_with_windows_line_ends_is_not_doubled(tmp_path):
+    mine = '(version 1)\r\n(rule "mine" (constraint edge_clearance (min 0.3mm)))\r\n'
+    r, _p, dru = _write(tmp_path, CLOCK, mine); assert dru.count('AIR-BEGIN') == 1 and dru.count('\n') == dru.count('\r\n')
+    it = I.read(str(tmp_path / 'o' / ('f' + I.SUFFIX))); it.data['spacing'][0]['widths'] = 5
+    W.write(r['board'], str(tmp_path / 'p'), it); again = raw(str(tmp_path / 'p' / 'f.kicad_dru'))
+    assert again.count('AIR-BEGIN') == again.count('AIR-GAP-c') == 1 and again.endswith('# AIR-END\r\n' + mine[13:])
+    w = W.Writer(raw(r['board']), {}, dru, it); w.strip(); assert w.dru == mine
+
+
+def test_a_users_own_air_objects_stay(tmp_path):
+    from test_kicad_writer_native import board, line, u
+    zone = '\t(zone\n\t\t(net "GND")\n\t\t(layers "F.Cu")\n\t\t(uuid "%s")\n\t\t(name "AIR-GAP isolation")\n\t\t(polygon (pts (xy 1 1) (xy 5 1) (xy 5 5)))\n\t)' % u()
+    group = '\t(group "AIR-mine"\n\t\t(uuid "%s")\n\t\t(members "%s")\n\t)' % (u(), u())
+    src = tmp_path / 'b.kicad_pcb'; src.write_bytes(board(line('A', 20) + [zone, group]).encode())
+    it = I.Intent(I.validate({'version': 2, 'quiet': [{'net': 'A'}]})); r = W.write(str(src), str(tmp_path / 'o'), it)
+    r = W.write(r['board'], str(tmp_path / 'p'), it); s = raw(r['board']); assert zone in s and group in s and s.count('AIR-QUIET-1') == 2
+
+
+def test_vias_come_back_byte_for_byte():
+    from test_kicad_writer_native import board, smd, u
+    v = lambda x: '\t(via\n\t\t(at %g 20)\n\t\t(size 0.6)\n\t\t(drill 0.3)\n\t\t(layers "F.Cu" "B.Cu")\n\t\t(net "GND")\n\t\t(uuid "%s")\n\t)' % (x, u())
+    src = board([smd('U1', 20, 20, 'GND', size=3), v(20), v(21), v(40)]); it = I.Intent(I.validate({'version': 2, 'via_protection': {'in_pad': 'VII'}}))
+    w = W.Writer(src, {}, '', it).run(); assert w.text.count('(capping yes)\n\t)') == 2 and len(w.written['vias']) == 2
+    it.data['written'] = w.written; b = W.Writer(w.text, {}, '', it); b.strip(); assert b.text == src
+
+
+def test_work_in_the_copy_is_never_overwritten(tmp_path):
+    src = str(tmp_path / 'f.kicad_pcb'); shutil.copy(BOARDS[0], src); out = str(tmp_path / 'o'); it = I.Intent(I.validate(dict(CLOCK, version=2)))
+    r = W.write(src, out, it); assert r['kept'] is None and W.write(src, out, it)['kept'] is None, 'an untouched copy is simply written again'
+    routed = raw(r['board']) + '\n'; open(r['board'], 'w', newline='', encoding='utf-8').write(routed)
+    with pytest.raises(W.CopyChanged, match='f.kicad_pcb'): W.write(src, out, it)
+    assert raw(r['board']) == routed
+    k = W.write(src, out, it, keep=True)['kept']; assert raw(os.path.join(k, 'f.kicad_pcb')) == routed and raw(r['board']) != routed and os.path.exists(os.path.join(k, 'f.kicad_dru'))
+    s = os.path.join(out, 'f' + I.SUFFIX); d = json.load(open(s, encoding='utf-8')); d['spacing'][0]['widths'] = 4; json.dump(d, open(s, 'w', encoding='utf-8'))
+    with pytest.raises(W.CopyChanged, match='intent'): W.write(src, out, it)
+    os.remove(s)
+    with pytest.raises(W.CopyChanged): W.write(src, out, it)      # a folder we know nothing about
+
+
+def test_the_word_stackup_in_a_title_is_left_alone(tmp_path):
+    from test_kicad_writer_native import board, line
+    t = board(line('A', 20)).replace('(paper "A4")', '(paper "A4")\n(title_block (title "see (setup (stackup note"))'); i = t.index('(stackup\n')
+    assert K.stackup_span(t) == (i, K.span_end(t, i))
+    w = W.Writer(t, {}, '', I.Intent(I.validate({'version': 2, 'stackup_ref': {'source': 'preset', 'id': 'jlc04161h-7628'}}))).run()
+    assert '"see (setup (stackup note"' in w.text and K.Board(w.text).copper_model()[0]['diel_below']['thickness_mm'] == .2104
+
+
+@pytest.mark.parametrize('name', ['${X}', 'a\nb', "it's", 'a"b', 'a\\', '*'])
+def test_no_name_can_break_the_rules_file(tmp_path, name):
+    r, _p, dru = _write(tmp_path, dict(CLOCK, spacing=[dict(CLOCK['spacing'][0], name=name)], placement={'rooms': [{'name': name, 'refs': ['U1'], 'rect': [0, 0, 5, 5]}], 'keepouts': [{'name': name, 'rect': [0, 0, 1, 1], 'block': ['tracks']}]}))
+    names = [l for l in dru.splitlines() if l.startswith('(rule')]; assert len(names) == 2 and all(l.startswith('(rule "AIR-') and l.endswith('"') and '$' not in l and "'" not in l for l in names), names
+    assert not r['skipped'] and "'AIR-ROOM-" in dru
+    from ai_router.pipeline import dru_preflight_findings
+    assert dru_preflight_findings(dru) == []
+
+
+def test_nets_that_differ_by_case_are_pointed_out():
+    from test_kicad_writer_native import board, line
+    w = W.Writer(board(line('CLK', 20) + line('clk', 25)), {}, '', I.Intent(I.validate({'version': 2, 'spacing': [{'name': 'c', 'kind': 'clock', 'nets': ['CLK']}]}))).run()
+    assert any('CLK' in n and 'clk' in n and 'upper and lower' in n for n in w.notes)
+
+
+def test_a_value_the_project_does_not_give_is_kicads_own(tmp_path):
+    _r, p, dru = _write(tmp_path, {'fab_profile': {'id': 'class2', 'overrides': {'min_hole_clearance': .2, 'min_track_width': .15, 'min_hole_to_hole': .4, 'pad_annular': .05, 'pad_hole_clearance': .2}}}, pro={})
+    got = p['board']['design_settings']['rules']; assert 'min_hole_clearance' not in got and 'min_track_width' not in got and got['min_hole_to_hole'] == .4 and 'AIR-FAB-' not in dru
+
+
+def test_a_delay_target_is_in_ps_whatever_else_is_given(tmp_path):
+    from test_kicad_writer_native import board, line
+    g = {'name': 'g', 'nets': ['A', 'B'], 'target_mode': 'delay', 'target_value': 500, 'tolerance_ps': 10, 'tolerance_mm': 1}
+    w = W.Writer(board(line('A', 20) + line('B', 25)), {}, '', I.Intent(I.validate({'version': 2, 'rf': {'length_groups': [g]}}))).run()
+    assert 'length (min 490ps) (opt 500ps) (max 510ps)' in w.dru and w.pro['tuning_profiles']['tuning_profiles_impedance_geometric'][0]['enable_time_domain_tuning'] is True
+
+
+def test_the_router_gets_the_pad_hole_limit_once(tmp_path):
+    b, p, r = (str(tmp_path / ('i.kicad_' + e)) for e in ('pcb', 'pro', 'dru')); shutil.copy(BOARDS[0], b); mine = '(version 1)\n(rule "mine" (constraint clearance (min 0.3mm)))\n'; open(r, 'w', newline='').write(mine)
+    it = I.Intent(I.validate({'version': 2, 'fab_profile': {'id': 'class2', 'overrides': {'pad_hole_clearance': .5, 'pad_annular': .4}}}))
+    W.prepare_route(b, p, it); s = raw(r); assert s.count('AIR-FAB-pad_hole_clearance') == 1 and 'pad_annular' not in s and s.endswith(mine[12:])
+    W.prepare_route(b, p, it); assert raw(r) == s
