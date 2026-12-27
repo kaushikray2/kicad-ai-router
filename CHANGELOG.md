@@ -10,6 +10,17 @@ open-schematics) are named as published by their authors.
 
 Entries below are in a single descending order, newest first (the pre-version dated records from 2026-11-21 close the file).  The README-style sections that used to sit here (Install / Use / Modes / Honest limits) moved to the README appendix on 2026-11-25 (#149 D10).
 
+## Unreleased -- engineered nets: pairs and quiet areas in the main pass (2026-12-26)
+
+- A marked pair is routed as a coupled pair whatever its nets are
+  called. The engine knows a pair by names ending in +/- or P/N, so
+  Net-(J5-D+) and Net-(J5-D-) were routed as two separate nets.
+- Quiet areas are kept clear in the main routing pass, not only in the
+  finishing and repair steps. Nets with a pad inside an area may leave
+  it. A board with quiet markings takes longer to route.
+- Both are done in a private copy of the board; the delivered board,
+  its project and its rules are not changed.
+
 ## Unreleased -- engineered nets: the report measures the copper (2026-12-26)
 
 Found by routing four marked dev boards.
