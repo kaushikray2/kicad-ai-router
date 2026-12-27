@@ -28,7 +28,7 @@ from .. import kicad_text, naming
 from . import cluster, flow, gate, solver
 
 FAULT_TEXT = {'courtyards_overlap': 'overlap', 'pth_inside_courtyard': 'a hole of one lies under the other', 'npth_inside_courtyard': 'a hole of one lies under the other', 'copper_edge_clearance': 'too close to the board edge',
-              'clearance': 'copper too close', 'shorting_items': 'copper touches', 'solder_mask_bridge': 'solder mask openings run together', 'hole_clearance': 'copper too close to a hole', 'hole_to_hole': 'holes too close', 'items_not_allowed': 'inside a keepout', 'off_board': 'no room on the board, put down beside it'}
+              'clearance': 'copper too close', 'shorting_items': 'copper touches', 'solder_mask_bridge': 'solder mask openings run together', 'hole_clearance': 'copper too close to a hole', 'hole_to_hole': 'holes too close', 'items_not_allowed': 'inside a keepout', 'off_board': 'not on the board'}
 
 
 def picture(text):

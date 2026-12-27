@@ -84,7 +84,13 @@ def test_only_faults_the_placer_could_cause_count():
 def test_a_part_put_down_beside_the_board_is_a_fault():
     b = kicad_text.Board(board(MCU, two('C1', '100nF', 95, 20, '+3V3', 'GND'), two('C2', '100nF', 90, 20, '+3V3', 'GND'))); f = gate.off_board(b, {'C1', 'U1'})
     assert [x['refs'] for x in f] == [['C1']] and len(gate.off_board(b)) == 2
-    assert review.rows({'faults': f, 'findings': []})[0]['text'] == 'C1: no room on the board, put down beside it'
+    assert review.rows({'faults': f, 'findings': []})[0]['text'] == 'C1: not on the board'
+
+
+def test_between_two_boards_in_one_file_is_not_on_a_board():
+    extra = '(gr_rect (start 40.7 52.5) (end 41.3 53.5) (layer "Edge.Cuts"))\n(gr_rect (start 100 0) (end 180 60) (layer "Edge.Cuts"))\n(gr_circle (center 40 40) (end 45 40) (layer "Edge.Cuts"))\n'
+    b = kicad_text.Board(board(*(two(r, '1k', x, y, 'A', 'B') for r, x, y in (('R1', 20, 20), ('R2', 90, 20), ('R3', 140, 20), ('R4', 40, 40), ('R5', 140, 70), ('R6', 41, 53))), extra=extra))
+    assert [f['refs'][0] for f in gate.off_board(b)] == ['R2', 'R4', 'R5']
 
 
 def test_findings_name_what_is_missed():

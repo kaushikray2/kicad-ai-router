@@ -61,14 +61,26 @@ def faults(report, movable=None):
     return out
 
 
+def on_board(seg, x, y):
+    """Whether a point is inside the outline: it crosses the edge an odd
+    number of times on its way out.  Four ways out, so that a small gap in
+    a hand-drawn edge does not decide; a file may hold several boards."""
+    x += 1.3e-5; y += 1.7e-5; n = [0, 0, 0, 0]           # off the corners
+    for x1, y1, x2, y2 in seg:
+        if (y1 > y) != (y2 > y): n[x1 + (y - y1) * (x2 - x1) / (y2 - y1) > x] += 1
+        if (x1 > x) != (x2 > x): n[2 + (y1 + (x - x1) * (y2 - y1) / (x2 - x1) > y)] += 1
+    return sum(k % 2 for k in n) >= 2
+
+
 def off_board(b, movable=None):
-    """Parts the placer moved that do not lie on the board: it sets those
-    it finds no room for down beside it."""
+    """Parts the placer moved with a pad that is not on the board: it sets
+    those it finds no room for down beside it."""
     seg = outline(b); out = []
     if not seg: return out
-    x0, x1 = min(min(s[0], s[2]) for s in seg), max(max(s[0], s[2]) for s in seg); y0, y1 = min(min(s[1], s[3]) for s in seg), max(max(s[1], s[3]) for s in seg)
-    for r, (a, c, z, d) in sorted(pad_boxes(b).items()):
-        if (movable is None or r in movable) and not (x0 <= (a + z) / 2 <= x1 and y0 <= (c + d) / 2 <= y1): out.append({'kind': 'off_board', 'refs': [r], 'x': (a + z) / 2, 'y': (c + d) / 2, 'text': 'no room on the board'})
+    for f in sorted(b.footprints, key=lambda f: f['ref']):
+        if not f['ref'] or movable is not None and f['ref'] not in movable: continue
+        p = next((p for p in f['pads'] if p['type'] != 'np_thru_hole' and not on_board(seg, p['x'], p['y'])), None)    # its middle may lie over a cutout
+        if p: out.append({'kind': 'off_board', 'refs': [f['ref']], 'x': p['x'], 'y': p['y'], 'text': 'not on the board'})
     return out
 
 
