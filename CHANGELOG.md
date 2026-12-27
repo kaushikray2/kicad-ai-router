@@ -12,8 +12,8 @@ Entries below are in a single descending order, newest first (the pre-version da
 
 ## Unreleased -- engineered nets: pairs and quiet areas in the main pass (2026-12-26)
 
-- A marked pair is routed as a coupled pair whatever its nets are
-  called. The engine knows a pair by names ending in +/- or P/N, so
+- The engine is asked to route a marked pair as a coupled pair whatever
+  its nets are called, once a width could be computed for it. The engine knows a pair by names ending in +/- or P/N, so
   Net-(J5-D+) and Net-(J5-D-) were routed as two separate nets.
 - Quiet areas are kept clear in the main routing pass, not only in the
   finishing and repair steps. Nets with a pad inside an area may leave
