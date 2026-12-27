@@ -151,7 +151,7 @@ def _xnet(c):
 def _spacing(c):
     # 3W: centre lines at least `widths` track widths apart, or an edge gap in mm
     c.text('name'); c.text('kind', among=('clock', 'aggressor')); c.names('nets'); c.names('allow_nets', 0, need=False)
-    c.num('escape_mm', zero=True); w = c.num('widths'); c.num('gap_mm')
+    c.num('escape_mm', zero=True); w = c.num('widths', most=20); c.num('gap_mm', most=20)
     if w is not None and w <= 1:
         c.fail('"widths" is centre to centre, so it must be more than 1 (3 is the 3W rule)')
 

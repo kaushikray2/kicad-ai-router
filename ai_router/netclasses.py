@@ -18,7 +18,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Netclasses in a .kicad_pro, read and written the way both KiCad and the
 engine resolve them.  Shared by the pipeline and the KiCad writer."""
-import json, os, re
+import functools, json, os, re
 
 # KiCad's built-in Default netclass values (what LoadBoard synthesises
 # when a board has no .kicad_pro); used as the clone source for an
@@ -73,6 +73,7 @@ def _nc_open(pro_path, prefix):
     return data, ns
 
 
+@functools.lru_cache(maxsize=200000)
 def _nc_match(pattern, net):
     # KiCad's matcher: a wildcard match, or a regular expression for the whole name
     wild = ''.join('.*' if ch == '*' else '.' if ch == '?' else re.escape(ch) for ch in pattern)

@@ -285,7 +285,9 @@ class Board:
             p = _pt(n); w, h = (_pt(n, 'size') + [0, 0])[:2]
             drill = get(n, 'drill')
             d = [float(v) for v in (drill or [])[1:] if isinstance(v, str) and re.fullmatch(r'[\d.]+', v)]
-            f['pads'].append({'num': n[1], 'type': n[2], 'shape': n[3], 'x': x + p[0] * c + p[1] * s, 'y': y - p[0] * s + p[1] * c,
+            # the copper may sit beside the hole; its offset turns with the pad
+            hx, hy = x + p[0] * c + p[1] * s, y - p[0] * s + p[1] * c; o = _pt(drill or [], 'offset')[:2]; q = math.radians(p[2] if len(p) > 2 else 0.0)
+            f['pads'].append({'num': n[1], 'type': n[2], 'shape': n[3], 'hx': hx, 'hy': hy, 'x': hx + o[0] * math.cos(q) + o[1] * math.sin(q), 'y': hy - o[0] * math.sin(q) + o[1] * math.cos(q),
                               'rot': p[2] if len(p) > 2 else 0.0, 'w': w, 'h': h, 'drill': min(d) if d else None,
                               'net': self._net(n), 'polys': _primitives(n) if n[3] == 'custom' else [], 'layers': (get(n, 'layers') or [])[1:], 'ref': ref, 'uuid': _val(n, 'uuid')})
         return f
@@ -296,7 +298,7 @@ class Board:
             self._vias = []
             for a, b in self.spans('via'):
                 t = parse(self.text, a)[0]; p = _pt(t)
-                self._vias.append({'x': p[0], 'y': p[1], 'd': float(_val(t, 'size') or 0), 'drill': float(_val(t, 'drill') or 0), 'net': self._net(t),
+                self._vias.append({'x': p[0], 'y': p[1], 'd': float(_val(t, 'size') or 0), 'drill': float(_val(t, 'drill') or 0), 'net': self._net(t), 'layers': (get(t, 'layers') or [])[1:],
                                    'span': (a, b), 'keys': {n[0] for n in t if isinstance(n, list) and n}, 'sides': {k: _both(get(t, k)) for k in ('tenting', 'covering', 'plugging')}, 'capping': _val(t, 'capping') == 'yes', 'filling': _val(t, 'filling') == 'yes'})
         return self._vias
 

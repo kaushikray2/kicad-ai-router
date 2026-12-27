@@ -194,3 +194,25 @@ def test_the_router_gets_the_pad_hole_limit_once(tmp_path):
     it = I.Intent(I.validate({'version': 2, 'fab_profile': {'id': 'class2', 'overrides': {'pad_hole_clearance': .5, 'pad_annular': .4}}}))
     W.prepare_route(b, p, it); s = raw(r); assert s.count('AIR-FAB-pad_hole_clearance') == 1 and 'pad_annular' not in s and s.endswith(mine[12:])
     W.prepare_route(b, p, it); assert raw(r) == s
+
+
+def test_the_larger_of_two_spacings_comes_last(tmp_path):
+    """KiCad takes the last rule that matches."""
+    from test_kicad_writer_native import board, line
+    sp = [{'name': 'clk', 'kind': 'clock', 'nets': ['CLK'], 'gap_mm': 1.0}, {'name': 'agg', 'kind': 'aggressor', 'nets': ['A'], 'gap_mm': .3}]
+    for order in (sp, sp[::-1]):
+        w = W.Writer(board(line('CLK', 20) + line('A', 25)), {}, '', I.Intent(I.validate({'version': 2, 'spacing': order}))).run()
+        assert w.dru.index('0.3mm') < w.dru.index('1mm')
+
+
+def test_a_rules_file_in_another_encoding_goes_through(tmp_path):
+    raw = '(version 1)\n# Abst\u00e4nde\n(rule "mine" (constraint track_width (min 0.5mm)))\n'.encode('cp1252')
+    p = tmp_path / 'b.kicad_dru'; p.write_bytes(raw); W._put(str(p), W._read(str(p)))
+    assert p.read_bytes() == raw
+
+
+def test_a_net_in_two_length_groups_is_pointed_out():
+    from test_kicad_writer_native import board, line
+    g = [{'name': n, 'nets': ['A', o], 'tolerance_mm': 1} for n, o in (('one', 'B'), ('two', 'C'))]
+    w = W.Writer(board(line('A', 20) + line('B', 25) + line('C', 30)), {}, '', I.Intent(I.validate({'version': 2, 'rf': {'length_groups': g}}))).run()
+    assert any('A is also in one' in n for n in w.notes)

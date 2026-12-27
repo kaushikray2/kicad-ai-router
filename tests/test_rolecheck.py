@@ -133,6 +133,42 @@ def test_an_older_file_with_numbered_nets_reads_the_same():
 
 def test_a_huge_gap_does_not_hang():
     import time
-    t = time.time(); assert status({'spacing': [{'name': 'c', 'kind': 'clock', 'nets': ['CLK'], 'gap_mm': 1000}]}, line('CLK', 20) + line('A', 25))[0] == 'FAIL'
+    t = time.time(); assert status({'spacing': [{'name': 'c', 'kind': 'clock', 'nets': ['CLK'], 'gap_mm': 20}]}, line('CLK', 20) + line('A', 25))[0] == 'FAIL'
     assert time.time() - t < 5
-    with pytest.raises(I.IntentError, match='at most 1000'): I.validate({'version': 2, 'spacing': [{'name': 'c', 'kind': 'clock', 'nets': ['CLK'], 'gap_mm': 1001}]})
+    with pytest.raises(I.IntentError, match='at most 20'): I.validate({'version': 2, 'spacing': [{'name': 'c', 'kind': 'clock', 'nets': ['CLK'], 'gap_mm': 20.1}]})
+
+
+def _area(net, x, y, attr=''):
+    return '(zone (net "%s") (net_name "%s") (layer "F.Cu") (uuid "00000000-0000-4000-8000-000000000001") %s (polygon (pts (xy %g %g) (xy %g %g) (xy %g %g))))' % (net, net, attr, x, y - 1, x + 1, y, x, y + 1)
+
+
+HALF = series[:2] + [seg('B', 21, 20, 22, 20), smd('U9', 30, 20, 'B')]
+
+
+@pytest.mark.parametrize('more,want', [([], 'OPEN'), ([_area('B', 21, 20, '(attr (teardrop (type padvia)))')], 'OPEN'), ([_area('B', 21, 20)], 'WARN'), ([seg('B', 22, 20, 30, 20)], 'PASS'), ([seg('B', 22, 20, 30, 20), _area('B', 21, 20)], 'PASS')])
+def test_only_a_joined_net_counts_as_routed(more, want):
+    assert status(X, HALF + more)[0] == want
+
+
+@pytest.mark.parametrize('first,want', [('"F.Cu" "In1.Cu"', 'OPEN'), ('"F.Cu" "B.Cu"', 'PASS')])
+def test_a_blind_via_joins_only_its_own_layers(first, want):
+    via_at = lambda x, l: via('B', x, 20).replace('"F.Cu" "B.Cu"', l)
+    assert first in via_at(23, first)
+    assert status(X, HALF + [seg('B', 22, 20, 23, 20), via_at(23, first), seg('B', 23, 20, 27, 20, layer='B.Cu'), via('B', 27, 20), seg('B', 27, 20, 30, 20)])[0] == want
+
+
+def test_vias_that_touch_are_joined():
+    stack = [via('B', 23, 20).replace('"F.Cu" "B.Cu"', '"F.Cu" "In1.Cu"'), via('B', 23.3, 20).replace('"F.Cu" "B.Cu"', '"In1.Cu" "B.Cu"')]
+    assert status(X, HALF + [seg('B', 22, 20, 23, 20)] + stack + [seg('B', 23.3, 20, 27, 20, layer='B.Cu'), via('B', 27, 20), seg('B', 27, 20, 30, 20)])[0] == 'PASS'
+
+
+def test_a_pad_beside_its_hole():
+    """KiCad's pad offset moves the copper, not the hole."""
+    b = K.Board(board([smd('U1', 20, 20, 'A').replace('(net "A")', '(drill (offset 0.4 0)) (net "A")', 1)])); p = b.pads_of('A')[0]
+    assert (p['x'] - p['hx'], p['y'] - p['hy']) == pytest.approx((.4, 0))
+
+
+def test_many_pieces_are_quick():
+    import time
+    t = time.time(); status(X, HALF + [seg('B', 1 + (i % 100) * .55, 30 + (i // 100) * .5, 1.2 + (i % 100) * .55, 30 + (i // 100) * .5) for i in range(3000)])
+    assert time.time() - t < 5

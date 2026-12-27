@@ -54,7 +54,7 @@ Only the gate's result matters.
 5. **Checks** before routing: fab limits, stackup, courtyards, custom rules, ERC when there is a schematic, and the engine's own checks when it is on this computer.
 6. **Write:** saves `<board>.ai-router-intent.json` and writes a copy of the board, project and rules in `<board>-constrained/`, where KiCad's own DRC checks the limits. Your own board is not changed. If you changed the copy since, the wizard asks before writing again and puts your files in a folder beside it.
 
-The limits add to the ones your project has: an error KiCad gives for your board stays an error in the copy. Two things to know: clock spacing is checked between tracks only, not to vias or pads, and KiCad rules do not tell apart net names that differ only in upper and lower case (the wizard's result points these out).
+The limits add to the ones your project has: an error KiCad gives for your board stays an error in the copy. The one exception is a differential pair you ask an impedance for: between its two halves KiCad uses the gap worked out for it, even if your netclass asks for more. Two things to know: clock spacing is checked between tracks only, not to vias or pads, and KiCad rules do not tell apart net names that differ only in upper and lower case (the wizard's result points these out).
 
 Old `.ai-router-markings.json` files are still read. Length matches, switching loops, thermal pads and test points are checked and reported; the router does not yet build them.
 

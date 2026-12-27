@@ -75,12 +75,12 @@ def _swap(text, old, new):
 
 
 def _read(p):
-    with open(p, encoding='utf-8', newline='') as f:
+    with open(p, encoding='utf-8', errors='surrogateescape', newline='') as f:
         return f.read()
 
 
 def _write(p, s):
-    with open(p, 'w', encoding='utf-8', newline='') as f:
+    with open(p, 'w', encoding='utf-8', errors='surrogateescape', newline='') as f:
         f.write(s)
 
 
@@ -155,14 +155,24 @@ def simplify(dru, ns, nc, nets=(), least=0.0):
     the classes they name.  nets: every net of the board; least: the
     board's minimum clearance.
 
+    The intent's tuning profiles are for KiCad's own checks: the engine takes
+    a profile's width right up to the pads (SK21's 2.84 mm pair: 104 of 106
+    connections and no end after 12 minutes), while the rule for the same
+    width lets it narrow there (all of them, 48 s).
+
     A spacing becomes a clearance by netclass, which the engine searches
     fast.  Such a rule replaces the clearance the two nets have, so it is
     never less than `least` and leaves out nets that need more.  Where a
     rule of the user compares a net's class name the net names stay."""
-    out, last, gaps = [], 0, []
+    out, last, gaps, has = [], 0, [], {}
+    for c in ns['classes']:
+        if str(c.get('tuning_profile') or '').startswith('AIR-'): c['tuning_profile'] = ''
+    def clearance(n):
+        if n not in has: has[n] = float(nc._nc_effective(ns, n).get('clearance') or 0)
+        return has[n]
     def more_than(gap):
         if not any(float(c.get('clearance') or 0) > gap for c in ns['classes']): return []
-        return [n for n in nets if n and float(nc._nc_effective(ns, n).get('clearance') or 0) > gap]
+        return [n for n in nets if n and clearance(n) > gap]
     for m in _RULE.finditer(dru):
         if m.start() < last: continue
         end = _span(dru, m.start()); rule = dru[m.start():end]; new = rule
@@ -173,9 +183,10 @@ def simplify(dru, ns, nc, nets=(), least=0.0):
             who = re.search(r"\((?:A\.NetName == '[^']*'(?: \|\| )?)+\)", rule); g = re.search(r'\(constraint physical_clearance \(min ([\d.]+)mm\)\)', rule)
             if who and g:
                 gap = max(float(g.group(1)), least)
-                k = len(gaps) + 1; allow = re.findall(r" && B\.NetName != '([^']*)'", rule); mine = re.findall(r"== '([^']*)'", who.group(0))
-                allow = list(dict.fromkeys(allow + sorted(n for n in more_than(gap) if n not in mine)))
-                gaps.append((mine, allow))
+                allow = re.findall(r" && B\.NetName != '([^']*)'", rule); mine = re.findall(r"== '([^']*)'", who.group(0))
+                allow = list(dict.fromkeys(allow + sorted(more_than(gap)))); mine = [n for n in mine if clearance(n) <= gap]
+                if not mine: out.append(dru[last:m.start()]); last = end; continue
+                gaps.append((mine, allow)); k = len(gaps)
                 new = rule.replace(who.group(0), "A.hasNetclass('%s%dA')" % (GAP, k)).replace(g.group(0), '(constraint clearance (min %gmm))' % gap).replace(' && A.NetName != B.NetName', '')
                 new = re.sub(r" && B\.NetName != '[^']*'", '', new).replace("B.Type == 'Track'", "B.Type == 'Track'" + (" && !B.hasNetclass('%s%dB')" % (GAP, k) if allow else ''), 1)
         out += [dru[last:m.start()], new]; last = end

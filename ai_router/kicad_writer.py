@@ -87,7 +87,7 @@ class Writer:
     def __init__(self, board_text, project, dru_text, intent):
         self.text, self.pro, self.dru = board_text, copy.deepcopy(project) if isinstance(project, dict) else {}, dru_text or ''
         self.it = intent
-        self.done, self.skipped, self.notes, self.rules = [], [], [], []
+        self.done, self.skipped, self.notes, self.rules, self.ranks = [], [], [], [], {}
         self.written = dict((intent.data.get('written') or {}))
         self.edits, self.zones, self.groups = [], [], []
 
@@ -95,13 +95,15 @@ class Writer:
 
     def ok(self, what, how): self.done.append({'what': what, 'how': how})
 
-    def rule(self, name, constraint, condition=None, layer=None, severity=None):
+    def rule(self, name, constraint, condition=None, layer=None, severity=None, rank=0):
+        """rank: KiCad takes the last rule that matches, so of two rules
+        that can meet on the same items the stricter has the higher one."""
         s = '(rule %s' % K.quote(OWN + _clean(name))
         if severity: s += '\n  (severity %s)' % severity
         if layer: s += '\n  (layer %s)' % K.quote(layer)
         for c in [constraint] if isinstance(constraint, str) else constraint: s += '\n  (constraint %s)' % c
         if condition: s += '\n  (condition %s)' % K.quote(condition)
-        self.rules.append(s + ')\n')
+        self.rules.append(s + ')\n'); self.ranks[s + ')\n'] = rank
 
     # -------------------------------------------------- take ours out
     def strip(self):
@@ -328,6 +330,9 @@ class Writer:
         used.add(tag)
         self._profile(OWN + tag, kind, ohm, rows, self._timed(nets))
         _c, w, g, _e = rows[0]
+        if kind:
+            wide = max([float(_nc_effective(self._classes('new'), n).get('clearance') or 0) for n in nets])
+            if wide > g + 1e-6: self.notes.append('%s: between the two halves KiCad now uses the pair\'s gap of %s mm, not the netclass clearance of %s mm' % (what, _n(g), _n(wide)))
         def change(v):
             v['track_width'] = round(w, 4); v['tuning_profile'] = OWN + tag
             if kind: v['diff_pair_width'] = round(w, 4); v['diff_pair_gap'] = round(g, 4)
@@ -347,12 +352,15 @@ class Writer:
 
     def lengths(self):
         pairs = {p['name']: p['nets'] for p in self.v1.get('differential') or []}
-        xn = {x['name']: x['nets'] for x in self.it.get('xnets')}
+        xn = {x['name']: x['nets'] for x in self.it.get('xnets')}; grouped = {}
         for g in self.it.get('rf').get('length_groups') or []:
             what = 'length group %s' % g['name']; nets = g.get('nets') or pairs.get(g.get('pair')) or []
             if set(nets) & (set(xn) | {n for v in xn.values() for n in v}): self.skip(what, 'it matches extended nets; KiCad measures each net alone, so the plugin checks it'); continue
             nets = self.usable(what, nets)
             if len(nets) < 2: continue
+            for n in nets:
+                if n in grouped: self.notes.append('%s: %s is also in %s; KiCad checks a net in one group only, the report checks both' % (what, n, grouped[n]))
+                else: grouped[n] = g['name']
             ps = _by_delay(g); tol = g['tolerance_ps'] if ps else g['tolerance_mm']; u = 'ps' if ps else 'mm'
             if g['target_mode'] == 'longest' and not ps and g.get('tolerance_ps') is not None: self.notes.append('%s: KiCad checks the %s mm; the report also checks the %s ps' % (what, _n(tol), _n(g['tolerance_ps'])))
             if ps:
@@ -409,7 +417,7 @@ class Writer:
             name = 'QUIET-%d' % (i + 1)
             for k, r in enumerate(boxes): self.area(name, r, k)
             self.rule(name, 'disallow track via', "A.intersectsArea('%s')" % (OWN + name) + ''.join(" && A.NetName != '%s'" % n for n in allow),
-                      severity=None if e.get('materialise') else 'warning')
+                      severity=None if e.get('materialise') else 'warning', rank=1 if e.get('materialise') else 0)
             self.ok(what, '%d areas, %s' % (len(boxes), 'an error' if e.get('materialise') else 'a warning'))
 
     def spacing(self):
@@ -430,14 +438,14 @@ class Writer:
                 # the other half of a pair runs at the pair's own gap
                 self.rule('GAP-%s%s' % (e['name'], '-%d' % (k + 1) if k else ''), 'physical_clearance (min %smm)' % _n(g),
                           "A.Type == 'Track' && B.Type == 'Track' && A.NetName != B.NetName && %s" % _is(members)
-                          + ''.join(" && B.NetName != '%s'" % n for n in dict.fromkeys(allow + [mate]) if _safe(n)), severity='warning')
+                          + ''.join(" && B.NetName != '%s'" % n for n in dict.fromkeys(allow + [mate]) if _safe(n)), severity='warning', rank=g)
             self.ok(what, ', '.join('%s mm track to track' % _n(g) for g in sorted({g for g, _m in gaps})) or 'already met by the netclass')
 
     def kelvin(self):
         for e in self.it.get('kelvin'):
             what = 'sense net %s' % e['name']; nets = self.usable(what, e['sense_nets'])
             if nets and e.get('max_vias') is not None:
-                for n in nets: self.rule('KELVIN-%s-%s' % (e['name'], n), 'via_count (max %d)' % e['max_vias'], _is([n]))
+                for n in nets: self.rule('KELVIN-%s-%s' % (e['name'], n), 'via_count (max %d)' % e['max_vias'], _is([n]), rank=-e['max_vias'])
                 self.ok(what, 'at most %d vias' % e['max_vias'])
             elif nets: self.notes.append('%s: where it taps the pad is checked by the plugin' % what)
 
@@ -534,7 +542,7 @@ class Writer:
             what = 'separation %d' % (i + 1); a, b = self._refs(what, e['a'], True), self._refs(what, e['b'], True)
             if not a or not b: continue
             self._component_class('SEP-%dA' % (i + 1), a); self._component_class('SEP-%dB' % (i + 1), b)
-            self.rule('SEP-%d' % (i + 1), 'courtyard_clearance (min %smm)' % _n(e['mm']), "A.hasComponentClass('%sSEP-%dA') && B.hasComponentClass('%sSEP-%dB')" % (OWN, i + 1, OWN, i + 1))
+            self.rule('SEP-%d' % (i + 1), 'courtyard_clearance (min %smm)' % _n(e['mm']), "A.hasComponentClass('%sSEP-%dA') && B.hasComponentClass('%sSEP-%dB')" % (OWN, i + 1, OWN, i + 1), rank=e['mm'])
             self.ok(what, '%s mm between courtyards' % _n(e['mm']))
             for r in a + b:
                 if not self.refs[r]['courtyard']: self.notes.append('%s: %s has no courtyard, so KiCad cannot check it' % (what, r))
@@ -567,7 +575,7 @@ class Writer:
         self.text = K.replace_spans(self.text, [(a, b, new.replace('\r\n', '\n').replace('\n', nl)) for a, b, new in self.edits])
         if self.rules:
             nl = '\r\n' if '\r\n' in self.dru else '\n'
-            block = '%s\n%s%s\n' % (BEGIN, ''.join(self.rules), END)
+            block = '%s\n%s%s\n' % (BEGIN, ''.join(sorted(self.rules, key=self.ranks.get)), END)
             m = re.search(r'\(\s*version\s+\d+\s*\)[^\S\n]*\r?\n?', self.dru)
             if m: at = m.end(); head = self.dru[:at] + ('' if self.dru[:at].endswith('\n') else nl); tail = self.dru[at:]
             else: head, tail = '(version 1)' + nl, self.dru
@@ -604,11 +612,12 @@ def protection_text(kind):
 
 
 def _read(p):
-    with open(p, encoding='utf-8', newline='') as f: return f.read()
+    # KiCad also reads a rules file in another encoding; its bytes go through as they are
+    with open(p, encoding='utf-8', errors='surrogateescape', newline='') as f: return f.read()
 
 
 def _put(p, s):
-    with open(p + '.tmp', 'w', encoding='utf-8', newline='') as f: f.write(s)
+    with open(p + '.tmp', 'w', encoding='utf-8', errors='surrogateescape', newline='') as f: f.write(s)
     os.replace(p + '.tmp', p)
 
 

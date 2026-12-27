@@ -224,3 +224,17 @@ def test_the_engines_spacing_never_lowers_what_a_net_needs():
 
 def test_net_names_of_old_and_new_files():
     assert V.net_names('(net 0 "") (net 3 "A") (pad (net 3 "A")) (segment (net 3)) (via (net "B\\"c"))') == ['A', 'B"c']
+
+
+def test_the_engine_gets_the_width_by_rule_not_by_our_profile():
+    from ai_router import netclasses as nc
+    ns = _ns(); ns['classes'][0]['tuning_profile'] = 'mine'; ns['classes'].append({'name': 'P', 'clearance': .2, 'priority': 1, 'tuning_profile': 'AIR-DIFF-90R'})
+    V.simplify('(version 1)\n(rule "AIR-FLOOR-DIFF-90R" (constraint track_width (min 0.2mm)))\n', ns, nc)
+    assert [c.get('tuning_profile') for c in ns['classes'] if c['name'] in ('Default', 'P')] == ['mine', '']
+
+
+def test_a_net_that_needs_more_itself_gets_no_smaller_spacing():
+    from ai_router import netclasses as nc
+    ns = _ns(); ns['classes'][0]['clearance'] = 5.0
+    for c in ns['classes']: c['clearance'] = 5.0
+    dru, n = V.simplify(GAPS, ns, nc, ['CK1', 'CK2', 'G', 'X']); assert n == 0 and 'AIR-GAP' not in dru

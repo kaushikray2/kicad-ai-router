@@ -2762,7 +2762,7 @@ class Pipeline:
             self._sidecars(inp)
             dru = os.path.splitext(inp)[0] + '.kicad_dru'; ours = False
             if getattr(self, '_intent', None) is not None and os.path.exists(dru):
-                with open(dru, encoding='utf-8') as f: ours = _engineview.rules_of_intent(f.read())
+                with open(dru, encoding='utf-8', errors='surrogateescape') as f: ours = _engineview.rules_of_intent(f.read())
             if not (pairs or kos or ours):
                 return inp, None
             view = _engineview.prepare(inp, os.path.splitext(outp)[0] + '.engine.kicad_pcb', pairs, kos)
@@ -2777,11 +2777,11 @@ class Pipeline:
             by_class = 0
             if ours:
                 vs = os.path.splitext(view.path)[0]; data, ns = _nc_open(vs + '.kicad_pro', '\0')
-                with open(vs + '.kicad_dru', encoding='utf-8') as f: text = f.read()
+                with open(vs + '.kicad_dru', encoding='utf-8', errors='surrogateescape') as f: text = f.read()
                 with open(view.path, encoding='utf-8') as f: nets = _engineview.net_names(f.read())
                 least = _fabs.board_min(((data.get('board') or {}).get('design_settings') or {}).get('rules'), 'min_clearance')
                 text, by_class = _engineview.simplify(text, ns, _netclasses, nets, least)
-                with open(vs + '.kicad_dru', 'w', encoding='utf-8') as f: f.write(text)
+                with open(vs + '.kicad_dru', 'w', encoding='utf-8', errors='surrogateescape') as f: f.write(text)
                 _nc_save(vs + '.kicad_pro', data)
         except Exception as e:
             self.log('Marked pairs and quiet areas could not be given to the engine (%s): routing without them' % e)
@@ -2873,8 +2873,10 @@ class Pipeline:
             # (the orchestrator absorbs a failed pass into a
             # best-so-far run; that run is host-timing-dependent).
             self._mark_nondeterministic('engine_pass_timeout')
+            self._note_memory(engine_run.memory_state(self.cfg, None, _t0))
             raise
         if not os.path.exists(outp):
+            self._note_memory(engine_run.memory_state(self.cfg, None, _t0))  # an engine that failed was running too
             _err = engine_run.engine_error(p.returncode, None, oom_baseline=_oom_base)
             if _err:
                 if p.returncode == -9 and oom_probe.oom_confirmed(_oom_base):
@@ -2931,7 +2933,7 @@ class Pipeline:
         # first and raised afterwards, so the failed board became
         # current, overwrote a prior valid last_route, and could
         # be delivered by the orchestrator's best-is-None path.
-        _mem = self._note_memory(engine_run.memory_state(self.cfg, rj.get('kb_used'), _t0))  # an engine that failed was running too
+        _mem = self._note_memory(engine_run.memory_state(self.cfg, rj.get('kb_used'), _t0))
         _err = engine_run.engine_error(p.returncode, rj, oom_baseline=_oom_base)
         if _err:
             if (p.returncode == -9 or rj.get('exit_code') == -9) and oom_probe.oom_confirmed(_oom_base):
