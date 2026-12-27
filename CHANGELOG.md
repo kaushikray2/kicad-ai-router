@@ -10,6 +10,26 @@ open-schematics) are named as published by their authors.
 
 Entries below are in a single descending order, newest first (the pre-version dated records from 2026-11-21 close the file).  The README-style sections that used to sit here (Install / Use / Modes / Honest limits) moved to the README appendix on 2026-11-25 (#149 D10).
 
+## Unreleased -- engineered nets: the report measures the copper (2026-12-26)
+
+Found by routing four marked dev boards.
+
+- The report showed the planned width as "routed". It now gives the
+  widths and impedance of the copper on the board, and an impedance net
+  whose copper could not be read is a warning, not a pass.
+- An impedance net marked without a frequency skipped every check and
+  passed. The checks that need no frequency (impedance, width, ground
+  reference) now run, and the report says which were skipped. A net
+  above 6 GHz, which is not checked, is a warning.
+- A differential pair passed once its widths were in the netclass, even
+  when it was routed as two thin separate tracks. The gap and width are
+  now measured along the pair: less than half its length inside +/-10%
+  of the target fails, less than 90% warns.
+- A planned width below the board's minimum, or much wider than the
+  net's pads, is said in the log and the report.
+- A power rail with unknown loads is reported as not sized, with the
+  parts whose current is missing; unmarked rails are no longer listed.
+
 ## Unreleased -- engineered nets: smaller findings (2026-12-26)
 
 refs #326.

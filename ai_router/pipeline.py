@@ -1236,6 +1236,22 @@ class Pipeline:
                 rec['warning'] = 'no layer produced a solvable pair geometry'
             dsized[pname] = rec
             state['diff'][pname] = rec
+        floor = su.get('min_track_width_mm') or 0.0
+        for what, rec, names in ([(n, r, [n]) for n, r in sized.items()]
+                                 + [(p, r, r['nets']) for p, r in dsized.items()]):
+            w = rec.get('width_mm')
+            pads = [x for x in (((su.get('nets') or {}).get(n) or {}).get('min_pad_mm') for n in names) if x]
+            if not w:
+                continue
+            if w < floor - 1e-6:
+                rec['floor_mm'] = round(floor, 4)
+                rec['width_note'] = ('needs %.3f mm, below the board minimum track width of %.3f mm: '
+                                     'it is routed at the minimum' % (w, floor))
+            elif pads and w > 1.5 * min(pads):
+                rec['width_note'] = ('needs %.2f mm, much wider than its smallest pad (%.2f mm): '
+                                     'hard to route on this stackup' % (w, min(pads)))
+            if rec.get('width_note'):
+                self.log('Engineered nets: %s %s' % (what, rec['width_note']))
         applied = self._eng_patch_pro(sized, su)
         dapplied = self._eng_patch_pro_diff(dsized, su) if dsized else {}
         su2 = self._worker('stackup', '--board', self.base, '--nets', ','.join(all_marked))
@@ -1446,7 +1462,7 @@ class Pipeline:
                 self.log('HV spacing for %s (%.3f mm) is NOT in force on %s -- '
                          'another netclass overrides it' % (name, v['clearance_mm'], bad))
 
-    def _eng_diff_layer(self, pair, cu, ncu):
+    def _eng_diff_model(self, pair, cu):
         # #67 Step 3: edge-coupled pair geometry for one layer.  Surface
         # layers use tlcalc's IPC-2141A / AN-905 differential microstrip
         # form, inner layers the Cohn differential stripline; the
@@ -1489,7 +1505,14 @@ class Pipeline:
             model = 'diff_stripline'
         else:
             return {'error': 'unknown layer class %r' % (cls,)}
-        r = _tlcalc.solve_diff_geometry(diff_of, single_of, pair['zdiff_ohm'],
+        return {'diff_of': diff_of, 'single_of': single_of, 'model': model, 'flags': flags}
+
+    def _eng_diff_layer(self, pair, cu, ncu):
+        m = self._eng_diff_model(pair, cu)
+        if m.get('error'):
+            return m
+        model, flags = m['model'], m['flags']
+        r = _tlcalc.solve_diff_geometry(m['diff_of'], m['single_of'], pair['zdiff_ohm'],
                                         gap_mm=pair.get('gap_mm'),
                                         width_mm=pair.get('width_mm'))
         if 'error' in r:
@@ -1528,12 +1551,15 @@ class Pipeline:
     _BAND_MID_HZ = {'SUB': 5e8, 'MID': 2e9, 'HIGH': 4.5e9}
     _BAND_CEILING_MM = {'SUB': 2.54, 'MID': 2.54, 'HIGH': 1.5}
 
-    def _eng_rf_spec(self, board):
+    def _eng_rf_spec(self, board, unrated=False):
         """Build the rfgeom spec + rfcheck contexts for every marked net
         from the markings state and a fresh stackup read of `board`.
         Returns (spec, ctxs).  The reference map mirrors the adjacency
         logic of engineered_report; h is the dielectric thickness
-        between the routed layer and that reference."""
+        between the routed layer and that reference.
+        unrated=True also takes nets marked without a frequency, for the
+        checks that need none (the report); the treatments leave those
+        nets alone."""
         eng = self._eng
         entries = eng.get('entries') or {}
         su = self._worker('stackup', '--board', board,
@@ -1593,7 +1619,7 @@ class Pipeline:
                                    for (a, h) in cand if h
                                    and (by_name[a].get('pour_nets') or [])]
             band = _tlcalc.band_of(entry.get('freq_hz') or 0)
-            if band not in self._BAND_TOP_HZ:
+            if band not in self._BAND_TOP_HZ and not (unrated and band is None):
                 # #145 (B20 row 5): tlcalc's band contract says
                 # callers must REFUSE above 6 GHz (and for unknown
                 # bands) -- the old .get(band, 3e9) silently sized
@@ -1606,12 +1632,12 @@ class Pipeline:
             prim = (sized.get('per_layer') or {}).get(sized.get('primary_layer') or '') or {}
             eps_eff = prim.get('eps_eff')
             f_top = self._BAND_TOP_HZ.get(band, 3e9)
-            lam_top = _tlcalc.lambda_g_mm(eps_eff, f_top) if eps_eff else None
+            lam_top = _tlcalc.lambda_g_mm(eps_eff, f_top) if eps_eff and band else None
             lam_f = _tlcalc.lambda_g_mm(eps_eff, entry['freq_hz']) if eps_eff and entry.get('freq_hz') else None
-            ceiling = self._BAND_CEILING_MM.get(band, 2.54)
+            ceiling = self._BAND_CEILING_MM.get(band)
             pi = entry.get('pi') or {}
             pi_refs = list(pi.get('radio') or []) + list(pi.get('antenna') or [])
-            spec['nets'][net] = {'gnd_net': gnd, 'ceiling_mm': ceiling,
+            spec['nets'][net] = {'gnd_net': gnd, 'ceiling_mm': ceiling or 2.54,
                                  'refs': refs, 'pi_refs': pi_refs}
             layer_z0 = {}
             # #237: every copper layer in the stackup, not only
@@ -1632,7 +1658,9 @@ class Pipeline:
                 'band': band, 'freq_hz': entry.get('freq_hz'),
                 'stub_limit_mm': (lam_top / 20.0) if lam_top else None,
                 'return_ceiling_mm': ceiling,
-                'width_mm': sized.get('width_mm'),
+                # the width it can be routed at: the board minimum when
+                # the solved one is below it (GATE-13 judges the ohms)
+                'width_mm': sized.get('floor_mm') or sized.get('width_mm'),
                 'w_over_lambda_g': (round(sized['width_mm'] / lam_f, 4)
                                     if lam_f and sized.get('width_mm') else None),
                 'est_loss_db': (round(prim['loss_db_per_mm'] * (info.get('length_mm') or 0.0), 3)
@@ -2719,10 +2747,11 @@ class Pipeline:
             return rep
         all_marked = nets + [l for r in (eng.get('diff') or {}).values()
                              for l in r['nets'] if l not in nets]
-        checks = {}
+        checks, checks_refused = {}, {}
         if _rfcheck is not None and (eng.get('entries') or {}):
             try:
-                spec, ctxs = self._eng_rf_spec(final_board)
+                spec, ctxs = self._eng_rf_spec(final_board, unrated=True)
+                checks_refused = spec.get('refused') or {}
                 sp = os.path.join(self.workdir, 'rfgeom_spec.json')
                 with open(sp, 'w') as fh:
                     json.dump(spec, fh)
@@ -2764,7 +2793,10 @@ class Pipeline:
                  'dk_basis': sized.get('dk_basis'),
                  'primary_layer': sized.get('primary_layer'),
                  'computed_width_mm': sized.get('width_mm'),
+                 # the netclass width, i.e. the plan; the copper is
+                 # in routed_widths_mm
                  'applied_width_mm': sized.get('applied_width_mm'),
+                 'routed_widths_mm': _rfcheck.widths_by_layer(info.get('segments')) if _rfcheck else None,
                  'width_verified': sized.get('width_verified'),
                  'in_range': ((sized.get('per_layer') or {}).get(sized.get('primary_layer') or '') or {}).get('in_range'),
                  'per_layer': sized.get('per_layer'),
@@ -2773,6 +2805,17 @@ class Pipeline:
                  'routed_length_mm': round(info.get('length_mm') or 0.0, 2),
                  'reference_plane': ref,
                  'warnings': []}
+            zr = []
+            for lname, ws in (e['routed_widths_mm'] or {}).items():
+                m = (self._eng_layer_model((eng.get('entries') or {})[net], by_name[lname], len(copper))
+                     if lname in by_name and net in (eng.get('entries') or {}) else {})
+                for w in ws:
+                    try: zr.append(m['fn'](w).z0)
+                    except Exception: pass
+            if zr:
+                e['routed_z0_ohm'] = [round(min(zr), 1), round(max(zr), 1)]
+            if sized.get('width_note'):
+                e['warnings'].append(sized['width_note'])
             if sized.get('warning'):
                 e['warnings'].append(sized['warning'])
             if e['in_range'] is False:
@@ -2790,6 +2833,10 @@ class Pipeline:
                     'loss_db_per_mm': prim.get('loss_db_per_mm'),
                     'est_feed_loss_db': (round(prim['loss_db_per_mm'] * (info.get('length_mm') or 0.0), 3)
                                          if prim.get('loss_db_per_mm') is not None else None)}
+            if net not in checks:
+                # no measurement is not a pass
+                e['not_checked'] = str(checks_refused.get(net) or checks.get('error')
+                                       or 'the routed copper could not be read')
             if isinstance(checks, dict) and net in checks:
                 e['checks'] = checks[net]
                 e['check_summary'] = {
@@ -2800,8 +2847,19 @@ class Pipeline:
         for pname, rec in (eng.get('diff') or {}).items():
             lens = {leg: round(((su.get('nets') or {}).get(leg) or {}).get('length_mm') or 0.0, 2)
                     for leg in rec['nets']}
+            pair = (eng.get('diff_entries') or {}).get(pname) or {}
+            zd = {}
+            for lname, cu in by_name.items():
+                m = self._eng_diff_model(pair, cu)
+                if m.get('diff_of'):
+                    zd[lname] = (lambda w, g, f=m['diff_of']: f(w, g))
+            legs = [((su.get('nets') or {}).get(leg) or {}).get('segments') for leg in rec['nets']]
+            routed = (_rfcheck.measure_pair(legs[0], legs[1], zd, rec['target_zdiff'],
+                                            _markings.DEFAULT_TOL_PCT)
+                      if _rfcheck is not None and len(legs) == 2 and rec.get('target_zdiff') else None)
             diffs.append({
                 'name': pname, 'nets': rec['nets'],
+                'routed': routed, 'width_note': rec.get('width_note'),
                 'target_zdiff_ohm': rec.get('target_zdiff'),
                 'primary_layer': rec.get('primary_layer'),
                 'per_layer': rec.get('per_layer'),

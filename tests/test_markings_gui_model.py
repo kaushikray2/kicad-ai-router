@@ -194,6 +194,7 @@ def test_summarize_report_rules():
                                        'detail': 'routed 41 ohm vs 50', 'at': [10.0, 20.0]}]}},
            'differential': [{'name': 'CLK', 'verified': True, 'applied_width_mm': 0.2,
                              'applied_gap_mm': 0.15, 'primary_layer': 'F.Cu',
+                             'routed': {'length_mm': 44.1, 'in_band_mm': 42.0, 'widths_mm': [0.2], 'band_ohm': [90.0, 110.0], 'zdiff_min': 98.0, 'zdiff_max': 130.0},
                              'leg_lengths_mm': {'CLK_P': 22.0, 'CLK_N': 22.1}, 'skew_mm': 0.1}],
            'length_groups': {'groups': [{'name': 'L', 'members': {
                'LEN_A': {'within_tolerance': False, 'delta_mm': 8.0},

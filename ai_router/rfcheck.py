@@ -267,7 +267,83 @@ def _f(rule, severity, detail, at=None):
     return d
 
 
+def widths_by_layer(segments):
+    """{layer: {width: mm}} of the copper that is there."""
+    out = {}
+    for (layer, x1, y1, x2, y2, w) in segments or []:
+        d = out.setdefault(layer, {})
+        w = round(w, 4)
+        d[w] = round(d.get(w, 0.0) + math.hypot(x2 - x1, y2 - y1), 3)
+    return out
+
+
+def _pt_seg_mm(px, py, x1, y1, x2, y2):
+    dx, dy = x2 - x1, y2 - y1
+    L = dx * dx + dy * dy
+    t = 0.0 if L <= 0 else max(0.0, min(1.0, ((px - x1) * dx + (py - y1) * dy) / L))
+    return math.hypot(px - x1 - t * dx, py - y1 - t * dy)
+
+
+def measure_pair(segs_a, segs_b, zdiff_on, target, tol_pct, step=0.1):
+    """Differential impedance along the copper of a routed pair.
+
+    Both legs are walked in steps; at each step the gap to the other
+    leg on the same layer and the leg's own width go into the layer's
+    own model, zdiff_on[layer](w, gap).  Where the other leg is far off
+    or on another layer the model gives twice the single line, which is
+    what an uncoupled pair is.  Returns lengths in and out of the
+    tolerance band, not a pass."""
+    lo, hi = target * (1 - tol_pct / 100.0), target * (1 + tol_pct / 100.0)
+    total = inside = unknown = unproven = 0.0
+    zs, ws, worst = [], set(), None
+    for mine, other in ((segs_a, segs_b), (segs_b, segs_a)):
+        for (layer, x1, y1, x2, y2, w) in mine or []:
+            L = math.hypot(x2 - x1, y2 - y1)
+            if L <= 0:
+                continue
+            ws.add(round(w, 4))
+            near = [s for s in other or [] if s[0] == layer]
+            n = max(1, int(math.ceil(L / step)))
+            for k in range(n):
+                f = (k + 0.5) / n
+                x, y = x1 + f * (x2 - x1), y1 + f * (y2 - y1)
+                gap = min([_pt_seg_mm(x, y, *s[1:5]) - (s[5] + w) / 2.0 for s in near] or [1e3])
+                total += L / n
+                try:
+                    res = zdiff_on[layer](w, max(gap, 0.01))
+                    z = getattr(res, 'zdiff', res)
+                except Exception:
+                    unknown += L / n
+                    continue
+                zs.append(z)
+                if lo - 1e-9 <= z <= hi + 1e-9:
+                    inside += L / n
+                    if not getattr(res, 'in_range', True):
+                        unproven += L / n   # in band by a model used outside its range
+                elif worst is None or abs(z - target) > abs(worst[0] - target):
+                    worst = (z, x, y, w, gap)
+    return {'length_mm': round(total, 2), 'in_band_mm': round(inside, 2),
+            'unknown_mm': round(unknown, 2), 'unproven_mm': round(unproven, 2),
+            'zdiff_min': round(min(zs), 1) if zs else None,
+            'zdiff_max': round(max(zs), 1) if zs else None,
+            'widths_mm': sorted(ws), 'band_ohm': [round(lo, 1), round(hi, 1)],
+            'worst_at': [round(worst[1], 3), round(worst[2], 3)] if worst else None}
+
+
+# What an impedance marking without a frequency is checked for: the
+# impedance, a steady width, and an unbroken ground reference.
+_NO_FREQ_RULES = ('RF', 'GATE-1', 'GATE-10', 'GATE-12', 'GATE-13')
+
+
 def evaluate_net(marking, ctx, facts):
+    out = _evaluate_net(marking, ctx, facts)
+    if ctx.get('band') is None and ctx.get('z0_ohm') and not ctx.get('freq_hz'):
+        out = [f for f in out if f['rule'] in _NO_FREQ_RULES]
+        out.append(_f('RF', 'na', 'no frequency given: stub, return-via, corner and loss checks skipped'))
+    return out
+
+
+def _evaluate_net(marking, ctx, facts):
     out = []
     segs = facts.get('segments') or []
     arcs = facts.get('arcs') or []
