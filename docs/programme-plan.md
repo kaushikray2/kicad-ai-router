@@ -218,11 +218,18 @@ Commit this table into `docs/pivot-inventory.md`. Every implemented feature is m
 
 ## Phase 3 — Placement (AI Router-owned flow, engine solver behind an adapter) (4–6 weeks)
 
+**Status (2026-12-27): IN PROGRESS** on branch `phase3-placement`; nothing merged. The flow, the review window and `/api/place` are built. The exit is not met yet: see the table and the change of direction in `docs/placement-literature.md`.
+
 **Goal:** "Place" from a schematic-updated board, then a human review loop.
 
 1. **The placement flow is AI Router code** (`ai_router/place/`):
    - **Stage 1 of `autoplacement_plan.md`:** clustering, escape moats, the constraint spec. Built from Intent v2 plus the netlist and schematic sheets.
    - **Solver adapter.** The default backend is `tracemaker-place` (`routable --scratch`, K seeds, optional `closure`), fed the constraint spec through `--intent`. The interface is (board, intent, seed, budget) → placed board + report.
+   - **Changed 2026-12-27 (literature check, `docs/placement-literature.md`): routing drives the placement, not only the last choice.** The build so far used `--mode full` and compared three finished tries. It becomes:
+     1. several different placements (seeds and settings), each judged by a fast route;
+     2. the best few improved by moving parts next to the connections that fail, a change being kept only when more connections route (engine `closure`, constraints still applied);
+     3. the full route and the gate below on what is left.
+     The fast route must first be shown to rank placements as the full route does; if it does not, step 1 uses a longer route and fewer candidates.
    - **Stage 4 selection gate:** the #42 placement audit (unparked) plus a routing probe (fast engine route) plus kicad-cli DRC. Candidates are ranked lexicographically, as in the autoplacement plan.
    - **Benchmark:** the re-placement protocol of `autoplacement_plan.md` §5 (human vs unclustered vs full) on dev/train boards only.
 2. **Review panel (S3):**
@@ -237,9 +244,10 @@ Commit this table into `docs/pivot-inventory.md`. Every implemented feature is m
 - 0 placement DRC faults.
 - Intent constraints satisfied: decap distance, cluster radius, separations.
 
-**Kill / pivot:**
-- If the engine placer behind the adapter misses the exit after two tuning rounds, start `autoplacement_plan.md` A1 (the Python reference SA) as an AI Router-native backend behind the same adapter, judged by the same benchmark.
-- C++ acceleration (A2) only if A1 wins.
+**Kill / pivot (changed 2026-12-27):**
+- Tuning round 1 was the weights of the estimates (congestion, escape moat). Round 2 is the routing-driven flow above.
+- If round 2 misses the exit, report which boards miss and why, and ask the owner before starting another solver.
+- `autoplacement_plan.md` A1 (the Python reference SA) is no longer the automatic next step: it would optimise the same estimates, on which the engine placer already beats the human layouts while routing worse. A2 (C++) and A4 (GPU) stay closed with it.
 
 ---
 
