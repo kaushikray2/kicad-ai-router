@@ -172,3 +172,8 @@ def test_many_pieces_are_quick():
     import time
     t = time.time(); status(X, HALF + [seg('B', 1 + (i % 100) * .55, 30 + (i // 100) * .5, 1.2 + (i % 100) * .55, 30 + (i // 100) * .5) for i in range(3000)])
     assert time.time() - t < 5
+
+
+def test_copper_drawn_by_hand_counts_as_an_area():
+    rect = '(gr_rect (start 21 19) (end 31 21) (stroke (width 0.2) (type solid)) (fill yes) (layer "F.Cu") (net "%s") (uuid "00000000-0000-4000-8000-000000000002"))'
+    assert status(X, HALF + [rect % 'B'])[0] == 'WARN' and status(X, HALF + [rect % 'GND'])[0] == 'OPEN'

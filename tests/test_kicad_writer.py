@@ -216,3 +216,17 @@ def test_a_net_in_two_length_groups_is_pointed_out():
     g = [{'name': n, 'nets': ['A', o], 'tolerance_mm': 1} for n, o in (('one', 'B'), ('two', 'C'))]
     w = W.Writer(board(line('A', 20) + line('B', 25) + line('C', 30)), {}, '', I.Intent(I.validate({'version': 2, 'rf': {'length_groups': g}}))).run()
     assert any('A is also in one' in n for n in w.notes)
+
+
+def test_the_larger_creepage_wins_for_a_net_in_two_domains():
+    from test_kicad_writer_native import board, line
+    hv = [{'name': 'm', 'nets': ['H'], 'peak_v': 400, 'min_creepage_mm': 8}, {'name': 'n', 'nets': ['H'], 'peak_v': 100, 'min_creepage_mm': 2}]
+    for order in (hv, hv[::-1]):
+        w = W.Writer(board(line('H', 20) + line('A', 25)), {}, '', I.Intent(I.validate({'version': 2, 'hv': order}))).run()
+        rest = [r for r in w.dru.split('(rule ') if '-REST"' in r]; assert '(min 8mm)' in rest[-1] and '(min 2mm)' in rest[0]
+
+
+def test_a_net_with_two_impedances_is_pointed_out():
+    from test_kicad_writer_native import board, line
+    w = W.Writer(board(line('A', 20)), {}, '', I.Intent(I.validate({'version': 2, 'rf': {'impedance': [{'net': 'A', 'z0_ohm': 50}, {'net': 'A', 'z0_ohm': 75}]}}))).run()
+    assert any('A is also marked as 50 ohm' in n for n in w.notes)

@@ -238,3 +238,19 @@ def test_a_net_that_needs_more_itself_gets_no_smaller_spacing():
     ns = _ns(); ns['classes'][0]['clearance'] = 5.0
     for c in ns['classes']: c['clearance'] = 5.0
     dru, n = V.simplify(GAPS, ns, nc, ['CK1', 'CK2', 'G', 'X']); assert n == 0 and 'AIR-GAP' not in dru
+
+
+@pytest.mark.parametrize('least', [0.0, .2])
+def test_our_profile_never_reaches_the_engine(tmp_path, least):
+    """Also on a board without a minimum track width, where no other rule of
+    ours needs a change."""
+    import json, shutil
+    from ai_router import intent as I, kicad_writer as KW, pipeline as PL
+    from test_kicad_writer_native import board, line
+    b = tmp_path / 'x.kicad_pcb'; b.write_text(board(line('A', 20))); (tmp_path / 'x.kicad_pro').write_text(json.dumps({'board': {'design_settings': {'rules': {'min_track_width': least}}}}))
+    it = I.Intent(I.validate({'version': 2, 'rf': {'impedance': [{'net': 'A', 'z0_ohm': 50}]}})); KW.write(str(b), str(tmp_path / 'o'), it)
+    for e in ('pcb', 'pro', 'dru'): shutil.copy(tmp_path / 'o' / ('x.kicad_' + e), tmp_path / ('input.kicad_' + e))
+    q = PL.Pipeline.__new__(PL.Pipeline); q.log = q._record = lambda *a: None; q.workdir = str(tmp_path); q._intent = it; q._eng = q._domains_path = None
+    got = lambda p: {c.get('tuning_profile') or '' for c in json.load(open(os.path.splitext(p)[0] + '.kicad_pro'))['net_settings']['classes']}
+    inp, view = q._engine_view(str(tmp_path / 'input.kicad_pcb'), str(tmp_path / 'pass1.kicad_pcb'))
+    assert view is not None and got(inp) == {''} and 'AIR-Z-50R' in got(str(tmp_path / 'input.kicad_pcb'))

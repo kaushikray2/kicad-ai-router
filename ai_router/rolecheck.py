@@ -76,10 +76,10 @@ def _box(s, grow): return min(s[1], s[3]) - grow, min(s[2], s[4]) - grow, max(s[
 class _Facts:
     def __init__(self, text):
         self.b = K.Board(text); self.tracks = self.b.tracks(); self.refs = self.b.by_ref(); self._layers = None; self._joined = {}
-        # copper areas can join pads too, teardrops only follow a track
+        # copper areas and copper shapes can join pads too, teardrops only follow a track
         self.areas = set()
-        for a, z in self.b.spans('zone'):
-            head = text[a:min(z, a + 4000)]; m = re.search(r'\((?:net_name|net)\s+"((?:[^"\\]|\\.)*)"', head)
+        for a, z in [x for k in ('zone', 'gr_rect', 'gr_poly', 'gr_line', 'gr_arc', 'gr_circle', 'gr_curve') for x in self.b.spans(k)]:
+            head = text[a:z].split('(filled_polygon')[0]; m = re.search(r'\((?:net_name|net)\s+"((?:[^"\\]|\\.)*)"', head)
             if m and '(teardrop' not in head.split('(polygon')[0]: self.areas.add(K._unq(m.group(1)))
 
     def state(self, nets):

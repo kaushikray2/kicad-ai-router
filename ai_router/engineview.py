@@ -145,9 +145,13 @@ class View:
 _RULE = re.compile(r'\(rule "AIR-(GAP-|FLOOR-|FAB-pad_annular|FAB-pad_hole_to_hole)')
 
 
+_LINE = re.compile(r'\(rule "AIR-(Z|DIFF)-')
+
+
 def rules_of_intent(dru):
-    """Whether a rules file has rules simplify() can put better."""
-    return bool(_RULE.search(dru or ''))
+    """Whether simplify() has anything to do: rules it can put better, or
+    a line with a width, which comes with a tuning profile."""
+    return bool(_RULE.search(dru or '') or _LINE.search(dru or ''))
 
 
 def simplify(dru, ns, nc, nets=(), least=0.0):

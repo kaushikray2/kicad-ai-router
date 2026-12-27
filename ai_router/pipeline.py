@@ -3568,10 +3568,12 @@ class Pipeline:
             # label before the expiry propagates (in a race the
             # mark rides the leg outcome back to the parent).
             self._mark_nondeterministic('engine_variant_timeout')
+            self._note_memory(engine_run.memory_state(self.cfg, None, _t0))
             raise
         if _rc not in (0, 3):
             self.log('TraceMaker variant %s exited with code %d (log: %s)' % (eng, _rc, log_path))  # v1.9.6 (#40); #188: rc 3 is a normal partial result, not an error
         if not os.path.exists(outp):
+            self._note_memory(engine_run.memory_state(self.cfg, None, _t0))
             # #188: surface the engine's own message, as tool_route
             # does -- the bare 'produced no board' discarded the
             # refusal text (it sat unread in the .tm.log; the
@@ -4216,12 +4218,14 @@ class Pipeline:
             # attempt; it records as an error and the run moves
             # on -- previously unlabelled.
             self._mark_nondeterministic('engine_reroute_timeout')
+            self._note_memory(engine_run.memory_state(self.cfg, None, _t0))
             self._record('reroute_window', {'net': net, 'status': 'error', 'detail': str(e)[:200]})
             return {'status': 'error', 'net': net}
         except Exception as e:
             self._record('reroute_window', {'net': net, 'status': 'error', 'detail': str(e)[:200]})
             return {'status': 'error', 'net': net}
         if not os.path.exists(outp):
+            self._note_memory(engine_run.memory_state(self.cfg, None, _t0))
             self._record('reroute_window', {'net': net, 'status': 'no_output'})
             return {'status': 'no_output', 'net': net}
         # (#193): the return code used to be discarded and the

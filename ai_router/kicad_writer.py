@@ -87,7 +87,7 @@ class Writer:
     def __init__(self, board_text, project, dru_text, intent):
         self.text, self.pro, self.dru = board_text, copy.deepcopy(project) if isinstance(project, dict) else {}, dru_text or ''
         self.it = intent
-        self.done, self.skipped, self.notes, self.rules, self.ranks = [], [], [], [], {}
+        self.done, self.skipped, self.notes, self.rules, self.ranks, self.lined = [], [], [], [], {}, {}
         self.written = dict((intent.data.get('written') or {}))
         self.edits, self.zones, self.groups = [], [], []
 
@@ -328,6 +328,9 @@ class Writer:
         base = ('AI-DIFF-' if kind else 'AI-IMP-') + label; tag = ('DIFF-' if kind else 'Z-') + label; k = 2
         while tag in used: tag = '%s-%d' % (('DIFF-' if kind else 'Z-') + label, k); k += 1
         used.add(tag)
+        for n in nets:
+            if n in self.lined: self.notes.append('%s: %s is also marked as %s; KiCad checks the last one, the report checks both' % (what, n, self.lined[n]))
+            else: self.lined[n] = what.split(' on ')[0]
         self._profile(OWN + tag, kind, ohm, rows, self._timed(nets))
         _c, w, g, _e = rows[0]
         if kind:
@@ -395,7 +398,7 @@ class Writer:
                     on = [x for x in o['nets'] if x in self.nets and _safe(x)]
                     if not on: continue
                     cond = _is(nets) + ' && ' + _is(on, 'B')
-                self.rule('HV-%s-%s' % (d['name'], 'REST' if o is rest else o['name']), 'creepage (min %smm)' % _n(gap), cond); n += 1
+                self.rule('HV-%s-%s' % (d['name'], 'REST' if o is rest else o['name']), 'creepage (min %smm)' % _n(gap), cond, rank=gap); n += 1
             self.ok(what, 'clearance %s mm, %d creepage rules' % (_n(req), n))
 
     def quiet(self):
