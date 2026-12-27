@@ -329,7 +329,7 @@ class Writer:
         while tag in used: tag = '%s-%d' % (('DIFF-' if kind else 'Z-') + label, k); k += 1
         used.add(tag)
         for n in nets:
-            if n in self.lined: self.notes.append('%s: %s is also marked as %s; KiCad checks the last one, the report checks both' % (what, n, self.lined[n]))
+            if n in self.lined: self.notes.append('%s: %s is also marked as %s; KiCad checks the last one only' % (what, n, self.lined[n]))
             else: self.lined[n] = what.split(' on ')[0]
         self._profile(OWN + tag, kind, ohm, rows, self._timed(nets))
         _c, w, g, _e = rows[0]
