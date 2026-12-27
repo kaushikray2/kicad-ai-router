@@ -148,6 +148,7 @@ try:
     from ai_router import markings as _markings
     from ai_router import tlcalc as _tlcalc
     from ai_router import rfcheck as _rfcheck
+    from ai_router import engineview as _engineview
     from ai_router import powertree as _powertree
     from ai_router import powerplan as _powerplan
     from ai_router import wcca as _wcca
@@ -169,6 +170,7 @@ except Exception as _e:
     _markings = None
     _tlcalc = None
     _rfcheck = None
+    _engineview = None
     _powertree = None
     _powerplan = None
     _wcca = None
@@ -2528,7 +2530,9 @@ class Pipeline:
         # finisher/repair legs, whose Grid stamps them for every
         # routed net except the entry's own/allowed nets
         # (worker.Grid.build).  The TraceMaker passes no longer see
-        # rule areas; the post-route hv/quiet checkers remain the
+        # rule areas in the board itself; quiet entries reach them as
+        # net-selective rules in a private copy (engineview, #326).
+        # The post-route hv/quiet checkers remain the
         # authoritative gate for anything the engine leaves behind.
         if _hvdomains is None and _quietnets is None:
             return None
@@ -2609,7 +2613,8 @@ class Pipeline:
                     self._quiet_enforced.add(qi)
                     entries.append({'kind': 'quiet', 'name': cfg['name'],
                                     'nets': sorted(allowed),
-                                    'rects': [{'rect': r, 'layers': layers}
+                                    'rects': [{'rect': r, 'layers': layers,
+                                               'near': self._quiet_near(r, pads_by_net, cfg)}
                                               for r in raw]})
         if not entries:
             return None
@@ -2619,14 +2624,27 @@ class Pipeline:
         self._domains_path = sp
         out = {'entries': len(entries),
                'rects': sum(len(e['rects']) for e in entries),
-               'note': 'net-selective Grid enforcement (#80): no rule '
-                       'areas written; post-route hv/quiet checkers '
-                       'remain the gate'}
+               'note': 'net-selective (#80): Grid enforcement in the '
+                       'finisher/repair legs, quiet areas also in the '
+                       'engine passes (engineview); post-route '
+                       'hv/quiet checkers remain the gate'}
         self.ledger.append({'tool': 'domain_enforce', **out})
         self.log('domain enforcement: %d entr(ies), %d rect(s) -- '
-                 'finisher/repair legs only, no rule areas'
+                 'finisher/repair legs; quiet areas also in the engine passes'
                  % (out['entries'], out['rects']))
         return out
+
+    def _quiet_near(self, rect, pads_by_net, cfg):
+        """Nets the engine must let into a quiet area (_engine_view):
+        those with a pad reaching into it, which have to get out, and
+        ground, which quietnets.evaluate does not count either."""
+        near = {n for n in pads_by_net if n and _hvdomains.ground_like(n)} | set(cfg['ground_nets'])
+        for n, ps in pads_by_net.items():
+            for p in ps:
+                its = [('disc', p['x'], p['y'], 0.0)] + self._pad_shape_items(p)
+                if n and any(_quietnets._seg_hits_rect(it, rect, 0.0) for it in its):
+                    near.add(n)
+        return sorted(near)
 
     def _quiet_ctx(self, facts):
         layers = facts.get('layers') or []
@@ -2907,6 +2925,50 @@ class Pipeline:
         self._record('scorecard', r)
         return r
 
+    def _engine_view(self, inp, outp):
+        """(board for the engine, view to undo it).  The board itself
+        and None unless the markings need one -- see engineview."""
+        eng = getattr(self, '_eng', None)
+        pairs = [r['nets'] for r in ((eng.get('diff') or {}).values() if isinstance(eng, dict) else ())
+                 if r.get('width_mm') and len(r.get('nets') or []) == 2]
+        kos = []
+        if getattr(self, '_domains_path', None):
+            with open(self._domains_path) as f:
+                kos = [{'rect': r['rect'], 'allowed': sorted(set(e['nets']) | set(r.get('near') or []))}
+                       for e in json.load(f) if e['kind'] == 'quiet' for r in e['rects']]
+        if _engineview is None or not (pairs or kos):
+            return inp, None
+        try:
+            self._sidecars(inp)
+            view = _engineview.prepare(inp, os.path.splitext(outp)[0] + '.engine.kicad_pcb', pairs, kos)
+            if view is None:
+                return inp, None
+            if view.names:
+                pro = os.path.splitext(view.path)[0] + '.kicad_pro'
+                if os.path.exists(pro):
+                    data, ns = _nc_open(pro, '\0')
+                    _engineview.alias_netclasses(ns, view.names, _nc_match)
+                    _nc_save(pro, data)
+        except Exception as e:
+            self.log('Marked pairs and quiet areas could not be given to the engine (%s): routing without them' % e)
+            self._record('engine_view', {'error': str(e)[:200]})
+            return inp, None
+        rec = {'pairs': len(view.names) // 2, 'quiet_areas': view.areas, 'quiet_skipped': view.skipped}
+        self._record('engine_view', rec)
+        self.log('Engine input: %d marked pair(s) named as pairs, %d quiet area(s) kept clear%s' % (rec['pairs'], rec['quiet_areas'],
+                 ', %d left out (a net name with a quote or backslash)' % view.skipped if view.skipped else ''))
+        return view.path, view
+
+    def _engine_restore(self, view, outp, reports, logs):
+        if view is None:
+            return
+        try:
+            view.restore(outp, reports, logs)
+        except Exception as e:
+            # never let a board with stand-in names or areas through
+            if os.path.exists(outp): os.remove(outp)
+            raise PipelineError('the engine board could not be turned back: %s' % e)
+
     def tool_route(self, first_nets=None, work=None, from_current=False, priority=None, regions=None):
         self._check_deadline('route pass')  # #61
         self.pass_no += 1
@@ -2937,7 +2999,9 @@ class Pipeline:
             try: self._copper_layers = self._worker('summary', '--board', inp).get('copper_layers') or []
             except Exception: self._copper_layers = []
         banned = self._banned_for(inp)  # v1.10.1 (#49): resolved once against this board's stack; unmatched names warn loudly instead of being silently dropped (TraceMaker still receives canonical names only, which it requires)
-        cmdline = [self.cfg['tracemaker_path'], 'route', inp, '-o', outp,
+        einp, view = self._engine_view(inp, outp)
+        if view: view.to_engine(advice)
+        cmdline = [self.cfg['tracemaker_path'], 'route', einp, '-o', outp,
                    '--json', os.path.join(self.workdir, 'route%d.json' % self.pass_no),
                    '--stuck-report', os.path.join(self.workdir, 'stuck%d.json' % self.pass_no),
                    '--advice', advice, '--soft-zones', '--keep-vias-off-pads',
@@ -2966,6 +3030,7 @@ class Pipeline:
         try:
             with open(log_path, 'w') as lf:
                 p = subprocess.run(cmdline, stdout=lf, stderr=subprocess.STDOUT, timeout=_timeout, **child_registry.spawn_kwargs())
+            self._engine_restore(view, outp, [os.path.join(self.workdir, '%s%d.json' % (x, self.pass_no)) for x in ('route', 'stuck')], [log_path])
         except subprocess.TimeoutExpired:
             # #317: our own wall clock, not the engine, ended
             # this pass -- label before the expiry propagates
@@ -3635,7 +3700,8 @@ class Pipeline:
             try: self._copper_layers = self._worker('summary', '--board', self.base).get('copper_layers') or []
             except Exception: self._copper_layers = []
         banned = self._banned_for(self.base)  # v1.10.1 (#49)
-        cmdline = [self.cfg['tracemaker_path'], 'route', self.base, '-o', outp, flag,
+        einp, view = self._engine_view(self.base, outp)
+        cmdline = [self.cfg['tracemaker_path'], 'route', einp, '-o', outp, flag,
                    '--json', outp + '.route.json',  # v1.12.2 (#177): the variant's structured record, seeded into last_route if it wins
                    '--soft-zones', '--keep-vias-off-pads', '--diff-pairs', '--si-rules', '--critical-auto']
         if banned: cmdline += ['--no-tracks-on', ','.join(banned)]
@@ -3654,6 +3720,7 @@ class Pipeline:
         try:
             with open(log_path, 'w') as lf:
                 _rc = subprocess.run(cmdline, stdout=lf, stderr=subprocess.STDOUT, timeout=_vtimeout, **child_registry.spawn_kwargs()).returncode
+            self._engine_restore(view, outp, [outp + '.route.json'], [log_path])
         except subprocess.TimeoutExpired:
             # #317: our own wall clock ended this variant leg --
             # label before the expiry propagates (in a race the
@@ -4280,7 +4347,9 @@ class Pipeline:
             try: self._copper_layers = self._worker('summary', '--board', self.current).get('copper_layers') or []
             except Exception: self._copper_layers = []
         banned = self._banned_for(self.current)  # v1.10.1 (#49)
-        cmdline = [self.cfg['tracemaker_path'], 'route', locked, '-o', outp, '--reroute',
+        einp, view = self._engine_view(locked, outp)
+        if view: view.to_engine(advice)
+        cmdline = [self.cfg['tracemaker_path'], 'route', einp, '-o', outp, '--reroute',
                    '--json', os.path.join(self.workdir, 'route-rw-%d.json' % self._oseq),
                    '--stuck-report', os.path.join(self.workdir, 'stuck-rw-%d.json' % self._oseq),
                    '--advice', advice, '--soft-zones', '--keep-vias-off-pads',
@@ -4297,6 +4366,7 @@ class Pipeline:
         try:
             with open(log_path, 'w') as lf:
                 _rc = subprocess.run(cmdline, stdout=lf, stderr=subprocess.STDOUT, timeout=engine_run.scaled_timeout(1900, self.cfg.get('work', 40000000)), **child_registry.spawn_kwargs()).returncode  # v1.12.2 (#176)
+            self._engine_restore(view, outp, [os.path.join(self.workdir, '%s-rw-%d.json' % (x, self._oseq)) for x in ('route', 'stuck')], [log_path])
         except subprocess.TimeoutExpired as e:
             # #317: the reroute's own wall clock decided this
             # attempt; it records as an error and the run moves
