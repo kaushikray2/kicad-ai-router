@@ -64,10 +64,11 @@ def test_the_constraint_file_holds_only_what_the_engine_knows():
     assert c['distances'] == [{'a': ['R1', 'R2'], 'b': ['L1'], 'mm': 4, 'soft': True}]        # both chips are too small for free space round them
 
 
-def test_big_chips_get_room_for_their_tracks_and_their_own_parts_may_stay_close():
+def test_big_chips_get_room_for_their_tracks_and_their_own_parts_keep_a_smaller_distance():
     pads = [(str(i + 1), 'N%d' % i if i else '+3V3', '', -5 if i < 24 else 5, (i % 24) * .5 - 6) for i in range(48)]
-    text = board(fp('U1', 'BIG', 30, 30, pads), two('C1', '100nF', 1, 1, '+3V3', 'GND')); P = cluster.Parts(text); c = solver.constraint_file(cluster.propose(text), P, .2, .2)
-    d, = c['distances']; assert d['a'] == ['U1'] and d['b'] == '*' and d['except'] == ['C1'] and d['soft'] and d['mm'] == pytest.approx(24 * .4 / 2 * .6, abs=.01)
+    text = board(fp('U1', 'BIG', 30, 30, pads), two('C1', '100nF', 1, 1, '+3V3', 'GND'), two('R1', '10k', 9, 9, 'N1', 'GND')); P = cluster.Parts(text); s = cluster.propose(text); c = solver.constraint_file(s, P, .2, .2, moat=1, own_gap=1.2)
+    assert any('R1' in g['refs'] for g in s['clusters'])           # of the chip's group, but not tied to a supply pin: it keeps the full distance
+    d, near = c['distances']; assert near == {'a': ['U1'], 'b': ['C1'], 'mm': 1.2, 'soft': True}; assert d['a'] == ['U1'] and d['b'] == '*' and d['except'] == ['C1'] and d['soft'] and d['mm'] == pytest.approx(24 * .4 / 2 * .6, abs=.01)
     assert solver.constraint_file(cluster.propose(text), P, .2, .2, moat=0)['distances'] == []
 
 

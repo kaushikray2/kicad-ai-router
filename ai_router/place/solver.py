@@ -28,6 +28,8 @@ import subprocess
 from .. import naming
 
 SOFT_MOAT_MIN, SOFT_MOAT_MAX = 1.0, 4.5     # mm
+MOAT, OWN_GAP = 1.0, 1.2     # scale of the free space round a big chip; mm to the parts tied to it, which else lie across the pins beside their own
+BETA = 1                     # mm of wire one mm of crowding is worth
 
 
 class SolverError(RuntimeError):
@@ -62,21 +64,22 @@ def moats(P, track, gap):
     return out
 
 
-def constraint_file(spec, P, track=0.2, gap=0.2, moat=1.0):
+def constraint_file(spec, P, track=0.2, gap=0.2, moat=MOAT, own_gap=OWN_GAP):
     """The engine's --constraints file for one set of constraints.  `moat`
-    scales the free space round big chips; 0 leaves it out."""
+    scales the free space round big chips, `own_gap` is the distance (mm)
+    of the parts tied to such a chip; moat 0 leaves both out."""
     known = P.parts; dist = []
     ties = [{k: t[k] for k in ('part', 'pad', 'to', 'to_pad', 'weight')} for t in spec['ties'] if t['part'] in known and t['to'] in known and t['pad'] and t['to_pad']]
     for s in spec['separations']:
         a, b = [r for r in s['a'] if r in known], [r for r in s['b'] if r in known]
         if a and b: dist.append({'a': a, 'b': b, 'mm': s['mm'], 'soft': bool(s.get('soft'))})
     own = {}
-    for c in spec['clusters']:
-        for r in c['refs']: own.setdefault(r, set()).update(c['refs'])
     for t in spec['ties']: own.setdefault(t['to'], set()).add(t['part'])
     if moat:
         for r, mm in sorted(moats(P, track, gap).items()):
-            dist.append({'a': [r], 'b': '*', 'except': sorted(x for x in own.get(r, ()) if x != r and x in known), 'mm': round(mm * moat, 2), 'soft': True})
+            near = sorted(x for x in own.get(r, ()) if x != r and x in known)
+            dist.append({'a': [r], 'b': '*', 'except': near, 'mm': round(mm * moat, 2), 'soft': True})
+            if near: dist.append({'a': [r], 'b': near, 'mm': own_gap, 'soft': True})
     out = {'version': 1, 'ties': ties, 'distances': dist,
            'rooms': [{'refs': [r for r in m['refs'] if r in known], 'rect': m['rect']} for m in spec['rooms'] if any(r in known for r in m['refs'])],
            'fixed': [a['ref'] for a in spec['anchors'] if a['ref'] in known]}
@@ -112,7 +115,7 @@ class EnginePlacer:
         """Writes the placed board to `out`; returns the solver's report."""
         cf, rep = out + '.constraints.json', out + '.place.json'
         with open(cf, 'w', encoding='utf-8') as f: json.dump(constraints, f, indent=1)
-        cmd = [self.path, board, '-o', out, '--mode', 'full', '--seed', str(seed), '--threads', str(self.threads), '--effort', str(self.effort), '--no-decap-affinity', '--component-rules', 'off', '--constraints', cf, '--json', rep]
+        cmd = [self.path, board, '-o', out, '--mode', 'full', '--seed', str(seed), '--threads', str(self.threads), '--effort', str(self.effort), '--no-decap-affinity', '--component-rules', 'off', '--beta', str(BETA), '--constraints', cf, '--json', rep]
         cmd += (['--scratch'] if scratch else []) + list(extra)
         try: p = subprocess.run(cmd, capture_output=True, encoding='utf-8', errors='replace', timeout=self.timeout_s)
         except subprocess.TimeoutExpired: raise SolverError('the placer did not finish within %d s' % self.timeout_s)
