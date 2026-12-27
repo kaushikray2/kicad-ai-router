@@ -3544,7 +3544,7 @@ class Pipeline:
         einp, view = self._engine_view(self.base, outp)
         cmdline = [self.cfg['tracemaker_path'], 'route', einp, '-o', outp, flag,
                    '--json', outp + '.route.json',  # v1.12.2 (#177): the variant's structured record, seeded into last_route if it wins
-                   '--soft-zones', '--keep-vias-off-pads', '--diff-pairs', '--si-rules', '--critical-auto']
+                   *engine_run.VARIANT_FLAGS]
         if banned: cmdline += ['--no-tracks-on', ','.join(banned)]
         _cost = self._layer_cost_spec(self.base)  # v1.11 (#73)
         if _cost: cmdline += ['--layer-cost', _cost]

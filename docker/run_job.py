@@ -189,6 +189,27 @@ def apply_clamps(cfg):
             try: cfg[k] = max(lo, min(hi, type(lo)(cfg[k])))
             except Exception: cfg.pop(k, None)
 
+def run_place(cfg, jd, options, write_status):
+    """A placement job: the same record, log and result files as a route."""
+    import job_policy
+    bad = job_policy.check_place_options(options)   # the record on disk is checked again
+    if bad: raise RuntimeError(bad[2])
+    from ai_router.place import flow
+    ip = os.path.join(jd, 'input.ai-router-intent.json'); intent = None
+    if os.path.isfile(ip):
+        from ai_router import intent as intent_file
+        with open(ip, encoding='utf-8') as f: intent = intent_file.validate(json.load(f))
+    r = flow.place(os.path.join(jd, 'input.kicad_pcb'), intent, cfg, os.path.join(jd, 'place'), seeds=range(1, options.get('tries', 3) + 1), keep=options.get('keep') or (),
+                   scratch=options.get('scratch', True), threads=max(1, min(16, os.cpu_count() or 1)), log=lambda m: print('[job] ' + str(m), flush=True))
+    _atomic_copy(r['placed'], os.path.join(jd, 'result.kicad_pcb')); r['placed'] = 'result.kicad_pcb'
+    for ext in ('.kicad_pro', '.kicad_dru'):
+        s = os.path.join(jd, 'input' + ext)
+        if os.path.isfile(s): _atomic_copy(s, os.path.join(jd, 'result' + ext))
+    tmp = os.path.join(jd, 'place.json.tmp')
+    with open(tmp, 'w', encoding='utf-8') as f: json.dump(r, f, indent=1)
+    os.replace(tmp, os.path.join(jd, 'place.json'))
+    write_status(status='done', placement={'faults': len(r['faults']), 'missed': len(r['findings']), 'open_after_test_route': r['open'], 'moved': len(r['moved']), 'seed': r['seed'], 'tries': len(r['candidates']), 'seconds': r['seconds']})
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--data', required=True)
@@ -208,8 +229,9 @@ def main():
         import job_policy
         # (#335): the server checked these at submit; the record on
         # disk is checked again before it reaches the admin's config.
-        rt.update(job_policy.accepted_overrides(rec.get('overrides')))
-        rt['mode'] = job_policy.checked_mode(rt)
+        placing = rec.get('kind') == 'place'   # its overrides are placement options, not routing settings
+        if not placing: rt.update(job_policy.accepted_overrides(rec.get('overrides')))
+        rt['mode'] = 'auto' if placing else job_policy.checked_mode(rt)
         tm_ver = (cfgj.get('tracemaker') or {}).get('selected_version', '')
         if not tm_ver:
             tm_dir = os.path.join(a.data, 'tracemaker')
@@ -258,6 +280,8 @@ def main():
             os.environ['AIR_DEADLINE_EPOCH'] = repr(_deadline)
         write_status(cfg_effective={k: v for k, v in cfg.items() if k != 'api_key'},
                      **({'time_limit_s': cfg.get('time_limit_s'), 'deadline_epoch': _deadline} if _deadline is not None else {}))
+        if placing:
+            run_place(cfg, jd, rec.get('overrides') or {}, write_status); return
         from pipeline import Pipeline
         import orchestrator
         def log(m): print('[job] ' + str(m), flush=True)

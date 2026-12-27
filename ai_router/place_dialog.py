@@ -1,0 +1,211 @@
+# Copyright (C) 2026 SiliconBrane Inc.
+#
+# This file is part of KiCad AI Router.
+#
+# KiCad AI Router is free software: you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# (at your option) any later version.
+#
+# KiCad AI Router is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+# GNU General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License
+# along with KiCad AI Router. If not, see <https://www.gnu.org/licenses/>.
+#
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""The placement window: place the parts, look at the result, keep what
+is good and place the rest again, then save it as a new board.  What it
+knows is in place.review.Review; this is only the window."""
+import os, tempfile, threading
+import wx
+
+try:
+    from . import backend_client, intent as I, kicad_tools, ui_model
+    from .place import review as R, solver
+except ImportError:   # loaded as a loose file
+    import importlib, sys
+    _here = os.path.dirname(os.path.abspath(__file__)); sys.path.append(os.path.dirname(_here)); _p = os.path.basename(_here)
+    backend_client, I, kicad_tools, ui_model, R, solver = (importlib.import_module('%s.%s' % (_p, m)) for m in ('backend_client', 'intent', 'kicad_tools', 'ui_model', 'place.review', 'place.solver'))
+
+LEVEL = {'fault': ('Fault', wx.Colour(200, 0, 0)), 'broken': ('Rule', wx.Colour(170, 100, 0)), 'wish': ('Suggestion', wx.Colour(90, 90, 90))}
+
+
+class Stopped(Exception):
+    pass
+
+
+class Picture(wx.Panel):
+    """The board with its parts; a click keeps a part or lets it go."""
+
+    def __init__(self, parent, on_part):
+        super().__init__(parent, style=wx.FULL_REPAINT_ON_RESIZE | wx.BORDER_SIMPLE); self.SetBackgroundStyle(wx.BG_STYLE_PAINT)
+        self.pic = self.crowd = None; self.keep = set(); self.moved = set(); self.found = []; self.at = None; self.show_crowd = True; self.on_part = on_part
+        self.Bind(wx.EVT_PAINT, self._paint); self.Bind(wx.EVT_LEFT_DOWN, self._click); self.SetMinSize((420, 320))
+
+    def _view(self):
+        w, h = self.GetClientSize(); x0, y0, x1, y1 = self.pic['box']; k = min((w - 24) / max(x1 - x0, 1e-6), (h - 24) / max(y1 - y0, 1e-6))
+        return max(k, 1e-6), (w - k * (x1 - x0)) / 2 - k * x0, (h - k * (y1 - y0)) / 2 - k * y0
+
+    def _click(self, evt):
+        if not self.pic: return
+        k, ox, oy = self._view(); p = evt.GetPosition(); self.on_part((p.x - ox) / k, (p.y - oy) / k)
+
+    def _paint(self, _evt):
+        dc = wx.AutoBufferedPaintDC(self); self.draw(dc)
+
+    def draw(self, dc):
+        dc.SetBackground(wx.Brush(wx.Colour(250, 250, 248))); dc.Clear()
+        if not self.pic: return
+        k, ox, oy = self._view(); X = lambda v: int(round(v * k + ox)); Y = lambda v: int(round(v * k + oy))
+        c = self.crowd
+        if c and self.show_crowd:
+            dc.SetPen(wx.TRANSPARENT_PEN)
+            for i, u in enumerate(c['use']):
+                if u < 0.25: continue
+                x, y = c['x'] + i % c['nx'] * c['cell'], c['y'] + i // c['nx'] * c['cell']; t = min(1.0, (u - 0.25) / 0.75)
+                dc.SetBrush(wx.Brush(wx.Colour(255, int(235 - 130 * t), int(200 - 160 * t)))); dc.DrawRectangle(X(x), Y(y), X(x + c['cell']) - X(x) + 1, Y(y + c['cell']) - Y(y) + 1)
+        dc.SetPen(wx.Pen(wx.Colour(40, 40, 40), 2))
+        for a, b, e, f in self.pic['outline']: dc.DrawLine(X(a), Y(b), X(e), Y(f))
+        dc.SetFont(wx.Font(wx.FontInfo(7)))
+        for r, p in sorted(self.pic['parts'].items(), key=lambda q: -(q[1]['box'][2] - q[1]['box'][0]) * (q[1]['box'][3] - q[1]['box'][1])):
+            a, b, e, f = p['box']; kept = r in self.keep
+            dc.SetBrush(wx.TRANSPARENT_BRUSH if not kept else wx.Brush(wx.Colour(190, 225, 190)))
+            dc.SetPen(wx.Pen(wx.Colour(0, 120, 0) if kept else wx.Colour(20, 90, 190) if r in self.moved else wx.Colour(130, 130, 130), 2 if kept else 1, wx.PENSTYLE_SOLID if p['side'] == 'top' else wx.PENSTYLE_SHORT_DASH))
+            dc.DrawRectangle(X(a), Y(b), max(3, X(e) - X(a)), max(3, Y(f) - Y(b)))
+            tw, th = dc.GetTextExtent(r)
+            if tw < X(e) - X(a) and th < Y(f) - Y(b): dc.DrawText(r, X(a) + 2, Y(b) + 1)
+        dc.SetBrush(wx.TRANSPARENT_BRUSH)
+        for i, f in enumerate(self.found):
+            if f['x'] is None: continue
+            on = i == self.at; dc.SetPen(wx.Pen(LEVEL[f['level']][1], 3 if on else 1)); dc.DrawCircle(X(f['x']), Y(f['y']), 14 if on else 6)
+
+
+class PlaceDialog(wx.Dialog):
+    def __init__(self, parent, board_path, cfg, engine=None):
+        super().__init__(parent, title='Place parts \u2014 %s' % os.path.basename(board_path), style=wx.DEFAULT_DIALOG_STYLE | wx.RESIZE_BORDER)
+        self.cfg, self.engine, self.tmp, self.saved = cfg, engine, tempfile.TemporaryDirectory(), None
+        it = I.load(board_path) if cfg.get('engineered_nets', True) else None
+        self.rev = R.Review(board_path, it.data if it else None, self.tmp.name); self.stop = threading.Event(); self.running = False
+        box = wx.BoxSizer(wx.VERTICAL); top = wx.BoxSizer(wx.HORIZONTAL)
+        self.how = wx.Choice(self, choices=['New placement of all parts', 'Improve the placement there is']); self.how.SetSelection(0)
+        self.tries = wx.SpinCtrl(self, min=1, max=8, initial=3, size=(60, -1)); self.tries.SetToolTip('Each try is placed and test-routed; the best one is shown. More tries take longer.')
+        self.go = wx.Button(self, label='Place parts'); self.halt = wx.Button(self, label='Cancel'); self.halt.Disable()
+        for w, g in ((self.how, 0), (wx.StaticText(self, label='Tries'), 12), (self.tries, 4), (self.go, 12), (self.halt, 6)): top.Add(w, 0, wx.LEFT | wx.ALIGN_CENTER_VERTICAL, g)
+        box.Add(top, 0, wx.ALL, 8); self.head = wx.StaticText(self, label='Parts you locked in KiCad, and those named as fixed in the design intent, stay where they are. Your board is not changed.', style=wx.ST_NO_AUTORESIZE); box.Add(self.head, 0, wx.EXPAND | wx.LEFT | wx.RIGHT, 8)
+        mid = wx.BoxSizer(wx.HORIZONTAL); left = wx.BoxSizer(wx.VERTICAL); self.pic = Picture(self, self.click_part); left.Add(self.pic, 1, wx.EXPAND)
+        self.crowd = wx.CheckBox(self, label='Show where tracks will be crowded'); self.crowd.SetValue(True); left.Add(self.crowd, 0, wx.TOP, 4); mid.Add(left, 3, wx.EXPAND)
+        right = wx.BoxSizer(wx.VERTICAL); self.list = wx.ListCtrl(self, style=wx.LC_REPORT | wx.LC_SINGLE_SEL); [self.list.InsertColumn(i, t, width=w) for i, (t, w) in enumerate((('', 85), ('What', 330)))]
+        right.Add(self.list, 1, wx.EXPAND); self.kept = wx.StaticText(self, label=''); right.Add(self.kept, 0, wx.EXPAND | wx.TOP, 4)
+        row = wx.BoxSizer(wx.HORIZONTAL); self.all_b, self.none_b = wx.Button(self, label='Keep all but the marked parts'), wx.Button(self, label='Keep none'); row.Add(self.all_b); row.Add(self.none_b, 0, wx.LEFT, 6); right.Add(row, 0, wx.TOP, 4); mid.Add(right, 2, wx.EXPAND | wx.LEFT, 8)
+        box.Add(mid, 1, wx.EXPAND | wx.ALL, 8); self.log = wx.TextCtrl(self, style=wx.TE_MULTILINE | wx.TE_READONLY, size=(-1, 80)); box.Add(self.log, 0, wx.EXPAND | wx.LEFT | wx.RIGHT, 8)
+        end = wx.BoxSizer(wx.HORIZONTAL); self.back_b, self.see_b, self.save_b, self.close_b = (wx.Button(self, label=t) for t in ('Back to the last result', 'Look at it in KiCad', 'Save as a new board\u2026', 'Close')); end.Add(self.back_b); end.AddStretchSpacer()
+        for b in (self.see_b, self.save_b, self.close_b): end.Add(b, 0, wx.LEFT, 6)
+        box.Add(end, 0, wx.EXPAND | wx.ALL, 8); self.SetSizer(box)
+        ca = wx.GetClientDisplayRect(); w, h, mw, mh = ui_model.capped_open_size(1060, 720, ca.width, ca.height); self.SetMinSize((mw, mh)); self.SetSize(wx.Size(w, h))
+        for b, f in ((self.go, self.start), (self.halt, self.cancel), (self.back_b, self.back), (self.see_b, self.look), (self.save_b, self.save), (self.close_b, self.close), (self.all_b, self.keep_good), (self.none_b, self.keep_none)): b.Bind(wx.EVT_BUTTON, lambda e, f=f: f())
+        self.crowd.Bind(wx.EVT_CHECKBOX, lambda e: self._crowd()); self.list.Bind(wx.EVT_LIST_ITEM_SELECTED, lambda e: self.locate(e.GetIndex())); self.Bind(wx.EVT_CLOSE, lambda e: self.close()); self.refresh()
+
+    # ------------------------------------------------------------ show
+    def refresh(self):
+        r = self.rev.last; text = r['text'] if r else self.rev.before; p = self.pic
+        p.pic = R.picture(text); track, gap = solver.track_and_gap(self.rev.path); p.crowd = R.crowding(text, track + gap); p.moved = {m['ref'] for m in r['moved']} if r else set(); p.found = R.rows(r) if r else []; p.at = None
+        self.list.DeleteAllItems()
+        for i, f in enumerate(p.found): self.list.InsertItem(i, LEVEL[f['level']][0]); self.list.SetItem(i, 1, f['text']); self.list.SetItemTextColour(i, LEVEL[f['level']][1])
+        if r: self.head.SetLabel(R.headline(r) + '. Click a part to keep it where it is (green).')
+        self._kept(); self._buttons()
+
+    def _kept(self):
+        self.pic.keep = self.rev.keep; n = len(self.rev.keep); self.kept.SetLabel('%d part%s kept' % (n, '' if n == 1 else 's') if n else 'No parts kept'); self.pic.Refresh()
+
+    def _buttons(self):
+        r = bool(self.rev.last); on = not self.running
+        self.go.SetLabel('Place the rest again' if r and self.rev.keep else 'Place again' if r else 'Place parts'); self.go.Enable(on); self.halt.Enable(self.running)
+        for b, k in ((self.how, True), (self.tries, True), (self.all_b, r), (self.none_b, bool(self.rev.keep)), (self.back_b, len(self.rev.results) > 1), (self.see_b, r), (self.save_b, r)): b.Enable(on and k)
+        self.Layout()
+
+    def _crowd(self): self.pic.show_crowd = self.crowd.GetValue(); self.pic.Refresh()
+
+    def locate(self, i): self.pic.at = i; self.pic.Refresh()
+
+    def click_part(self, x, y):
+        if self.running: return
+        r = self.rev.nearest(x, y)
+        if r: self.rev.toggle(r); self._kept(); self._buttons()
+
+    def keep_good(self):
+        bad = {r for f in self.pic.found if f['level'] != 'wish' for r in f['refs']}; self.rev.keep = set(self.pic.pic['parts']) & set(self.rev.start) - bad; self._kept(); self._buttons()
+
+    def keep_none(self): self.rev.keep = set(); self._kept(); self._buttons()
+
+    # ------------------------------------------------------------ run
+    def _say(self, m):
+        if self.stop.is_set(): raise Stopped()
+        wx.CallAfter(self._add, str(m))
+
+    def _add(self, m):
+        if self: self.log.AppendText(m + '\n')
+
+    def start(self):
+        if self.running: return
+        self.running = True; self.stop.clear(); self._buttons(); tries, scratch = self.tries.GetValue(), self.how.GetSelection() == 0
+        run = self._remote if self.cfg.get('use_backend') and not self.engine else self._local
+        def work():
+            try: r, err = run(tries, scratch), None
+            except Stopped: r, err = None, 'Stopped.'
+            except Exception as e: r, err = None, str(e) or type(e).__name__
+            wx.CallAfter(self._done, r, err)
+        threading.Thread(target=work, daemon=True).start()
+
+    def _local(self, tries, scratch):
+        return self.rev.run_here(self.cfg, tries, scratch, threads=max(1, min(16, os.cpu_count() or 1)), log=self._say, cancelled=self.stop.is_set, engine=self.engine)
+
+    def _remote(self, tries, scratch):
+        url, tok = (self.cfg.get('backend_url') or 'http://127.0.0.1:8731').rstrip('/'), self.cfg.get('backend_token', ''); src, keep = self.rev.source()
+        jid = backend_client.submit_place(url, tok, src, {'keep': keep, 'scratch': scratch, 'tries': tries}, intent=self.rev.intent); self._say('Placing on the backend: job %s' % jid); seen = ''
+        while True:
+            if self.stop.wait(3): backend_client.cancel(url, tok, jid); raise Stopped()
+            j = backend_client.get_job(url, tok, jid); tail = j.get('log_tail') or ''
+            for l in [l for l in tail.splitlines() if l.startswith('[job] ') and l not in seen]: self._say(l[6:])
+            seen = tail
+            if j.get('status') == 'done': break
+            if j.get('status') in ('error', 'cancelled', 'interrupted'): raise RuntimeError('the backend job ended: %s' % (j.get('error') or j['status']))
+        r = backend_client.get_place(url, tok, jid); d = self.rev.round_dir(); os.makedirs(d, exist_ok=True); r['placed'] = backend_client.download_result(url, tok, jid, os.path.join(d, 'placed.kicad_pcb'))
+        for s, ext in zip(R.naming.sidecar_paths(self.rev.path), ('.kicad_pro', '.kicad_dru')):
+            if s: R.shutil.copyfile(s, os.path.join(d, 'placed' + ext))
+        return r
+
+    def _done(self, r, err):
+        if not self: return
+        self.running = False
+        if err: self._add(err); self.head.SetLabel(err.splitlines()[0][:300]); self._buttons(); return
+        self.rev.add(r); self.refresh()
+
+    def cancel(self): self.stop.set(); self.halt.Disable(); self._add('Stopping\u2026')
+
+    def back(self): self.rev.back(); self.refresh()
+
+    # ------------------------------------------------------------ out
+    def look(self):
+        p, lay = self.rev.save_marked(); self._add('A copy with the findings%s is open in KiCad, for looking only: %s' % (' drawn on layer %s' % lay if lay else '', p)); self._open(p)
+
+    def _open(self, p):
+        try: kicad_tools.open_board(p)
+        except OSError as e: wx.MessageBox('Could not open the board (%s).\n\nOpen it from KiCad: %s' % (e, p), 'Place parts', wx.OK | wx.ICON_ERROR, self)
+
+    def ask_save(self):
+        r = self.rev.last; n = len(r['faults']); warn = '\n\nIt still has %d placement fault%s.' % (n, '' if n == 1 else 's') if n else ''
+        gone = '\n\nThe tracks and vias that were on the board are not on the new one: the parts they joined have moved.' if any(x['removed_copper'] for x in self.rev.results) else ''
+        return wx.MessageBox('Save this placement as %s?\n\nYour own board stays as it is.%s%s' % (os.path.basename(R.placed_path(self.rev.path)), gone, warn), 'Place parts', wx.YES_NO | wx.ICON_QUESTION, self) == wx.YES
+
+    def save(self):
+        if not self.rev.last or not self.ask_save(): return None
+        try: self.saved = self.rev.save()
+        except OSError as e: wx.MessageBox('The board was not saved: %s' % e, 'Place parts', wx.OK | wx.ICON_ERROR, self); return None
+        self._add('Saved: %s' % self.saved); self.head.SetLabel('Saved as %s. Route that board next.' % os.path.basename(self.saved)); return self.saved
+
+    def close(self):
+        if self.running: self.stop.set()
+        self.EndModal(wx.ID_OK if self.saved else wx.ID_CANCEL) if self.IsModal() else self.Hide()

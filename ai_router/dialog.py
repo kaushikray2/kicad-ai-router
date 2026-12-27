@@ -47,6 +47,7 @@ try:
     from . import markings_model as eng_model
     from . import markings_dialog
     from . import intent_dialog
+    from . import place_dialog
     from .llm_client import LLMClient
     from . import engine_run
 except ImportError:
@@ -62,6 +63,7 @@ except ImportError:
     import markings_model as eng_model
     import markings_dialog
     import intent_dialog
+    import place_dialog
     from llm_client import LLMClient
     import engine_run
 
@@ -1040,13 +1042,17 @@ class RouterDialog(wx.Dialog):
         self.eng_open_btn = wx.Button(box, label='Open JSON\u2026')
         self.eng_repair_btn.Hide(); self.eng_open_btn.Hide()
         btns.Add(self.eng_intent_btn, 0, wx.RIGHT, 6)
+        self.eng_place_btn = wx.Button(box, label='Place parts\u2026')
+        self.eng_place_btn.SetToolTip('Place the parts of a board that is not laid out yet, look at the result, and save it as a new board')
+        btns.Add(self.eng_place_btn, 0, wx.RIGHT, 6)
         btns.Add(self.eng_markings_btn, 0, wx.RIGHT, 6)
         btns.Add(self.eng_repair_btn, 0, wx.RIGHT, 6)
         btns.Add(self.eng_open_btn, 0)
         s.Add(btns, 0, wx.TOP, 6)
-        self._config_controls += [self.eng_enable, self.eng_intent_btn, self.eng_markings_btn]
+        self._config_controls += [self.eng_enable, self.eng_intent_btn, self.eng_place_btn, self.eng_markings_btn]
         self.eng_enable.Bind(wx.EVT_CHECKBOX, self._on_eng_toggle)
         self.eng_intent_btn.Bind(wx.EVT_BUTTON, lambda e: self._open_intent_wizard())
+        self.eng_place_btn.Bind(wx.EVT_BUTTON, lambda e: self._open_place_dialog())
         self.eng_markings_btn.Bind(wx.EVT_BUTTON, lambda e: self._open_markings_editor())
         self.eng_repair_btn.Bind(wx.EVT_BUTTON, lambda e: self._open_markings_editor())
         self.eng_open_btn.Bind(wx.EVT_BUTTON, self._on_open_sidecar_json)
@@ -1144,6 +1150,24 @@ class RouterDialog(wx.Dialog):
         if saved:
             self._refresh_eng_group()
             self._on_settings_changed()
+
+    def _open_place_dialog(self):
+        board = self.board_ctrl.GetValue().strip()
+        if not board or not os.path.exists(board):
+            wx.MessageBox('Board file not found: %s' % board, 'AI Router', wx.OK | wx.ICON_ERROR)
+            return
+        try:
+            dlg = place_dialog.PlaceDialog(self, board, self.collect_cfg())
+        except (ValueError, OSError) as e:
+            wx.MessageBox('The board could not be read for placement: %s' % e, 'AI Router', wx.OK | wx.ICON_ERROR)
+            return
+        try:
+            dlg.ShowModal()
+            saved = dlg.saved
+        finally:
+            dlg.Destroy()
+        if saved:
+            self._log_ui('Placed board: %s \u2014 choose it above to route it.' % saved)
 
     def _on_open_sidecar_json(self, _evt):
         path = (self._eng_state or {}).get('path')

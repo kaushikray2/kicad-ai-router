@@ -116,8 +116,11 @@ def build_payload(board_path, overrides):
     return payload
 
 def submit(url, token, board_path, overrides):
+    return _submit(url, '/api/runs', token, build_payload(board_path, overrides))
+
+def _submit(url, path, token, payload):
     try:
-        out = json.loads(_req(url, '/api/runs', token, 'POST', build_payload(board_path, overrides), timeout=300))
+        out = json.loads(_req(url, path, token, 'POST', payload, timeout=300))
     except urllib.error.HTTPError as e:
         # (#335): show why the backend refused the job (a setting it
         # does not allow, LLM mode turned off, a full queue) instead
@@ -126,6 +129,15 @@ def submit(url, token, board_path, overrides):
         except Exception: why = e.reason
         raise RuntimeError('the backend refused the job (HTTP %d): %s' % (e.code, str(why)[:500])) from e
     return out['job_id']
+
+def submit_place(url, token, board_path, options, intent=None):
+    """A placement job; the board goes with its rules and design intent."""
+    p = build_payload(board_path, {'engineered_nets': False}); body = {k: p[k] for k in ('board_b64', 'board_name', 'pro_b64', 'dru_b64') if k in p}
+    if intent: body['intent_b64'] = base64.b64encode(json.dumps(intent).encode()).decode()
+    return _submit(url, '/api/place', token, dict(body, options=options))
+
+def get_place(url, token, job_id):
+    return json.loads(_req(url, '/api/runs/%s/place' % job_id, token, timeout=120))
 
 def get_job(url, token, job_id):
     return json.loads(_req(url, '/api/runs/' + job_id, token, timeout=60))

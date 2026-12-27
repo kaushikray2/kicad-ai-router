@@ -151,6 +151,10 @@ def memory_state(cfg, kb_used, started, path=None):
         return 'not_confirmed'
 
 
+# every portfolio leg of AUTO, and the placement's trial route, runs with these
+VARIANT_FLAGS = ['--soft-zones', '--keep-vias-off-pads', '--diff-pairs', '--si-rules', '--critical-auto']
+
+
 def route_flags(cfg, work, time_s=3600, open_only=True, relax=False, ignored_out=None):
     """The work/mode tail of an engine route command line.
 

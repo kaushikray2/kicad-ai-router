@@ -1,0 +1,184 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Automatic placement: what belongs together, the engine's constraint
+file, the selection gate and the flow, with a stand-in placer."""
+import json, os, sys
+
+import pytest
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from ai_router import kicad_text
+from ai_router.place import cluster, flow, gate, review, solver
+from fake_exe import write_fake_exe
+from place_samples import FULL, MCU, PLACER, board, fp, two
+
+
+def ties(spec): return {t['part']: (t['to'], t['to_pad'], t['why']) for t in spec['ties']}
+
+
+def test_what_belongs_together_is_found_from_the_netlist_alone():
+    s = cluster.propose(FULL); t = ties(s)
+    assert {t['C1'][:2], t['C2'][:2]} == {('U1', '1'), ('U1', '2')}                 # one per supply pin
+    assert t['Y1'][0] == 'U1' and t['C3'][0] == t['C4'][0] == 'Y1'
+    assert t['L1'][:2] == ('U2', '2') and t['C5'][:2] == ('U2', '1') and t['C7'][:2] == ('U2', '5')
+    assert t['R1'][:2] == t['R2'][:2] == ('U2', '3')
+    assert t['C6'][0] == 'L1'
+    assert s['separations'] == [{'a': ['R1', 'R2'], 'b': ['L1'], 'mm': 4, 'soft': True, 'why': 'feedback away from the switching node'}]
+    assert {c['name'] for c in s['clusters']} == {'U1', 'U2'}
+    heap = kicad_text.Board(FULL)                                                    # positions never decide
+    text = FULL
+    for f in heap.footprints: text = text.replace('(at %g %g) (property "Reference" "%s"' % (f['x'], f['y'], f['ref']), '(at 40 30) (property "Reference" "%s"' % f['ref'])
+    assert text != FULL and cluster.propose(text) == s
+
+
+def test_the_design_intent_wins():
+    intent = {'placement': {'decap_assign': [{'cap': 'C2', 'ic': 'U2', 'max_mm': 2}, {'cap': 'C5', 'ic': 'U2', 'pin': '1', 'max_mm': 2}], 'anchors': [{'ref': 'U1'}],
+                            'clusters': [{'name': 'mine', 'refs': ['R1', 'C1']}], 'separations': [{'a': ['U1'], 'b': ['L1'], 'mm': 15}], 'rooms': [{'name': 'a', 'refs': ['U2'], 'rect': [40, 5, 75, 55]}]}}
+    s = cluster.propose(FULL, intent)
+    assert any('C2' in n and 'no supply' in n for n in s['notes'])
+    assert [t for t in s['ties'] if t['part'] == 'C5'] == [{'part': 'C5', 'pad': '1', 'to': 'U2', 'to_pad': '1', 'net': '+12V', 'max_mm': 2, 'weight': 20, 'why': 'design intent'}]
+    assert s['clusters'][0]['refs'] == ['R1', 'C1'] and all('R1' not in c['refs'] and 'C1' not in c['refs'] for c in s['clusters'][1:])
+    assert s['separations'][0]['mm'] == 15 and not s['separations'][0].get('soft')
+    assert s['anchors'] == [{'ref': 'U1', 'why': 'design intent'}] and s['rooms'][0]['refs'] == ['U2']
+
+
+@pytest.mark.parametrize('text,want', [('100nF', 1e-7), ('0.1 uF', 1e-7), ('4u7', 4.7e-6), ('18pF', 1.8e-11), ('0,1\u00b5F 50V', 1e-7), ('DNP', None), ('10k', None), ('', None)])
+def test_capacitor_values(text, want):
+    got = cluster.farads(text); assert got == want or got == pytest.approx(want)
+
+
+def test_a_reference_used_twice_is_left_alone():
+    s = cluster.propose(board(MCU, two('C1', '100nF', 1, 1, '+3V3', 'GND'), two('C1', '100nF', 5, 5, '+3V3', 'GND')))
+    assert not s['ties'] and any('C1' in n for n in s['notes'])
+
+
+def test_a_logo_with_a_parts_name_counts_as_a_second_use():
+    s = cluster.propose(board(MCU, two('C1', '100nF', 1, 1, '+3V3', 'GND'), '(footprint "L:Logo" (layer "F.Cu") (at 5 5) (property "Reference" "U1" (at 0 0)))\n'))
+    assert not s['ties'] and any('U1' in n for n in s['notes'])
+
+
+def test_the_constraint_file_holds_only_what_the_engine_knows():
+    P = cluster.Parts(FULL); s = cluster.propose(FULL, {'placement': {'anchors': [{'ref': 'U1'}, {'ref': 'GONE'}], 'separations': [{'a': ['U1'], 'b': ['GONE'], 'mm': 3}], 'rooms': [{'name': 'a', 'refs': ['U2', 'GONE'], 'rect': [0, 0, 9, 9], 'side': 'top'}]}})
+    c = solver.constraint_file(s, P)
+    assert set(c) == {'version', 'ties', 'distances', 'rooms', 'fixed'} and c['fixed'] == ['U1'] and c['rooms'] == [{'refs': ['U2'], 'rect': [0, 0, 9, 9]}]
+    assert all(set(t) == {'part', 'pad', 'to', 'to_pad', 'weight'} for t in c['ties'])
+    assert c['distances'] == [{'a': ['R1', 'R2'], 'b': ['L1'], 'mm': 4, 'soft': True}]        # both chips are too small for free space round them
+
+
+def test_big_chips_get_room_for_their_tracks_and_their_own_parts_may_stay_close():
+    pads = [(str(i + 1), 'N%d' % i if i else '+3V3', '', -5 if i < 24 else 5, (i % 24) * .5 - 6) for i in range(48)]
+    text = board(fp('U1', 'BIG', 30, 30, pads), two('C1', '100nF', 1, 1, '+3V3', 'GND')); P = cluster.Parts(text); c = solver.constraint_file(cluster.propose(text), P, .2, .2)
+    d, = c['distances']; assert d['a'] == ['U1'] and d['b'] == '*' and d['except'] == ['C1'] and d['soft'] and d['mm'] == pytest.approx(24 * .4 / 2 * .6, abs=.01)
+    assert solver.constraint_file(cluster.propose(text), P, .2, .2, moat=0)['distances'] == []
+
+
+def v(kind, *items, sev='error'): return {'type': kind, 'severity': sev, 'description': kind, 'items': [{'description': i, 'pos': {'x': 1, 'y': 2}} for i in items]}
+
+
+def test_only_faults_the_placer_could_cause_count():
+    rep = {'violations': [v('courtyards_overlap', 'Footprint C1', 'Footprint U1'), v('courtyards_overlap', 'Footprint J1', 'Footprint U1'), v('clearance', 'Pad 1 [A] of U1 on F.Cu', 'Pad 2 [B] of U1 on F.Cu'),
+                          v('copper_edge_clearance', 'Segment on Edge.Cuts', 'Pad 1 [A] of C1 on F.Cu'), v('silk_overlap', 'Footprint C1', 'Footprint U1'), v('courtyards_overlap', 'Footprint C1', 'Footprint U1', sev='warning')]}
+    got = gate.faults(rep, {'C1'}); assert [(f['kind'], f['refs']) for f in got] == [('courtyards_overlap', ['C1', 'U1']), ('copper_edge_clearance', ['C1'])]
+    assert len(gate.faults(rep)) == 3 and got[0]['x'] == 1
+
+
+def test_a_part_put_down_beside_the_board_is_a_fault():
+    b = kicad_text.Board(board(MCU, two('C1', '100nF', 95, 20, '+3V3', 'GND'), two('C2', '100nF', 90, 20, '+3V3', 'GND'))); f = gate.off_board(b, {'C1', 'U1'})
+    assert [x['refs'] for x in f] == [['C1']] and len(gate.off_board(b)) == 2
+    assert review.rows({'faults': f, 'findings': []})[0]['text'] == 'C1: no room on the board, put down beside it'
+
+
+def test_findings_name_what_is_missed():
+    s = cluster.propose(FULL, {'placement': {'rooms': [{'name': 'left', 'refs': ['L1'], 'rect': [0, 0, 30, 60]}], 'separations': [{'a': ['U1'], 'b': ['Y1'], 'mm': 10}]}})
+    f = gate.findings(FULL, s); k = {(x['kind'], tuple(x['refs'])) for x in f}
+    assert ('tie', ('C2', 'U1')) in k                                                # 30 mm from its supply pin
+    assert ('room', ('L1',)) in k and ('separation', ('U1', 'Y1')) in k
+    assert all(x['hard'] for x in f if x['kind'] in ('room',) or x['refs'] == ['U1', 'Y1']) and not any(x['hard'] for x in f if x['kind'] == 'tie')
+    assert not any('L1' in x['refs'] for x in gate.findings(FULL, s, movable={'C2'}))
+
+
+def cand(faults=0, hard=0, open_=0, soft=0, length=1., vias=1):
+    r = {'faults': [{}] * faults, 'findings': [{'hard': True}] * hard + [{'hard': False}] * soft, 'open': open_, 'length_mm': length, 'vias': vias}; r['key'] = gate.key(r); return r
+
+
+def test_the_ranking_puts_faults_before_routing_before_wishes():
+    assert gate.best([cand(faults=1), cand(hard=1), cand(open_=3), cand(open_=1, soft=9), cand(open_=1, soft=2)]) == 4
+    assert gate.best([cand(open_=None), cand(open_=50)]) == 1 and gate.best([cand(length=5), cand(length=4), cand(length=4)]) == 1 and gate.best([]) is None
+
+
+@pytest.fixture
+def placed(tmp_path, monkeypatch):
+    b = tmp_path / 'b.kicad_pcb'; b.write_text(FULL, encoding='utf-8'); (tmp_path / 'b.kicad_pro').write_text('{}')
+    exe = write_fake_exe(str(tmp_path / 'tracemaker-place'), PLACER)
+    monkeypatch.setattr(gate, 'drc', lambda board, out, cli=None, **k: {'violations': [], 'unconnected_items': []})
+    monkeypatch.setattr(gate, 'probe', lambda board, out, cfg, *a: {'vias': 1, 'length_mm': float(kicad_text.Board(open(board, encoding='utf-8').read()).by_ref()['C2']['x'])})
+    return b, lambda **k: flow.place(str(b), None, {'placer_path': exe}, str(tmp_path / 'work'), log=lambda s: None, **k)
+
+
+def test_the_flow_picks_the_best_try_and_leaves_the_board_alone(placed):
+    b, run = placed; r = run(seeds=(2, 1, 9))
+    assert r['seed'] == 1 and len(r['candidates']) == 2 and len(r['errors']) == 1 and 'no room' in r['errors'][0]
+    assert [m['ref'] for m in r['moved']] == ['C2'] and r['moved'][0]['x'] == 21 and r['moved'][0]['x0'] == 40
+    assert b.read_text(encoding='utf-8') == FULL and r['removed_copper'] == 2                     # the locked via stays
+    out = kicad_text.Board(open(r['placed'], encoding='utf-8').read()); assert not out.tracks() and len(out.vias) == 1
+    json.dumps(r)
+
+
+def test_parts_the_user_keeps_do_not_move(placed):
+    _b, run = placed; assert run(seeds=(1,), keep=['C2'])['moved'] == []
+    with pytest.raises(ValueError, match='C99'): run(seeds=(1,), keep=['C99'])
+
+
+def test_no_placement_is_an_error_and_an_old_placer_is_named(placed, tmp_path):
+    _b, run = placed
+    with pytest.raises(RuntimeError, match='no placement came out.*no room'): run(seeds=(9,))
+    old = write_fake_exe(str(tmp_path / 'old-place'), '#!/usr/bin/env python3\nprint("--mode")')
+    with pytest.raises(solver.SolverError, match='too old'): solver.EnginePlacer(old)
+    with pytest.raises(solver.SolverError, match='needs the program'): solver.EnginePlacer('')
+
+
+def test_a_check_that_did_not_run_is_not_a_clean_one(tmp_path):
+    cli = write_fake_exe(str(tmp_path / 'kicad-cli'), '#!/usr/bin/env python3\nimport sys; sys.exit("broken")')
+    with pytest.raises(RuntimeError, match='could not check'): gate.drc(str(tmp_path / 'b.kicad_pcb'), str(tmp_path / 'o.json'), cli)
+
+
+# ------------------------------------------------------------ the review
+
+@pytest.fixture
+def rev(placed, tmp_path):
+    b, _run = placed; r = review.Review(str(b), None, str(tmp_path / 'review')); exe = str(tmp_path / 'tracemaker-place') + ('.cmd' if os.name == 'nt' else '')
+    return b, r, lambda tries=1: r.add(r.run_here({'placer_path': exe}, tries, True, log=lambda s: None))
+
+
+def test_the_review_loop_keeps_what_the_user_likes(rev):
+    b, r, go = rev; go(); assert [m['ref'] for m in r.last['moved']] == ['C2'] and r.source()[0] == r.last['placed'] != str(b)
+    assert review.headline(r.last).startswith('1 part placed \u00b7 no placement faults \u00b7 the test route completed')
+    assert r.nearest(21, 26) == 'C2' and r.nearest(79, 59) is None
+    assert r.toggle('C2') and r.source()[1] == ['C2']
+    x = go(); assert x['seed'] == 11 and [m['x'] for m in x['moved']] == [21] and not r.toggle('C2')       # still counted against the user's board
+    assert r.back()['seed'] == 1 and r.back()['seed'] == 1
+
+
+def test_saving_makes_a_new_board_and_never_overwrites(rev):
+    b, r, go = rev
+    with pytest.raises(ValueError): r.save()
+    (b.parent / 'b.ai-router-intent.json').write_text('{"version": 2}'); go(); d = r.save(); assert os.path.basename(d) == 'b-placed.kicad_pcb' and b.read_text(encoding='utf-8') == FULL
+    assert sorted(f for f in os.listdir(b.parent) if f.startswith('b-placed')) == ['b-placed.ai-router-intent.json', 'b-placed.kicad_pcb', 'b-placed.kicad_pro']
+    assert os.path.basename(r.save()) == 'b-placed-2.kicad_pcb'
+
+
+def test_rows_are_in_plain_words_worst_first():
+    res = {'faults': [{'kind': 'courtyards_overlap', 'refs': ['C1', 'U1'], 'x': 1, 'y': 2, 'text': 'x'}], 'findings': gate.findings(FULL, cluster.propose(FULL, {'placement': {'rooms': [{'name': 'left', 'refs': ['L1'], 'rect': [0, 0, 30, 60]}]}}))}
+    r = review.rows(res); assert [x['level'] for x in r[:2]] == ['fault', 'broken'] and r[0]['text'] == 'C1 and U1: overlap' and r[1]['text'] == 'L1 is outside its area (left)' and r[-1]['level'] == 'wish'
+    assert any(x['text'].startswith('C2 is ') and 'mm from U1; up to 3 mm is good (decoupling)' in x['text'] for x in r)
+
+
+def test_the_picture_and_the_crowding_map():
+    p = review.picture(FULL); assert len(p['outline']) == 4 and p['box'] == (0, 0, 80, 60) and p['parts']['U1']['side'] == 'top'
+    c = review.crowding(FULL, .4, 2.0); assert (c['nx'], c['ny']) == (40, 30) and len(c['use']) == 1200 and max(c['use']) > 0 and c['use'][-1] == 0
+
+
+def test_marks_go_on_an_unused_drawing_layer_only():
+    t = FULL.replace('(25 "Edge.Cuts" user)', '(25 "Edge.Cuts" user) (39 "User.1" user) (41 "User.2" user)').replace('(segment ', '(gr_line (start 0 0) (end 1 1) (layer "User.1"))\n(segment ', 1)
+    out, lay = review.marked_copy(t, [{'x': 5, 'y': 5, 'level': 'fault', 'text': 'x', 'refs': []}], {'x': 0, 'y': 0, 'cell': 2, 'nx': 2, 'ny': 1, 'use': [.1, .9]})
+    assert lay == 'User.2' and out.count('(layer "User.2")') == 3 and kicad_text.children(out) and [f['ref'] for f in kicad_text.Board(out).footprints] == [f['ref'] for f in kicad_text.Board(t).footprints]
+    assert review.marked_copy(FULL, [], None) == (FULL, None)

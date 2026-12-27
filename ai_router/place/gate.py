@@ -1,0 +1,168 @@
+# Copyright (C) 2026 SiliconBrane Inc.
+#
+# This file is part of KiCad AI Router.
+#
+# KiCad AI Router is free software: you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# (at your option) any later version.
+#
+# KiCad AI Router is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+# GNU General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License
+# along with KiCad AI Router. If not, see <https://www.gnu.org/licenses/>.
+#
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""The selection gate: which of several placements is the best one, and
+what is wrong with it.  Three judges: KiCad's own checks on the parts,
+the placement audit with the measured constraints, and a routing probe.
+
+A candidate's key is compared term by term, smaller is better:
+  (placement faults, broken hard rules, connections the probe left open,
+   constraints missed, wire length, vias)
+"""
+import collections
+import json
+import math
+import os
+import re
+import subprocess
+
+from .. import engine_run, kicad_text, kicad_tools
+from . import cluster
+
+FAULT_KINDS = frozenset(('courtyards_overlap', 'pth_inside_courtyard', 'npth_inside_courtyard', 'copper_edge_clearance', 'clearance', 'shorting_items', 'solder_mask_bridge', 'hole_clearance', 'hole_to_hole', 'items_not_allowed'))
+_REF = re.compile(r'(?:Footprint| of) (\S+)')
+
+
+def drc(board, out, cli=None, timeout_s=900, refill=True):
+    """kicad-cli's report on a board; raises when there is none, so a
+    check that did not run never reads as a clean one."""
+    if os.path.exists(out): os.remove(out)
+    p = subprocess.run([kicad_tools.kicad_cli(cli), 'pcb', 'drc', '--format', 'json', '--severity-all'] + (['--refill-zones'] if refill else []) + ['-o', out, board], capture_output=True, encoding='utf-8', errors='replace', timeout=timeout_s)
+    if not os.path.isfile(out): raise RuntimeError('KiCad could not check the placed board: %s' % (p.stderr or p.stdout or 'no report').strip()[-300:])
+    with open(out, encoding='utf-8') as f: return json.load(f)
+
+
+def faults(report, movable=None):
+    """Errors between two parts, or a part and the board edge, that involve
+    a part the placer moved: [{kind, refs, x, y, text}]."""
+    out = []
+    for v in report.get('violations') or []:
+        if v.get('type') not in FAULT_KINDS or v.get('severity') != 'error' or v.get('excluded'): continue
+        items = v.get('items') or []; refs = [(_REF.findall(i.get('description') or '') or [None])[0] for i in items]; named = [r for r in refs if r]
+        if len(items) > 1 and len(named) == len(items) and len(set(named)) == 1: continue      # inside one footprint: a library matter
+        if not named or (movable is not None and not set(named) & set(movable)): continue
+        at = (items[0].get('pos') or {}) if items else {}
+        out.append({'kind': v['type'], 'refs': sorted(set(named)), 'x': at.get('x'), 'y': at.get('y'), 'text': v.get('description') or v['type']})
+    return out
+
+
+def off_board(b, movable=None):
+    """Parts the placer moved that do not lie on the board: it sets those
+    it finds no room for down beside it."""
+    seg = outline(b); out = []
+    if not seg: return out
+    x0, x1 = min(min(s[0], s[2]) for s in seg), max(max(s[0], s[2]) for s in seg); y0, y1 = min(min(s[1], s[3]) for s in seg), max(max(s[1], s[3]) for s in seg)
+    for r, (a, c, z, d) in sorted(pad_boxes(b).items()):
+        if (movable is None or r in movable) and not (x0 <= (a + z) / 2 <= x1 and y0 <= (c + d) / 2 <= y1): out.append({'kind': 'off_board', 'refs': [r], 'x': (a + z) / 2, 'y': (c + d) / 2, 'text': 'no room on the board'})
+    return out
+
+
+def _gap(a, b):
+    return math.hypot(max(b[0] - a[2], a[0] - b[2], 0), max(b[1] - a[3], a[1] - b[3], 0))
+
+
+def outline(b):
+    """The board edge as short lines: [(x1, y1, x2, y2)]."""
+    out = []
+    for kind in ('gr_line', 'gr_rect', 'gr_arc', 'gr_circle', 'gr_poly'):
+        for a, _z in b.spans(kind):
+            t = kicad_text.parse(b.text, a)[0]
+            if kicad_text._val(t, 'layer') != 'Edge.Cuts': continue
+            p = lambda k: tuple(kicad_text._pt(t, k)[:2])
+            if kind == 'gr_line': pts = [p('start'), p('end')]
+            elif kind == 'gr_rect': (x0, y0), (x1, y1) = p('start'), p('end'); pts = [(x0, y0), (x1, y0), (x1, y1), (x0, y1), (x0, y0)]
+            elif kind == 'gr_arc': pts = kicad_text.arc_points(p('start'), p('mid'), p('end'))
+            elif kind == 'gr_circle': c, e = p('center'), p('end'); r = math.dist(c, e); pts = [(c[0] + r * math.cos(i * math.pi / 18), c[1] + r * math.sin(i * math.pi / 18)) for i in range(37)]
+            else: pts = [(float(n[1]), float(n[2])) for n in (kicad_text.get(t, 'pts') or [])[1:] if isinstance(n, list) and n[0] == 'xy']; pts += pts[:1]
+            out += [(*u, *v) for u, v in zip(pts, pts[1:])]
+    return out
+
+
+def pad_boxes(b):
+    """{ref: box over its pads}."""
+    out = {}
+    for f in b.footprints:
+        bx = [kicad_text.pad_box(p) for p in f['pads']]
+        if bx: out[f['ref']] = (min(x[0] for x in bx), min(x[1] for x in bx), max(x[2] for x in bx), max(x[3] for x in bx))
+    return out
+
+
+def findings(board, spec, movable=None):
+    """The constraints a placement misses: [{kind, refs, mm, limit, hard,
+    x, y, why}].  Only what the placer could have changed is listed."""
+    b = kicad_text.Board(board) if isinstance(board, str) else board; by = b.by_ref(); box = pad_boxes(b); out = []
+    can = lambda *refs: movable is None or any(r in movable for r in refs)
+    for t, mm in cluster.measure(b, spec):
+        if t.get('max_mm') and mm > t['max_mm'] and can(t['part'], t['to']):
+            f = by[t['part']]; out.append({'kind': 'tie', 'refs': [t['part'], t['to']], 'mm': round(mm, 2), 'limit': t['max_mm'], 'hard': False, 'x': f['x'], 'y': f['y'], 'why': t['why']})
+    for s in spec['separations']:
+        for r in s['a']:
+            for q in s['b']:
+                if r == q or r not in box or q not in box or not can(r, q): continue
+                d = _gap(box[r], box[q])
+                if d < s['mm'] - 1e-3: out.append({'kind': 'separation', 'refs': [r, q], 'mm': round(d, 2), 'limit': s['mm'], 'hard': not s.get('soft'), 'x': by[r]['x'], 'y': by[r]['y'], 'why': s.get('why') or ''})
+    for m in spec['rooms']:
+        for r in m['refs']:
+            if r not in box or not can(r): continue
+            q, w = box[r], m['rect']
+            if q[0] < w[0] - 1e-3 or q[1] < w[1] - 1e-3 or q[2] > w[2] + 1e-3 or q[3] > w[3] + 1e-3: out.append({'kind': 'room', 'refs': [r], 'mm': None, 'limit': None, 'hard': True, 'x': by[r]['x'], 'y': by[r]['y'], 'why': m.get('name') or 'outside its area'})
+    return out
+
+
+def probe(board, out, cfg, time_s=600, threads=8):
+    """Routes a copy of the placed board exactly as AUTO's main leg does;
+    judge() counts what stays open."""
+    exe = (cfg or {}).get('tracemaker_path')
+    if not exe or not os.path.isfile(exe): raise RuntimeError('no router engine to test the placement with')
+    rep = out + '.json'
+    for f in (out, rep):
+        if os.path.exists(f): os.remove(f)
+    p = subprocess.run([exe, 'route', board, '-o', out, '--relax', '--json', rep] + engine_run.VARIANT_FLAGS + engine_run.route_flags(dict(cfg, engine_memory=False), cfg.get('work', 40000000), time_s, relax=True) + ['--threads', str(threads)], capture_output=True, encoding='utf-8', errors='replace', timeout=time_s * 2 + 600)
+    if not os.path.isfile(out): raise RuntimeError('the test route stopped with code %s: %s' % (p.returncode, (p.stderr or p.stdout or '').strip()[-300:]))
+    with open(out, encoding='utf-8') as f: b = kicad_text.Board(f.read())
+    return {'vias': len(b.vias), 'length_mm': round(sum(math.hypot(x2 - x1, y2 - y1) for segs in b.tracks().values() for _l, x1, y1, x2, y2, _w in segs), 1)}
+
+
+def judge(board, spec, work, cfg, movable=None, route=True, time_s=600, threads=8):
+    """All judges on one placed board: {key, faults, findings, open, ...}."""
+    cli = (cfg or {}).get('kicad_cli'); r = {'board': board}
+    with open(board, encoding='utf-8') as f: text = f.read()
+    b = kicad_text.Board(text); r['faults'] = off_board(b, movable) + faults(drc(board, os.path.join(work, 'placed.drc.json'), cli), movable); r['findings'] = findings(b, spec, movable)
+    r['open'], r['vias'], r['length_mm'] = None, None, None
+    if route:
+        o = os.path.join(work, 'probe.kicad_pcb'); r.update(probe(board, o, cfg, time_s, threads))
+        for ext in ('.kicad_pro', '.kicad_dru'):
+            s = os.path.splitext(board)[0] + ext
+            if os.path.isfile(s):
+                with open(s, 'rb') as f, open(os.path.splitext(o)[0] + ext, 'wb') as g: g.write(f.read())
+        j = drc(o, os.path.join(work, 'probe.drc.json'), cli); r['open'] = len(j.get('unconnected_items') or [])
+    r['key'] = key(r); return r
+
+
+def key(r):
+    hard = sum(f['hard'] for f in r['findings']); big = float('inf')
+    return (len(r['faults']), hard, big if r['open'] is None else r['open'], len(r['findings']) - hard, big if r['length_mm'] is None else r['length_mm'], big if r['vias'] is None else r['vias'])
+
+
+def best(results):
+    """The index of the best candidate; the first of equals."""
+    return min(range(len(results)), key=lambda i: (results[i]['key'], i)) if results else None
+
+
+def by_kind(items):
+    return dict(collections.Counter(i['kind'] for i in items))

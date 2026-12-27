@@ -280,6 +280,9 @@ class Board:
              'locked': 'locked' in t or (_val(t, 'locked') == 'yes'), 'span': (a, b), 'lib': t[1] if len(t) > 1 and isinstance(t[1], str) else '', 'pads': []}
         f['courtyard'] = any(isinstance(n, list) and (_val(n, 'layer') or '').endswith('.CrtYd') for n in t)
         f['net_ties'] = [g for g in (get(t, 'net_tie_pad_groups') or [])[1:]]
+        f['value'] = next((n[2] for n in t if isinstance(n, list) and len(n) > 2 and ((n[0] == 'property' and n[1] == 'Value') or (n[0] == 'fp_text' and n[1] == 'value'))), '')
+        f['sheet'] = _val(t, 'sheetname') or '/'.join((_val(t, 'path') or '').split('/')[:-1]) or '/'
+        f['attr'] = [x for x in (get(t, 'attr') or [])[1:] if isinstance(x, str)]
         for n in t:
             if not (isinstance(n, list) and n and n[0] == 'pad'): continue
             p = _pt(n); w, h = (_pt(n, 'size') + [0, 0])[:2]
@@ -289,7 +292,8 @@ class Board:
             hx, hy = x + p[0] * c + p[1] * s, y - p[0] * s + p[1] * c; o = _pt(drill or [], 'offset')[:2]; q = math.radians(p[2] if len(p) > 2 else 0.0)
             f['pads'].append({'num': n[1], 'type': n[2], 'shape': n[3], 'hx': hx, 'hy': hy, 'x': hx + o[0] * math.cos(q) + o[1] * math.sin(q), 'y': hy - o[0] * math.sin(q) + o[1] * math.cos(q),
                               'rot': p[2] if len(p) > 2 else 0.0, 'w': w, 'h': h, 'drill': min(d) if d else None,
-                              'net': self._net(n), 'polys': _primitives(n) if n[3] == 'custom' else [], 'layers': (get(n, 'layers') or [])[1:], 'ref': ref, 'uuid': _val(n, 'uuid')})
+                              'net': self._net(n), 'polys': _primitives(n) if n[3] == 'custom' else [], 'layers': (get(n, 'layers') or [])[1:], 'ref': ref, 'uuid': _val(n, 'uuid'),
+                              'fn': _val(n, 'pinfunction') or '', 'kind': _val(n, 'pintype') or ''})
         return f
 
     @property
