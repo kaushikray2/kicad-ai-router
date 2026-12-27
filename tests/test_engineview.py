@@ -139,6 +139,16 @@ def test_through_the_pipeline(tmp_path, monkeypatch):
     assert 'AIRPAIR' not in open(out).read() and A in open(out).read()
 
 
+def test_who_may_enter_a_quiet_area():
+    p = pl.Pipeline.__new__(pl.Pipeline)
+    pad = lambda x, y, rot: {'x': x, 'y': y, 'w': 2.0, 'h': 0.4, 'skind': 'box', 'sx': 1.0, 'sy': 0.2, 'rot': rot}
+    up = 1.5707963267948966
+    pads = {'TURNED': [pad(5, 10.8, up)], 'BESIDE': [pad(5, 10.8, 0.0)], 'FLAT': [pad(10.8, 5, 0.0)], 'FAR': [pad(10.8, 5, up)],
+            'INSIDE': [pad(5, 5, 0.3)], 'AGND': [pad(90, 90, 0.0)], 'MY0': [pad(90, 90, 0.0)], '': [pad(5, 5, 0.0)]}
+    # a turned pad reaches in although its width and height as drawn do not
+    assert p._quiet_near([0, 0, 10, 10], pads, {'ground_nets': ['MY0']}) == ['AGND', 'FLAT', 'INSIDE', 'MY0', 'TURNED']
+
+
 def test_an_unmarked_board_goes_in_as_it_is(tmp_path):
     pytest.importorskip('pcbnew')
     import test_engineered_step3 as S

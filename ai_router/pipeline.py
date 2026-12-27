@@ -2613,12 +2613,8 @@ class Pipeline:
                     self._quiet_enforced.add(qi)
                     entries.append({'kind': 'quiet', 'name': cfg['name'],
                                     'nets': sorted(allowed),
-                                    # near: nets with a pad in there have to
-                                    # get out of it (used by _engine_view)
                                     'rects': [{'rect': r, 'layers': layers,
-                                               'near': sorted({n for n, ps in pads_by_net.items() for p in ps
-                                                               if n and r[0] - p['w'] / 2.0 < p['x'] < r[2] + p['w'] / 2.0
-                                                               and r[1] - p['h'] / 2.0 < p['y'] < r[3] + p['h'] / 2.0})}
+                                               'near': self._quiet_near(r, pads_by_net, cfg)}
                                               for r in raw]})
         if not entries:
             return None
@@ -2637,6 +2633,18 @@ class Pipeline:
                  'finisher/repair legs; quiet areas also in the engine passes'
                  % (out['entries'], out['rects']))
         return out
+
+    def _quiet_near(self, rect, pads_by_net, cfg):
+        """Nets the engine must let into a quiet area (_engine_view):
+        those with a pad reaching into it, which have to get out, and
+        ground, which quietnets.evaluate does not count either."""
+        near = {n for n in pads_by_net if n and _hvdomains.ground_like(n)} | set(cfg['ground_nets'])
+        for n, ps in pads_by_net.items():
+            for p in ps:
+                its = [('disc', p['x'], p['y'], 0.0)] + self._pad_shape_items(p)
+                if n and any(_quietnets._seg_hits_rect(it, rect, 0.0) for it in its):
+                    near.add(n)
+        return sorted(near)
 
     def _quiet_ctx(self, facts):
         layers = facts.get('layers') or []
@@ -2947,7 +2955,8 @@ class Pipeline:
             return inp, None
         rec = {'pairs': len(view.names) // 2, 'quiet_areas': view.areas, 'quiet_skipped': view.skipped}
         self._record('engine_view', rec)
-        self.log('Engine input: %d marked pair(s) named as pairs, %d quiet area(s) kept clear' % (rec['pairs'], rec['quiet_areas']))
+        self.log('Engine input: %d marked pair(s) named as pairs, %d quiet area(s) kept clear%s' % (rec['pairs'], rec['quiet_areas'],
+                 ', %d left out (a net name with a quote or backslash)' % view.skipped if view.skipped else ''))
         return view.path, view
 
     def _engine_restore(self, view, outp, reports, logs):
