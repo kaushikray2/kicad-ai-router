@@ -467,7 +467,18 @@ SPDX-License-Identifier: GPL-3.0-or-later
                 </td></tr>
               </tbody></table>
             </div></div></div>
-            <div class="col-lg-6"><div class="card h-100"><div class="card-body">
+            <div class="col-lg-6" x-cloak x-show="detail.kind === 'place'"><div class="card h-100"><div class="card-body">
+              <h3 class="h6 card-title">Placement</h3>
+              <p class="mb-0 text-body-secondary" x-show="!placeReport" x-text="detail.status === 'done' ? 'No placement report for this job.' : 'The result appears here when the job is done.'"></p>
+              <template x-if="placeReport"><div>
+                <p class="mb-2" x-text="placeReport.headline"></p>
+                <ul class="list-unstyled small mb-0">
+                  <template x-for="(row, ri) in (placeReport.rows || []).slice(0, 20)" :key="ri"><li :class="row.level === 'wish' ? 'text-body-secondary' : 'text-danger'" x-text="row.text"></li></template>
+                </ul>
+                <p class="small text-body-secondary mb-0" x-show="(placeReport.rows || []).length > 20" x-text="'and ' + ((placeReport.rows || []).length - 20) + ' more'"></p>
+              </div></template>
+            </div></div></div>
+            <div class="col-lg-6" x-show="detail.kind !== 'place'"><div class="card h-100"><div class="card-body">
               <h3 class="h6 card-title">Gate summary</h3>
               <p class="mb-0 text-body-secondary" x-show="!detail.gate">No gate record for this job.</p>
               <table class="table table-sm mb-0" x-show="detail.gate"><tbody>

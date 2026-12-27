@@ -177,3 +177,16 @@ def library_footprint_path(libs, fpid):
         return None
     p = os.path.join(d, name + '.kicad_mod')
     return p if os.path.exists(p) else None
+
+
+def rules_for(libs, fpids):
+    """{fpid: the rules of its library footprint, or None}."""
+    out = {}
+    for fpid in fpids:
+        if not fpid or fpid in out: continue
+        p = library_footprint_path(libs, fpid); out[fpid] = None
+        if p:
+            try:
+                with open(p, encoding='utf-8') as f: out[fpid] = parse_footprint_rules(f.read())  # v1.11.5 (#132): utf-8, as the tables
+            except Exception: pass
+    return out

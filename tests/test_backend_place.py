@@ -61,7 +61,7 @@ def test_the_runner_places_and_leaves_the_usual_files(tmp_path, monkeypatch):
     monkeypatch.setattr(gate, 'drc', lambda *a, **k: {'violations': [], 'unconnected_items': []}); monkeypatch.setattr(gate, 'probe', lambda *a: {'vias': 0, 'length_mm': 1.0}); rec = {}
     run_job.run_place({'placer_path': exe}, str(j), {'tries': 2, 'keep': ['R1']}, lambda **k: rec.update(k))
     assert rec['status'] == 'done' and rec['placement']['tries'] == 2 and rec['placement']['moved'] == 1
-    r = json.loads((j / 'place.json').read_text(encoding='utf-8')); assert {a['ref'] for a in r['spec']['anchors']} == {'U1', 'R1'} and r['placed'] == 'result.kicad_pcb'
+    r = json.loads((j / 'place.json').read_text(encoding='utf-8')); assert {a['ref'] for a in r['spec']['anchors']} == {'U1', 'R1'} and r['placed'] == 'result.kicad_pcb' and r['headline'] and isinstance(r['rows'], list)
     assert (j / 'result.kicad_pcb').is_file() and (j / 'result.kicad_pro').is_file()
     with pytest.raises(RuntimeError, match='options.tries'): run_job.run_place({}, str(j), {'tries': 99}, rec.update)
 

@@ -1617,19 +1617,7 @@ class Pipeline:
             libs = _library_rules.load_library_rules(self.board_path)
         except Exception as e:
             self.log('placement audit: library tables unreadable: %s' % e)
-        library = {}
-        for fp in facts.get('footprints') or []:
-            fpid = fp.get('fpid')
-            if not fpid or fpid in library:
-                continue
-            p = _library_rules.library_footprint_path(libs, fpid)
-            if p:
-                try:
-                    library[fpid] = _library_rules.parse_footprint_rules(open(p, encoding='utf-8').read())  # v1.11.5 (#132): utf-8, as the tables
-                except Exception:
-                    library[fpid] = None
-            else:
-                library[fpid] = None
+        library = _library_rules.rules_for(libs, [fp.get('fpid') for fp in facts.get('footprints') or []])
         rep = _placement_audit.audit(facts, library)
         rep['status'] = 'ok'
         self._audit = rep

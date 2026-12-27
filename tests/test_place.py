@@ -100,6 +100,37 @@ def cand(faults=0, hard=0, open_=0, soft=0, length=1., vias=1):
     r = {'faults': [{}] * faults, 'findings': [{'hard': True}] * hard + [{'hard': False}] * soft, 'open': open_, 'length_mm': length, 'vias': vias}; r['key'] = gate.key(r); return r
 
 
+def ruled(part, **rules): return part.replace('(property "Value"', ''.join('(property "%s" "%s" (at 0 0)) ' % kv for kv in rules.items()) + '(property "Value"', 1)
+
+
+def facts(text, **extra):
+    """What the worker's auditgeom says of a board, near enough."""
+    b = kicad_text.Board(text); box = gate.pad_boxes(b)
+    return {'outline_segments': [list(s) for s in gate.outline(b)], 'footprints': [dict({'ref': f['ref'], 'fpid': f['lib'], 'value': f['value'], 'x': f['x'], 'y': f['y'], 'rot': f['rot'], 'flipped': f['side'] == 'bottom', 'properties': f['rules'], 'zones': [], 'courtyard': list(box[f['ref']]), 'pads': [{k: p[k] for k in ('num', 'net', 'x', 'y')} for p in f['pads']]}, **extra.get(f['ref'], {})) for f in b.footprints]}
+
+
+def test_library_rules_are_judged_and_count_as_broken_rules():
+    t = board(ruled(MCU, AIRuleDecapMm='1.5', AIRuleEdgeClearanceMm='30'), two('C1', '100nF', 22, 24, '+3V3', 'GND'), two('R9', '1k', 60, 40, 'SIG', 'X')); b = kicad_text.Board(t)
+    zone = {'zones': [{'layers': ['F.Cu'], 'keepout': {'tracks': True}, 'outline': [[55, 35], [65, 35], [65, 45], [55, 45]]}]}
+    f = gate.rule_findings(b, facts(t, U1=zone), {}); assert {x['kind']: x['refs'] for x in f} == {'keepout': ['R9', 'U1'], 'decap': ['C1', 'U1'], 'edge': ['U1']} and all(x['hard'] for x in f)
+    assert [r['level'] for r in review.rows({'faults': [], 'findings': f})] == ['broken'] * 3
+    assert [x['kind'] for x in gate.rule_findings(b, facts(t, U1=zone), {}, {'R9'})] == ['keepout'], 'only what the placer moved'
+    back = t.replace('(footprint "L:P" (layer "F.Cu") (at 60 40)', '(footprint "L:P" (layer "B.Cu") (at 60 40)'); assert 'keepout' not in {x['kind'] for x in gate.rule_findings(kicad_text.Board(back), facts(back, U1=zone), {})}, 'the other side is free'
+
+
+def test_library_rules_steer_the_placer(tmp_path):
+    t = board(ruled(MCU, AIRuleDecapMm='1.5', AIRuleEdgeClearanceMm='4'), two('C1', '100nF', 22, 24, '+3V3', 'GND')); b = kicad_text.Board(t); p = tmp_path / 'b.kicad_pcb'; p.write_text(t, encoding='utf-8')
+    _lib, rules = gate.library(str(p), b); assert rules['U1'] == {'AIRuleDecapMm': '1.5', 'AIRuleEdgeClearanceMm': '4'}
+    tie = next(x for x in cluster.propose(t, None, rules)['ties'] if x['part'] == 'C1'); assert tie['max_mm'] == 1.5 and 'library rule' in tie['why']
+    assert flow.edge_rooms(b, rules, set())[0]['rect'] == [4, 4, 76, 56] and flow.edge_rooms(b, rules, {'U1'}) == [] and flow.edge_rooms(b, {'U1': {'AIRuleEdgeClearanceMm': '28'}}, set()) == []
+
+
+def test_the_audit_runs_only_where_there_are_rules(tmp_path, monkeypatch):
+    monkeypatch.setattr(gate, 'drc', lambda *a, **k: {}); ran = []; monkeypatch.setattr(gate, 'audit_facts', lambda p, w: ran.append(p) or {'footprints': []}); spec = cluster.propose(board(MCU))
+    for part, n in ((MCU, 0), (ruled(MCU, AIRuleDecapMm='2'), 1)):
+        p = tmp_path / 'b.kicad_pcb'; p.write_text(board(part), encoding='utf-8'); gate.judge(str(p), spec, str(tmp_path), {}, route=False); assert len(ran) == n
+
+
 def test_the_ranking_puts_faults_before_routing_before_wishes():
     assert gate.best([cand(faults=1), cand(hard=1), cand(open_=3), cand(open_=1, soft=9), cand(open_=1, soft=2)]) == 4
     assert gate.best([cand(open_=None), cand(open_=50)]) == 1 and gate.best([cand(length=5), cand(length=4), cand(length=4)]) == 1 and gate.best([]) is None

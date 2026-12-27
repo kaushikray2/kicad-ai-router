@@ -194,14 +194,14 @@ def run_place(cfg, jd, options, write_status):
     import job_policy
     bad = job_policy.check_place_options(options)   # the record on disk is checked again
     if bad: raise RuntimeError(bad[2])
-    from ai_router.place import flow
+    from ai_router.place import flow, review
     ip = os.path.join(jd, 'input.ai-router-intent.json'); intent = None
     if os.path.isfile(ip):
         from ai_router import intent as intent_file
         with open(ip, encoding='utf-8') as f: intent = intent_file.validate(json.load(f))
     r = flow.place(os.path.join(jd, 'input.kicad_pcb'), intent, cfg, os.path.join(jd, 'place'), seeds=range(1, options.get('tries', 3) + 1), keep=options.get('keep') or (),
                    scratch=options.get('scratch', True), threads=max(1, min(16, os.cpu_count() or 1)), log=lambda m: print('[job] ' + str(m), flush=True))
-    _atomic_copy(r['placed'], os.path.join(jd, 'result.kicad_pcb')); r['placed'] = 'result.kicad_pcb'
+    _atomic_copy(r['placed'], os.path.join(jd, 'result.kicad_pcb')); r['placed'] = 'result.kicad_pcb'; r.update(headline=review.headline(r), rows=review.rows(r))
     for ext in ('.kicad_pro', '.kicad_dru'):
         s = os.path.join(jd, 'input' + ext)
         if os.path.isfile(s): _atomic_copy(s, os.path.join(jd, 'result' + ext))

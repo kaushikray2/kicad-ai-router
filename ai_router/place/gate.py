@@ -31,7 +31,7 @@ import os
 import re
 import subprocess
 
-from .. import engine_run, kicad_text, kicad_tools
+from .. import engine_run, kicad_text, kicad_tools, library_rules, placement_audit
 from . import cluster
 
 FAULT_KINDS = frozenset(('courtyards_overlap', 'pth_inside_courtyard', 'npth_inside_courtyard', 'copper_edge_clearance', 'clearance', 'shorting_items', 'solder_mask_bridge', 'hole_clearance', 'hole_to_hole', 'items_not_allowed'))
@@ -124,6 +124,38 @@ def findings(board, spec, movable=None):
     return out
 
 
+def library(board_path, b):
+    """The rules of the footprints a board uses: ({fpid: library rules or
+    None}, {ref: AIRule fields}).  The board's own fields win, as in the audit."""
+    lib = library_rules.rules_for(library_rules.load_library_rules(board_path), [f['lib'] for f in b.footprints])
+    return lib, {f['ref']: f['rules'] or dict((lib.get(f['lib']) or {}).get('properties') or {}) for f in b.footprints}
+
+
+def audit_facts(board, work):
+    """What the placement audit needs to know, read by KiCad itself."""
+    out = os.path.join(work, 'audit.json')
+    if os.path.exists(out): os.remove(out)
+    p = subprocess.run([kicad_tools.python_exe(), os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'worker.py'), 'auditgeom', '--board', board, '--result', out], capture_output=True, encoding='utf-8', errors='replace', timeout=600, env=kicad_tools.child_env())
+    if not os.path.isfile(out): raise RuntimeError('the placement audit did not run: %s' % (p.stderr or p.stdout or 'no report').strip()[-300:])
+    with open(out, encoding='utf-8') as f: return json.load(f)
+
+
+def rule_findings(b, facts, lib, movable=None):
+    """The placement audit's (#42) complaints the placer could have avoided,
+    in the form of findings()."""
+    by = b.by_ref(); user = dict(b.copper); out = []; can = lambda *refs: movable is None or any(r in movable for r in refs)
+    def add(kind, refs, mm, limit): f = by[refs[0]]; out.append({'kind': kind, 'refs': refs, 'mm': mm, 'limit': limit, 'hard': True, 'x': f['x'], 'y': f['y'], 'why': 'library rule'})
+    def reaches(r, layers): f = by[r]; return any(p['drill'] for p in f['pads']) or user.get('B.Cu' if f['side'] == 'bottom' else 'F.Cu') in layers
+    for ref, item in sorted(placement_audit.audit(facts, lib)['footprints'].items()):
+        for c in item['checks']:
+            if c['kind'] == 'keepout_intrusion':
+                q = c['intruder']
+                if q in by and by[q]['pads'] and can(ref, q) and reaches(q, c['layers'] or []) and not any(o['kind'] == 'keepout' and o['refs'] == [q, ref] for o in out): add('keepout', [q, ref], None, None)
+            elif c['kind'] == 'decoupling' and not c['ok'] and c['nearest_cap'] and can(ref, c['nearest_cap']): add('decap', [c['nearest_cap'], ref], c['distance_mm'], c['budget_mm'])
+            elif c['kind'] == 'edge_clearance' and not c['ok'] and can(ref): add('edge', [ref], c['distance_mm'], c['budget_mm'])
+    return out
+
+
 def probe(board, out, cfg, time_s=600, threads=8):
     """Routes a copy of the placed board exactly as AUTO's main leg does;
     judge() counts what stays open."""
@@ -138,11 +170,13 @@ def probe(board, out, cfg, time_s=600, threads=8):
     return {'vias': len(b.vias), 'length_mm': round(sum(math.hypot(x2 - x1, y2 - y1) for segs in b.tracks().values() for _l, x1, y1, x2, y2, _w in segs), 1)}
 
 
-def judge(board, spec, work, cfg, movable=None, route=True, time_s=600, threads=8):
-    """All judges on one placed board: {key, faults, findings, open, ...}."""
+def judge(board, spec, work, cfg, movable=None, route=True, time_s=600, threads=8, lib=None):
+    """All judges on one placed board: {key, faults, findings, open, ...}.
+    `lib`: the library rules of its footprints, from library()."""
     cli = (cfg or {}).get('kicad_cli'); r = {'board': board}
     with open(board, encoding='utf-8') as f: text = f.read()
     b = kicad_text.Board(text); r['faults'] = off_board(b, movable) + faults(drc(board, os.path.join(work, 'placed.drc.json'), cli), movable); r['findings'] = findings(b, spec, movable)
+    if any(f['rules'] or f['keepouts'] for f in b.footprints) or any(v and (v.get('properties') or v.get('zones')) for v in (lib or {}).values()): r['findings'] += rule_findings(b, audit_facts(board, work), lib or {}, movable)
     r['open'], r['vias'], r['length_mm'] = None, None, None
     if route:
         o = os.path.join(work, 'probe.kicad_pcb'); r.update(probe(board, o, cfg, time_s, threads))

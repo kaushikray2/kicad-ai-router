@@ -60,12 +60,15 @@ def crowding(text, pitch=0.4, cell=2.0):
 
 def rows(result):
     """[{kind, level, refs, text, x, y}], worst first; level is 'fault',
-    'broken' (a rule of the design intent) or 'wish'."""
+    'broken' (a rule of the design intent or the library) or 'wish'."""
     out = [{'kind': 'fault', 'level': 'fault', 'refs': f['refs'], 'text': '%s: %s' % (' and '.join(f['refs']), FAULT_TEXT.get(f['kind'], f['text'])), 'x': f['x'], 'y': f['y']} for f in result['faults']]
     for f in sorted(result['findings'], key=lambda f: (not f['hard'], -((f['mm'] or 0) - (f['limit'] or 0)))):
         r = f['refs']
         t = {'tie': lambda: '%s is %.1f mm from %s; up to %g mm is good (%s)' % (r[0], f['mm'], r[1], f['limit'], f['why']),
              'separation': lambda: '%s and %s are %.1f mm apart; at least %g mm is wanted%s' % (r[0], r[1], f['mm'], f['limit'], ' (%s)' % f['why'] if f['why'] else ''),
+             'keepout': lambda: '%s lies in the area %s must have free (library rule)' % tuple(r),
+             'decap': lambda: '%s, the nearest capacitor of %s, is %.1f mm away; its footprint asks for at most %g mm' % (r[0], r[1], f['mm'], f['limit']),
+             'edge': lambda: '%s is %.1f mm from the board edge; its footprint asks for at least %g mm' % (r[0], f['mm'], f['limit']),
              'room': lambda: '%s is outside its area (%s)' % (r[0], f['why'])}[f['kind']]()
         out.append({'kind': f['kind'], 'level': 'broken' if f['hard'] else 'wish', 'refs': r, 'text': t, 'x': f['x'], 'y': f['y']})
     return out
@@ -74,7 +77,7 @@ def rows(result):
 def headline(r):
     """The result in one line."""
     n = len(r['moved']); f = len(r['faults']); hard = sum(x['hard'] for x in r['findings']); soft = len(r['findings']) - hard; bits = ['%d part%s placed' % (n, '' if n == 1 else 's'), '%d placement fault%s' % (f, '' if f == 1 else 's') if f else 'no placement faults']
-    if hard: bits.append('%d of your rules not met' % hard)
+    if hard: bits.append('%d rule%s not met' % (hard, '' if hard == 1 else 's'))
     if r['open'] is not None: bits.append('the test route completed' if not r['open'] else 'the test route left %d connection%s open' % (r['open'], '' if r['open'] == 1 else 's'))
     if soft: bits.append('%d suggestion%s not met' % (soft, '' if soft == 1 else 's'))
     return ' \u00b7 '.join(bits)

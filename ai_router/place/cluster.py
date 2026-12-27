@@ -301,8 +301,15 @@ class _Finder:
         return [{'name': h, 'refs': [h] + sorted(v, key=lambda r: (_PREFIX.match(r) and _PREFIX.match(r)[1], _num(r))), 'why': 'parts that serve %s' % h} for h, v in sorted(out.items())]
 
 
-def propose(board, intent=None):
-    """The constraints of one board.  `intent` is the design intent's data."""
+def rule_mm(v):
+    try: v = float(v)
+    except (TypeError, ValueError): return None
+    return v if v > 0 else None
+
+
+def propose(board, intent=None, rules=None):
+    """The constraints of one board.  `intent` is the design intent's data,
+    `rules` the AIRule fields of each part's footprint: {ref: {name: value}}."""
     P = Parts(board, intent); f = _Finder(P); intent = intent or {}; pl = intent.get('placement') or {}; notes = []
     for e in pl.get('decap_assign') or []:                # said by the user: before anything is found
         c, u = P.parts.get(e['cap']), P.parts.get(e['ic'])
@@ -311,6 +318,9 @@ def propose(board, intent=None):
         if i is None: notes.append('decoupling %s for %s: they share no supply' % (e['cap'], e['ic'])); continue
         f.tie(e['cap'], u['pads'][i]['net'], e['ic'], i, e.get('max_mm') or 3, 20, 'design intent')
     f.crystals(); f.switchers(); f.linear(); f.protection(); f.decaps()
+    for t in f.ties:
+        mm = rule_mm(((rules or {}).get(t['to']) or {}).get('AIRuleDecapMm'))
+        if mm and t['why'] == 'decoupling': t.update(max_mm=mm, weight=18, why='decoupling, library rule')
     clusters = f.groups(); said = {}
     for e in pl.get('clusters') or []:
         for r in e['refs']: said[r] = e['name']

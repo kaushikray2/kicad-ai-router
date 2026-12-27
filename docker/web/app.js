@@ -67,7 +67,7 @@ document.addEventListener('alpine:init', () => {
     selftest: [], stMsg: '', stOk: true,
     jobs: [], jobFilter: {q: '', status: '', kind: ''}, jobPage: 1, jobPageSize: 15,
     confirmState: {title: '', body: '', confirmLabel: 'Confirm', danger: false, fn: null},
-    detail: null, detailId: '', detailRaw: false, previewErr: false,
+    detail: null, placeReport: null, detailId: '', detailRaw: false, previewErr: false,
     logText: '', logOffset: 0, logEof: false, logFollow: true, logBusy: false,
     njFiles: {board: null, pro: null, dru: null}, njOverrides: '', njError: '', njDrag: false,
     secUsers: [], secSessions: [], auditEntries: [], auditMore: false,
@@ -402,6 +402,10 @@ document.addEventListener('alpine:init', () => {
     async detailLoad() {
       if (!this.detailId) return;
       try { const r = await this.api('/api/runs/' + this.detailId, {quiet: true}); if (r.ok) this.detail = await r.json(); } catch (e) {}
+      const d = this.detail;
+      if (!d || d.kind !== 'place' || d.status !== 'done') { this.placeReport = null; return; }
+      if (this.placeReport && this.placeReport.id === d.id) return;
+      try { const r = await this.api('/api/runs/' + d.id + '/place', {quiet: true}); if (r.ok) this.placeReport = Object.assign(await r.json(), {id: d.id}); } catch (e) {}
     },
     async logPoll() {
       // Tail-follow on the chunked log endpoint: follow next_offset

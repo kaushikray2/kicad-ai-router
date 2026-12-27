@@ -282,6 +282,8 @@ class Board:
         f['net_ties'] = [g for g in (get(t, 'net_tie_pad_groups') or [])[1:]]
         f['value'] = next((n[2] for n in t if isinstance(n, list) and len(n) > 2 and ((n[0] == 'property' and n[1] == 'Value') or (n[0] == 'fp_text' and n[1] == 'value'))), '')
         f['sheet'] = _val(t, 'sheetname') or '/'.join((_val(t, 'path') or '').split('/')[:-1]) or '/'
+        f['rules'] = {n[1]: n[2] for n in t if isinstance(n, list) and len(n) > 2 and n[0] == 'property' and isinstance(n[1], str) and n[1].startswith('AIRule')}
+        f['keepouts'] = sum(isinstance(n, list) and bool(n) and n[0] == 'zone' for n in t)
         f['attr'] = [x for x in (get(t, 'attr') or [])[1:] if isinstance(x, str)]
         for n in t:
             if not (isinstance(n, list) and n and n[0] == 'pad'): continue

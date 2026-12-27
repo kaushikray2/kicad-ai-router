@@ -60,15 +60,30 @@ def moved(before, after):
     return out
 
 
+def edge_rooms(b, rules, taken):
+    """A room for each part whose footprint asks for a distance to the
+    board edge, unless it already has one or would not fit."""
+    seg = gate.outline(b); box = gate.pad_boxes(b); out = []
+    if not seg: return out
+    x0, x1 = min(min(s[0], s[2]) for s in seg), max(max(s[0], s[2]) for s in seg); y0, y1 = min(min(s[1], s[3]) for s in seg), max(max(s[1], s[3]) for s in seg)
+    for r, f in sorted(rules.items()):
+        mm = cluster.rule_mm(f.get('AIRuleEdgeClearanceMm'))
+        if not mm or r in taken or r not in box: continue
+        need = 2 * mm + max(box[r][2] - box[r][0], box[r][3] - box[r][1])
+        if need < min(x1 - x0, y1 - y0): out.append({'name': '%g mm from the board edge, library rule' % mm, 'refs': [r], 'rect': [round(v, 3) for v in (x0 + mm, y0 + mm, x1 - mm, y1 - mm)]})
+    return out
+
+
 def place(board_path, intent, cfg, work, seeds=(1, 2, 3), keep=(), scratch=True, route=True, probe_s=300, threads=8, effort=1.0, engine=None, log=print, cancelled=lambda: False):
     """`keep`: references that stay where they are ("lock what I like").
     `scratch`: from nothing; False improves the placement it finds."""
     t0 = time.time(); os.makedirs(work, exist_ok=True)
     with open(board_path, encoding='utf-8', newline='') as f: text = f.read()
-    parts = cluster.Parts(text, intent); spec = cluster.propose(text, intent)
+    parts = cluster.Parts(text, intent); lib, rules = gate.library(board_path, parts.b); spec = cluster.propose(text, intent, rules)
     unknown = sorted(set(keep) - set(parts.parts))
     if unknown: raise ValueError('not on the board: %s' % ', '.join(unknown))
     have = {a['ref'] for a in spec['anchors']}; spec['anchors'] += [{'ref': r, 'why': 'kept by you'} for r in sorted(set(keep) - have)]
+    spec['rooms'] += edge_rooms(parts.b, {r: f for r, f in rules.items() if r in parts.parts}, {r for m in spec['rooms'] for r in m['refs']} | {a['ref'] for a in spec['anchors']} | {r for r, f in parts.parts.items() if f['locked']})
     bare, gone = strip_copper(text); src = os.path.join(work, 'input.kicad_pcb'); _write(src, bare)
     side = [(s, e) for s, e in zip(naming.sidecar_paths(board_path), ('.kicad_pro', '.kicad_dru')) if s]
     for s, e in side: shutil.copyfile(s, os.path.join(work, 'input' + e))
@@ -82,7 +97,7 @@ def place(board_path, intent, cfg, work, seeds=(1, 2, 3), keep=(), scratch=True,
         for f, e in side: shutil.copyfile(f, os.path.join(d, 'placed' + e))
         try:
             rep = engine.run(src, cons, out, seed=s, scratch=scratch); mv = {p['ref'] for p in rep.get('placement') or [] if p.get('movable')}
-            r = gate.judge(out, spec, d, cfg, movable=mv or None, route=route, time_s=probe_s, threads=threads)
+            r = gate.judge(out, spec, d, cfg, movable=mv or None, route=route, time_s=probe_s, threads=threads, lib=lib)
         except (solver.SolverError, RuntimeError, OSError, ValueError) as e:
             errors.append('try %d: %s' % (s, e)); log(errors[-1]); continue
         r.update(seed=s, legal=rep['legal'], movable=len(mv)); res.append(r)
