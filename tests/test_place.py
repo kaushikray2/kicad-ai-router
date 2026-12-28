@@ -222,7 +222,7 @@ def test_a_part_in_two_rooms_gets_what_they_share():
 
 
 def test_modules_without_a_courtyard_must_not_lie_on_each_other():
-    module = lambda ref, x, y, rot=0, **k: fp(ref, 'module', x, y, [(str(i), 'N%d' % i, '', -7 if i < 6 else 7, (i % 6) * 2.5 - 6) for i in range(12)], rot=rot, **k)
+    module = lambda ref, x, y, rot=0, **k: fp(ref, 'module', x, y, [(str(i), 'N%d' % i, '', -7 if i < 6 else 7, (i % 6) * 2.5 - 6) for i in range(12)], rot=rot, yard=False, **k)
     on = lambda *p: [f['refs'] for f in gate.bodies(kicad_text.Board(board(*p)))]
     assert on(module('U1', 20, 20), module('U2', 24, 23)) == [['U1', 'U2']] and on(module('U1', 20, 20), two('R1', '1k', 20, 20, 'A', 'B')) == [['R1', 'U1']]
     assert on(module('U1', 20, 20), module('U2', 50, 20)) == [] and on(module('U1', 20, 20), module('U2', 34.6, 20)) == []      # apart; side by side

@@ -38,11 +38,11 @@ FAULT_KINDS = frozenset(('courtyards_overlap', 'pth_inside_courtyard', 'npth_ins
 _REF = re.compile(r'(?:Footprint| of) (\S+)')
 
 
-def drc(board, out, cli=None, timeout_s=900, refill=True):
+def drc(board, out, cli=None, timeout_s=900, refill=True, parity=False):
     """kicad-cli's report on a board; raises when there is none, so a
     check that did not run never reads as a clean one."""
     if os.path.exists(out): os.remove(out)
-    p = subprocess.run([kicad_tools.kicad_cli(cli), 'pcb', 'drc', '--format', 'json', '--severity-all'] + (['--refill-zones'] if refill else []) + ['-o', out, board], capture_output=True, encoding='utf-8', errors='replace', timeout=timeout_s)
+    p = subprocess.run([kicad_tools.kicad_cli(cli), 'pcb', 'drc', '--format', 'json', '--severity-all'] + (['--refill-zones'] if refill else []) + (['--schematic-parity'] if parity else []) + ['-o', out, board], capture_output=True, encoding='utf-8', errors='replace', timeout=timeout_s)
     if not os.path.isfile(out): raise RuntimeError('KiCad could not check the placed board: %s' % (p.stderr or p.stdout or 'no report').strip()[-300:])
     with open(out, encoding='utf-8') as f: return json.load(f)
 

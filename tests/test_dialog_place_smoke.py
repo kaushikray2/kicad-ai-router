@@ -14,7 +14,7 @@ except ImportError:  # no desktop here; run as a script it needs wx
 from ai_router import dialog as dlgmod, place_dialog as D
 from ai_router.place import gate
 from test_dialog_eng_smoke import shoot
-from place_samples import FULL
+from place_samples import FULL, MCU, board, two
 
 
 class Engine:
@@ -22,7 +22,7 @@ class Engine:
     def run(self, src, cons, out, seed=1, scratch=True, extra=()):
         t = open(src, encoding='utf-8').read()
         if 'C2' not in cons['fixed']:
-            i = t.index('(property "Reference" "C2"'); a = t.rindex('(at ', 0, i); t = t[:a] + '(at %d 26) ' % (20 + seed) + t[i:]
+            i = t.index('(property "Reference" "C2"'); a = t.rindex('(at ', 0, i); t = t[:a] + '(at %d 26) ' % (20 + seed % 100) + t[i:]
         open(out, 'w', encoding='utf-8').write(t); return {'legal': True, 'placement': [{'ref': 'C2', 'movable': True}]}
 
 
@@ -51,6 +51,13 @@ def main():
     dlg.ask_save = lambda: True; p = dlg.save(); assert os.path.basename(p) == 'b-placed.kicad_pcb' and open(path, encoding='utf-8').read() == FULL
     dlg.engine.run = lambda *a, **k: (_ for _ in ()).throw(RuntimeError('no room on the board')); dlg.start(); wait(dlg); assert 'no room on the board' in dlg.head.GetLabel() and dlg.go.IsEnabled()
     dlg.Destroy()
+    # parts that are not ready: the window shows them, asks, and places only after a yes
+    q = os.path.join(d, 'q.kicad_pcb'); open(q, 'w', encoding='utf-8').write(board(MCU, two('C2', '1u', 40, 50, '+3V3', 'GND', yard=False), two('R7', '1k', 60, 50, 'SIG', 'GND', yard=False).replace(' smd ', ' thru_hole ').replace('(size 0.6 0.6)', '(size 0.6 0.6) (drill 0.3)')))
+    dlg = D.PlaceDialog(None, q, {}, engine=Engine()); dlg.tries.SetValue(1); asked = []; answer = [False]
+    dlg.ask_parts = lambda bad: asked.append([r['kind'] for r in bad]) or answer[0]
+    dlg.start(); wait(dlg); assert asked == [['no_size', 'no_courtyard']] and not dlg.rev.results and dlg.list.GetItemText(0) == 'Part' and 'R7' in dlg.list.GetItemText(0, 1), (asked, dlg.head.GetLabel()); shoot(dlg, 'place-4-parts.png')
+    answer[0] = True; dlg.start(); wait(dlg); assert len(dlg.rev.results) == 1 and dlg.rev.last['left_out'] == ['R7'] and dlg.rev.last['repaired'] == ['C2'], dlg.head.GetLabel(); shoot(dlg, 'place-5-without.png')
+    dlg.start(); wait(dlg); assert len(asked) == 2 and len(dlg.rev.results) == 2, 'the answer holds for the next round'; dlg.Destroy()
     r = dlgmod.RouterDialog(None, path); assert r.eng_place_btn.IsEnabled(); shoot(r, 'place-main.png', scroll_to=r.eng_place_btn); r.Destroy(); print('OK')
 
 

@@ -25,7 +25,7 @@ import os
 import shutil
 
 from .. import kicad_text, naming
-from . import cluster, flow, gate, solver
+from . import cluster, flow, gate, precheck, solver
 
 FAULT_TEXT = {'courtyards_overlap': 'overlap', 'pth_inside_courtyard': 'a hole of one lies under the other', 'npth_inside_courtyard': 'a hole of one lies under the other', 'copper_edge_clearance': 'too close to the board edge',
               'clearance': 'copper too close', 'shorting_items': 'copper touches', 'solder_mask_bridge': 'solder mask openings run together', 'hole_clearance': 'copper too close to a hole', 'hole_to_hole': 'holes too close', 'items_not_allowed': 'inside a keepout', 'off_board': 'not on the board', 'bodies_overlap': 'one lies on the other'}
@@ -76,6 +76,9 @@ def rows(result):
     if not off and result.get('packed') and result.get('open') and not result.get('both_sides'): out.append({'kind': 'note', 'level': 'note', 'refs': [], 'text': 'The parts only just fit, so there is little room for tracks. Letting parts go on both sides makes room; assembly on two sides costs more', 'x': None, 'y': None})
     over = [m['ref'] for m in result.get('moved') or [] if m.get('side0') and m['side0'] != m['side']]
     if over: out.append({'kind': 'note', 'level': 'note', 'refs': over, 'text': '%d part%s went to the other side of the board (%s%s)' % (len(over), '' if len(over) == 1 else 's', ', '.join(over[:8]), ', ...' if len(over) > 8 else ''), 'x': None, 'y': None})
+    fix, left = result.get('repaired') or [], result.get('left_out') or []
+    if left: out.append({'kind': 'left_out', 'level': 'part', 'refs': left, 'text': 'Not placed, because %s did not pass the parts check: %s. Put %s in place by hand, or repair %s in KiCad and place again' % (('it', precheck.some(left, 8), 'it', 'it') if len(left) == 1 else ('they', precheck.some(left, 8), 'them', 'them')), 'x': None, 'y': None})
+    if fix: out.append({'kind': 'repaired', 'level': 'note', 'refs': fix, 'text': 'A courtyard was drawn on this board for %s. Correct the footprints in your library too, or Update Footprints from Library takes them away again' % precheck.some(fix, 8), 'x': None, 'y': None})
     c = result.get('connectors')
     if c: out.append({'kind': 'note', 'level': 'note', 'refs': c, 'text': '%s free to move. Only you know where your enclosure needs a connector: put it there, lock it in KiCad and place again (%s%s)' % ('%d connectors were' % len(c) if len(c) > 1 else 'A connector was', ', '.join(c[:8]), ', ...' if len(c) > 8 else ''), 'x': None, 'y': None})
     return out
@@ -122,7 +125,7 @@ class Review:
     """The loop: place, look, keep what is good, place the rest again."""
 
     def __init__(self, board_path, intent, work):
-        self.path, self.intent, self.work = board_path, intent, work; self.results = []; self.keep = set()
+        self.path, self.intent, self.work = board_path, intent, work; self.results = []; self.keep = set(); self.checked = None; self.fix = False; self.leave = []
         with open(board_path, encoding='utf-8', newline='') as f: self.before = f.read()
         self.start = flow.positions(self.before)
 
@@ -134,11 +137,22 @@ class Review:
         latest result, so the kept parts stay where they are now."""
         return (self.last['placed'] if self.last else self.path), sorted(self.keep)
 
+    def check(self, cfg):
+        """The parts check on the user's own board, where the schematic is.
+        Rows the user has to decide about; none once that is settled."""
+        self.checked = precheck.check(self.path, self.before, (cfg or {}).get('kicad_cli'), {a['ref'] for a in ((self.intent or {}).get('placement') or {}).get('anchors') or []} | self.keep)
+        return precheck.settle(self.checked, self.fix, self.leave) + ([r for r in self.checked if r['kind'] == 'missing_footprint'] if not self.fix and not self.leave else [])
+
+    def settle(self):
+        """The user's yes: repair what can be repaired, place the rest without
+        the parts that cannot.  False when even that is no way on."""
+        self.fix, self.leave = True, precheck.unfit(self.checked); return not precheck.settle(self.checked, self.fix, self.leave)
+
     def round_dir(self): return os.path.join(self.work, 'round%d' % (len(self.results) + 1))
 
     def run_here(self, cfg, tries, scratch, threads=8, log=print, cancelled=lambda: False, engine=None, both_sides=False):
         src, keep = self.source()
-        return flow.place(src, self.intent, cfg, self.round_dir(), seeds=self.seeds(tries), keep=keep, scratch=scratch, threads=threads, engine=engine, log=log, cancelled=cancelled, both_sides=both_sides)
+        return flow.place(src, self.intent, cfg, self.round_dir(), seeds=self.seeds(tries), keep=keep, scratch=scratch, threads=threads, engine=engine, log=log, cancelled=cancelled, both_sides=both_sides, fix_parts=self.fix, leave_out=self.leave)
 
     def seeds(self, tries): n = 100 * len(self.results); return range(n + 1, n + tries + 1)      # a new round tries something new
 

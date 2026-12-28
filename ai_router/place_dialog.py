@@ -30,7 +30,7 @@ except ImportError:   # loaded as a loose file
     _here = os.path.dirname(os.path.abspath(__file__)); sys.path.append(os.path.dirname(_here)); _p = os.path.basename(_here)
     backend_client, I, kicad_tools, ui_model, R, solver = (importlib.import_module('%s.%s' % (_p, m)) for m in ('backend_client', 'intent', 'kicad_tools', 'ui_model', 'place.review', 'place.solver'))
 
-LEVEL = {'fault': ('Fault', wx.Colour(200, 0, 0)), 'broken': ('Rule', wx.Colour(170, 100, 0)), 'wish': ('Suggestion', wx.Colour(90, 90, 90)), 'note': ('Note', wx.Colour(20, 90, 190))}
+LEVEL = {'fault': ('Fault', wx.Colour(200, 0, 0)), 'broken': ('Rule', wx.Colour(170, 100, 0)), 'wish': ('Suggestion', wx.Colour(90, 90, 90)), 'note': ('Note', wx.Colour(20, 90, 190)), 'board': ('Board', wx.Colour(200, 0, 0)), 'part': ('Part', wx.Colour(200, 0, 0))}
 
 
 class Stopped(Exception):
@@ -113,10 +113,13 @@ class PlaceDialog(wx.Dialog):
     def refresh(self):
         r = self.rev.last; text = r['text'] if r else self.rev.before; p = self.pic
         p.pic = R.picture(text); track, gap = solver.track_and_gap(self.rev.path); p.crowd = R.crowding(text, track + gap); p.moved = {m['ref'] for m in r['moved']} if r else set(); p.found = R.rows(r) if r else []; p.at = None
-        self.list.DeleteAllItems()
-        for i, f in enumerate(p.found): self.list.InsertItem(i, LEVEL[f['level']][0]); self.list.SetItem(i, 1, f['text']); self.list.SetItemTextColour(i, LEVEL[f['level']][1])
+        self._list()
         if r: self.head.SetLabel(R.headline(r) + '. Click a part to keep it where it is (green).')
         self._kept(); self._buttons()
+
+    def _list(self):
+        self.list.DeleteAllItems()
+        for i, f in enumerate(self.pic.found): self.list.InsertItem(i, LEVEL[f['level']][0]); self.list.SetItem(i, 1, f['text']); self.list.SetItemTextColour(i, LEVEL[f['level']][1])
 
     def _kept(self):
         self.pic.keep = self.rev.keep; n = len(self.rev.keep); self.kept.SetLabel('%d part%s kept' % (n, '' if n == 1 else 's') if n else 'No parts kept'); self.pic.Refresh()
@@ -154,18 +157,47 @@ class PlaceDialog(wx.Dialog):
         self.running = True; self.stop.clear(); self._buttons(); tries, scratch, both = self.tries.GetValue(), self.how.GetSelection() == 0, self.sides.GetValue()
         run = self._remote if self.cfg.get('use_backend') and not self.engine else self._local
         def work():
-            try: r, err = run(tries, scratch, both), None
+            try:
+                self._say('Checking the parts\u2026'); bad = self.rev.check(self.cfg)
+                if bad and not self._decide(bad): raise Stopped()
+                r, err = run(tries, scratch, both), None
             except Stopped: r, err = None, 'Stopped.'
             except Exception as e: r, err = None, str(e) or type(e).__name__
             wx.CallAfter(self._done, r, err)
         threading.Thread(target=work, daemon=True).start()
+
+    def _decide(self, bad):
+        """From the worker thread: show what is wrong with the parts and wait
+        for the user's answer."""
+        got = []; ready = threading.Event()
+        def ask():
+            try:
+                if not self: return
+                self.show_check(); got.append(self.ask_parts(bad) and self.rev.settle())
+            finally: ready.set()
+        wx.CallAfter(ask)
+        while not ready.wait(.2):
+            if self.stop.is_set(): raise Stopped()
+        return bool(got and got[0])
+
+    def show_check(self):
+        self.pic.found = [dict(f) for f in self.rev.checked]; self.pic.at = None; self._list(); self.pic.Refresh()
+
+    def ask_parts(self, bad):
+        """True: repair what can be repaired and go on without the rest."""
+        stop = [r for r in bad if r['level'] == 'board']; fix = [r for r in bad if r['fix']]; out = [r for r in bad if r not in stop and r not in fix]; n = lambda rows: len({q for r in rows for q in r['refs']}); text = []
+        for head, rows in (('This has to be put right in KiCad first:', stop), ('%d part%s cannot be placed as they are:' % (n(out), '' if n(out) == 1 else 's'), out), ('%d part%s can be repaired on the new board:' % (n(fix), '' if n(fix) == 1 else 's'), fix)):
+            if rows: text.append(head + '\n' + '\n'.join('\u2022 ' + r['text'] for r in rows[:5]) + ('\n\u2026 and more, see the list' if len(rows) > 5 else ''))
+        if stop: wx.MessageBox('\n\n'.join(text), 'The parts are not ready', wx.OK | wx.ICON_WARNING, self); return False
+        d = wx.MessageDialog(self, '\n\n'.join(text) + '\n\nYour own board is not changed.', 'The parts are not ready', wx.YES_NO | wx.ICON_WARNING)
+        d.SetYesNoLabels('Repair and place' if not out else 'Repair, and place without the others' if fix else 'Place without them', 'Stop, I will correct them'); yes = d.ShowModal() == wx.ID_YES; d.Destroy(); return yes
 
     def _local(self, tries, scratch, both=False):
         return self.rev.run_here(self.cfg, tries, scratch, threads=max(1, min(16, os.cpu_count() or 1)), log=self._say, cancelled=self.stop.is_set, engine=self.engine, both_sides=both)
 
     def _remote(self, tries, scratch, both=False):
         url, tok = (self.cfg.get('backend_url') or 'http://127.0.0.1:8731').rstrip('/'), self.cfg.get('backend_token', ''); src, keep = self.rev.source()
-        jid = backend_client.submit_place(url, tok, src, dict({'keep': keep, 'scratch': scratch, 'tries': tries, 'seed': self.rev.seeds(tries)[0]}, **({'both_sides': True} if both else {})), intent=self.rev.intent); self._say('Placing on the backend: job %s' % jid); seen = ''
+        jid = backend_client.submit_place(url, tok, src, dict({'keep': keep, 'scratch': scratch, 'tries': tries, 'seed': self.rev.seeds(tries)[0]}, **({'both_sides': True} if both else {}), **({'fix_parts': True} if self.rev.fix else {}), **({'leave_out': self.rev.leave} if self.rev.leave else {})), intent=self.rev.intent); self._say('Placing on the backend: job %s' % jid); seen = ''
         while True:
             if self.stop.wait(3): backend_client.cancel(url, tok, jid); raise Stopped()
             j = backend_client.get_job(url, tok, jid); tail = j.get('log_tail') or ''

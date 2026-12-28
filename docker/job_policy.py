@@ -63,17 +63,21 @@ def check_overrides(overrides, routing):
 
 # What POST /api/place takes in "options" (Phase 3): the references that
 # stay, a new placement or a better one from where the parts are, how
-# many tries, the number of the first (a new number, a new placement), and
-# whether small parts may go to the other side.
+# many tries, the number of the first (a new number, a new placement),
+# whether small parts may go to the other side, and what becomes of parts
+# that fail the parts check: repaired where that can be done, left out by
+# name, or, without either, no placement.
 PLACE_TRIES = (1, 24)
 
 def check_place_options(o):
     """(http status, field, message) for the first problem, or None."""
     for k in o:
-        if k not in ('keep', 'scratch', 'tries', 'seed', 'both_sides'): return (400, 'options.' + k[:64], 'option %r is not allowed; allowed: both_sides, keep, scratch, seed, tries' % k[:64])
-    keep = o.get('keep', [])
-    if not isinstance(keep, list) or len(keep) > 20000 or not all(isinstance(r, str) and 0 < len(r) <= 100 for r in keep):
-        return (400, 'options.keep', 'options.keep must be a list of part references')
+        if k not in ('keep', 'scratch', 'tries', 'seed', 'both_sides', 'fix_parts', 'leave_out'): return (400, 'options.' + k[:64], 'option %r is not allowed; allowed: both_sides, fix_parts, keep, leave_out, scratch, seed, tries' % k[:64])
+    for k in ('keep', 'leave_out'):
+        v = o.get(k, [])
+        if not isinstance(v, list) or len(v) > 20000 or not all(isinstance(r, str) and 0 < len(r) <= 100 for r in v):
+            return (400, 'options.' + k, 'options.%s must be a list of part references' % k)
+    if not isinstance(o.get('fix_parts', False), bool): return (400, 'options.fix_parts', 'options.fix_parts must be true or false')
     if not isinstance(o.get('scratch', True), bool): return (400, 'options.scratch', 'options.scratch must be true or false')
     if not isinstance(o.get('both_sides', False), bool): return (400, 'options.both_sides', 'options.both_sides must be true or false')
     n = o.get('tries', 1)

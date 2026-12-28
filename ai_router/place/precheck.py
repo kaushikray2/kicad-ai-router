@@ -1,0 +1,248 @@
+# Copyright (C) 2026 SiliconBrane Inc.
+#
+# This file is part of KiCad AI Router.
+#
+# KiCad AI Router is free software: you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# (at your option) any later version.
+#
+# KiCad AI Router is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+# GNU General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License
+# along with KiCad AI Router. If not, see <https://www.gnu.org/licenses/>.
+#
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""The parts check: is every part fit to be placed?  It runs before the
+placer.  A part that lacks something is repaired where that is safe; one
+that cannot be repaired is not placed until its symbol or footprint is.
+
+  check(path, text, ...)   what is wrong: rows, see `row`
+  repair(text, rows)       the board with the parts that can be repaired
+  settle(rows, fix, out)   the rows that still stand in the way
+
+Levels: 'part' stops the part, 'board' stops the whole placement, 'note'
+stops nothing.  A 'part' row with `fix` can be repaired here."""
+import collections
+import json
+import math
+import os
+import re
+import subprocess
+import tempfile
+
+from .. import kicad_text, kicad_tools, naming
+from . import cluster, gate
+
+MARGIN = 0.25          # mm of courtyard round body and pads (IPC-7351, KiCad's own libraries)
+KICAD = {              # KiCad's checks that make a part unfit: (what is wrong, what to do in KiCad)
+    'malformed_courtyard': ('the courtyard is not a closed shape', ''),
+    'padstack_invalid': ('a pad is not drawn properly', 'correct the pad in the footprint editor'),
+    'through_hole_pad_without_hole': ('a through-hole pad has no hole', 'give the pad a hole, or make it an SMD pad, in the footprint editor'),
+    'shorting_items': ('two of its own pads with different nets touch', 'correct the footprint, or its symbol\'s pin numbers'),
+    'net_conflict': ('its pads and the pins of its symbol do not agree', 'correct the symbol or the footprint, then use Update PCB from Schematic'),
+    'duplicate_footprints': ('its name is used by another part too', 'annotate the schematic again, then use Update PCB from Schematic')}
+
+
+class NotReady(RuntimeError):
+    """Parts are not fit to be placed; `rows` says which and why."""
+    def __init__(self, rows): self.rows = rows; super().__init__('not placed, the parts are not ready: ' + '; '.join(r['text'] for r in rows[:6]) + (' and %d more' % (len(rows) - 6) if len(rows) > 6 else ''))
+
+
+def name(f): return f['ref'] or '(no name)'
+
+
+def some(refs, n=4): return ', '.join(refs[:n]) + (' and %d more' % (len(refs) - n) if len(refs) > n else '')
+
+
+def row(level, kind, refs, text, how='', fix=False, at=None):
+    refs = sorted(set(refs), key=lambda r: (re.sub(r'\d+', '', r), int((re.findall(r'\d+', r) or [0])[-1]))); lead = some(refs) + ': ' if refs else ''
+    return {'level': level, 'kind': kind, 'refs': refs, 'text': lead + text + ('. To do: ' + how if how else ''), 'fix': fix, 'x': at and at[0], 'y': at and at[1]}
+
+
+# ------------------------------------------------------------ one footprint
+def _points(n):
+    q = [kicad_text._pt(n, k)[:2] for k in ('start', 'mid', 'end') if kicad_text.get(n, k)]
+    if n[0] == 'fp_circle': c, e = kicad_text._pt(n, 'center')[:2], kicad_text._pt(n, 'end')[:2]; r = math.dist(c, e); q = [[c[0] - r, c[1] - r], [c[0] + r, c[1] + r]]
+    if n[0] == 'fp_arc' and not kicad_text.get(n, 'mid'): return []          # the old form: start is the centre
+    return q + [[float(v[1]), float(v[2])] for v in (kicad_text.get(n, 'pts') or [])[1:] if isinstance(v, list) and v and v[0] == 'xy']
+
+
+def _box(q): return (min(p[0] for p in q), min(p[1] for p in q), max(p[0] for p in q), max(p[1] for p in q)) if q else None
+
+
+def _area(b): return (b[2] - b[0]) * (b[3] - b[1]) if b else 0.0
+
+
+def shape(b, f):
+    """What a footprint consists of, in its own frame: {'pads': [boxes],
+    'body': box of what is drawn on the fabrication and silkscreen layers
+    of its side, 'courtyard': box}."""
+    a = math.radians(f['rot'] or 0); c, s = math.cos(a), math.sin(a); side = 'B.' if f['side'] == 'bottom' else 'F.'; drawn = []; yard = []
+    for n in kicad_text.parse(b.text, f['span'][0])[0]:
+        if not (isinstance(n, list) and n and str(n[0]).startswith('fp_')) or n[0] in ('fp_text', 'fp_text_box'): continue
+        lay = kicad_text._val(n, 'layer') or ''
+        if lay in (side + 'Fab', side + 'SilkS', side + 'Silkscreen'): drawn += _points(n)
+        elif lay.endswith('.CrtYd') or lay.endswith('.Courtyard'): yard += _points(n)
+    pads = [_box([((x - f['x']) * c - (y - f['y']) * s, (x - f['x']) * s + (y - f['y']) * c) for o in kicad_text.pad_outlines(p) for x, y in o]) for p in f['pads']]
+    return {'pads': [p for p in pads if p], 'body': _box(drawn), 'courtyard': _box(yard)}
+
+
+def outline_of(boxes):
+    """The outline round boxes that touch or overlap, as corners; None when
+    they do not hang together."""
+    X = sorted({v for b in boxes for v in (b[0], b[2])}); Y = sorted({v for b in boxes for v in (b[1], b[3])})
+    on = {(i, j) for i in range(len(X) - 1) for j in range(len(Y) - 1) if any(b[0] <= X[i] and X[i + 1] <= b[2] and b[1] <= Y[j] and Y[j + 1] <= b[3] for b in boxes)}
+    # holes are filled: what is not reached from outside belongs to the part
+    todo = [(-1, -1)]; out = {(-1, -1)}
+    while todo:
+        i, j = todo.pop()
+        for q in ((i + 1, j), (i - 1, j), (i, j + 1), (i, j - 1)):
+            if -1 <= q[0] < len(X) and -1 <= q[1] < len(Y) and q not in out and q not in on: out.add(q); todo.append(q)
+    on = {(i, j) for i in range(len(X) - 1) for j in range(len(Y) - 1)} - out; step = collections.defaultdict(list)
+    for i, j in on:                                       # the edges of the cells with nothing beyond, clockwise
+        if (i, j - 1) not in on: step[(i, j)].append((i + 1, j))
+        if (i + 1, j) not in on: step[(i + 1, j)].append((i + 1, j + 1))
+        if (i, j + 1) not in on: step[(i + 1, j + 1)].append((i, j + 1))
+        if (i - 1, j) not in on: step[(i, j + 1)].append((i, j))
+    if not on or any(len(v) > 1 for v in step.values()): return None                 # two pieces that meet in a corner
+    a = p = min(step); q = []
+    while True:
+        q.append(p); p = step.pop(p)[0]
+        if p == a: break
+    if step: return None                                                              # more than one piece
+    q = [v for u, v, w in zip(q[-1:] + q[:-1], q, q[1:] + q[:1]) if not (u[0] == v[0] == w[0] or u[1] == v[1] == w[1])]
+    return [(X[i], Y[j]) for i, j in q]
+
+
+def courtyard(b, f):
+    """The courtyard a part should have, in its own frame: round the body
+    and each pad.  None when nobody can tell how big the part is."""
+    s = shape(b, f); body, old = s['body'], s['courtyard']; pads = _box([p for q in s['pads'] for p in (q[:2], q[2:])])
+    if not pads: return None
+    if _area(body) < 0.3 * _area(pads):                   # only a mark is drawn, or nothing
+        if not old and len(s['pads']) > 1 and any(p['drill'] for p in f['pads']): return None      # a switch, a plug, a module: the pads say little about its size
+        body = pads
+    grow = lambda q: tuple(round(v + d, 3) for v, d in zip(q, (-MARGIN, -MARGIN, MARGIN, MARGIN)))
+    boxes = [grow(q) for q in [body] + s['pads']] + ([old] if old else [])
+    return outline_of(boxes) or [(x, y) for x0, y0, x1, y1 in (_box([p for q in boxes for p in (q[:2], q[2:])]),) for x, y in ((x0, y0), (x1, y0), (x1, y1), (x0, y1))]
+
+
+# ------------------------------------------------------------ the check
+def _kicad(path, cli):
+    """KiCad's own report on the board as it is, with the schematic beside
+    it if there is one: ([violations], had a schematic)."""
+    sch = naming.project_sidecar_path(path, '.kicad_sch'); has = os.path.isfile(sch)
+    with tempfile.TemporaryDirectory() as t:
+        r = gate.drc(path, os.path.join(t, 'parts.json'), cli, refill=False, **({'parity': True} if has else {}))
+    return (r.get('violations') or []) + (r.get('schematic_parity') or []), has
+
+
+def _erc(path, cli):
+    with tempfile.TemporaryDirectory() as t:
+        out = os.path.join(t, 'erc.json')
+        subprocess.run([kicad_tools.kicad_cli(cli), 'sch', 'erc', '--format', 'json', '--severity-error', '-o', out, naming.project_sidecar_path(path, '.kicad_sch')], capture_output=True, timeout=300)
+        with open(out, encoding='utf-8') as f: return [v for s in json.load(f).get('sheets') or [] for v in s.get('violations') or []]
+
+
+def check(path, text=None, cli=None, keep=(), schematic=True):
+    """Everything that is wrong with the parts of a board.  Parts that stay
+    where they are (locked, or in `keep`) are not placed and not judged."""
+    if text is None:
+        with open(path, encoding='utf-8', newline='') as f: text = f.read()
+    b = kicad_text.Board(text); keep = set(keep); P = cluster.Parts(b); out = []; F = [f for f in b.footprints if f['pads'] and not f['locked'] and f['ref'] not in keep]; go = {name(f) for f in F}
+    seg = gate.outline(b)
+    if not seg: out.append(row('board', 'no_outline', [], 'the board has no outline', 'draw it on layer Edge.Cuts'))
+    if not F: out.append(row('board', 'nothing', [], 'there is no part to place: all are locked or kept'))
+    elif not P.nets: out.append(row('board', 'no_nets', [], 'no pad has a net, so nothing says which parts belong together', 'use Update PCB from Schematic in KiCad'))
+    group = collections.OrderedDict(); where = {name(f): (f['x'], f['y']) for f in F}
+    def add(kind, ref, text, how='', fix=False): group.setdefault((kind, text, how, fix), []).append(ref)
+    for f in F:
+        if not f['courtyard']:
+            if courtyard(b, f): add('no_courtyard', name(f), 'no courtyard, so nothing says how much room the part needs. One can be drawn round its body and pads', fix=True)
+            else: add('no_size', name(f), 'no courtyard, and the footprint does not show the size of the body', 'draw the courtyard (layer F.Courtyard) in the footprint editor')
+    if seg:
+        w, h = sorted((max(max(s[0], s[2]) for s in seg) - min(min(s[0], s[2]) for s in seg), max(max(s[1], s[3]) for s in seg) - min(min(s[1], s[3]) for s in seg)))
+        for f in F:
+            q = _box([p for z in shape(b, f)['pads'] for p in (z[:2], z[2:])])
+            if not q: continue
+            u, v = sorted((q[2] - q[0], q[3] - q[1]))
+            if (u > w or v > h) and math.hypot(u, v) > math.hypot(w, h): add('too_big', name(f), 'larger than the board', 'check the footprint and the board outline')
+    twice = collections.Counter(f['ref'] for f in b.footprints if f['ref'] and not f['ref'].startswith('REF**') and any(p['net'] for p in f['pads']))
+    for r, n in twice.items():
+        if n > 1 and r in go: add('duplicate_footprints', r, *KICAD['duplicate_footprints'])
+    had = False
+    try:
+        found, had = _kicad(path, cli) if schematic else (_kicad(path, cli)[0], False); lost = []; other = []
+        for v in found:
+            refs = [(gate._REF.findall(i.get('description') or '') or [None])[0] for i in v.get('items') or []]; k = v.get('type')
+            if v.get('excluded') or k == 'shorting_items' and (len(refs) < 2 or len(set(refs)) > 1): continue
+            if k == 'missing_footprint': lost.append((re.findall(r'footprint (\S+)', v.get('description') or '') or ['?'])[0])
+            elif k in KICAD:
+                for r in {r for r in refs if r in go}: add(k, r, *KICAD[k], fix=k == 'malformed_courtyard' and bool(courtyard(b, b.by_ref()[r])))
+            elif k == 'extra_footprint':
+                for r in refs:
+                    if r in go and r in P.parts: add(k, r, 'it has nets but no symbol in the schematic', 'add its symbol, or delete the part')
+            elif k == 'footprint_symbol_mismatch': other += [r for r in refs if r in go]
+        if lost: out.append(row('part', 'missing_footprint', lost, 'in the schematic but not on the board, so not placed', 'give the symbol a footprint and use Update PCB from Schematic'))
+        if other: out.append(row('note', 'symbol_differs', other, 'the value or footprint is another one in the schematic'))
+    except (RuntimeError, OSError, ValueError, subprocess.SubprocessError) as e: out.append(row('note', 'not_run', [], 'KiCad could not check the parts: %s' % str(e)[:200]))
+    if had:
+        try:
+            e = _erc(path, cli)
+            if e: out.append(row('note', 'erc', [], 'the schematic has %d electrical error%s, the first: %s' % (len(e), '' if len(e) == 1 else 's', e[0].get('description'))))
+        except (OSError, ValueError, subprocess.SubprocessError): out.append(row('note', 'not_run', [], 'KiCad could not run the electrical check of the schematic'))
+    elif schematic: out.append(row('note', 'no_schematic', [], 'no schematic beside the board, so the symbols were not compared with the footprints'))
+    for (kind, t, how, fix), refs in group.items():
+        r = row('part', kind, refs, t, how, fix, where.get(refs[0])); same = next((q for q in out if q['kind'] == kind and q['refs'] == r['refs']), None)
+        if not same: out.append(r)
+    blank = [r for r, f in P.parts.items() if r in go and f['cls'] == 'cap' and not f['value']]; mute = [r for r, f in P.parts.items() if r in go and f['cls'] == 'ic' and not any(p['fn'] for p in f['pads'])]
+    if blank: out.append(row('note', 'no_value', blank, 'no value, so it is not known which chip pin the capacitor serves'))
+    if mute: out.append(row('note', 'no_pin_names', mute, 'the pads carry no pin names from the symbol, so supply pins are told from net names only'))
+    loose = [r for r, f in P.parts.items() if r in go and f['cls'] == 'conn' and not r.startswith('JP')]
+    if loose: out.append(row('note', 'loose_connector', loose, 'not locked, so free to move. Lock what your enclosure fixes'))
+    order = {'board': 0, 'part': 1, 'note': 2}; return sorted(out, key=lambda r: (order[r['level']], r['fix']))
+
+
+# ------------------------------------------------------------ what to do about it
+def settle(rows, fix=False, leave_out=()):
+    """The rows that still stand in the way of placing."""
+    gone = set(leave_out); return [r for r in rows if r['level'] == 'board' or r['level'] == 'part' and not (fix and r['fix']) and r['kind'] != 'missing_footprint' and not set(r['refs']) <= gone]
+
+
+def unfit(rows):
+    """The parts that can only be repaired in KiCad."""
+    return sorted({q for r in rows if r['level'] == 'part' and not r['fix'] and r['kind'] != 'missing_footprint' for q in r['refs']})
+
+
+def repair(text, rows):
+    """(board text, repaired parts): a courtyard for the parts whose row
+    says it can be drawn; a broken one is replaced."""
+    want = {q for r in rows if r['fix'] for q in r['refs']}; b = kicad_text.Board(text); edits = []; done = []
+    for f in b.footprints:
+        if name(f) not in want or not f['pads'] or f['locked']: continue
+        q = courtyard(b, f)
+        if not q: continue
+        a, z = f['span']; body = text[a:z]
+        for u, v in reversed([(u, v) for _k, u, v in kicad_text.children(text, a, z) if re.match(r'\(fp_(?!text)', text[u:v]) and re.search(r'\(layer "?[FB]\.(CrtYd|Courtyard)"?\)', text[u:v])]): body = body[:u - a] + body[v - a:]
+        lay = 'B.CrtYd' if f['side'] == 'bottom' else 'F.CrtYd'; end = body.rstrip().rfind(')')
+        draw = '(fp_poly (pts %s) (stroke (width 0.05) (type solid)) (fill no) (layer "%s"))' % (' '.join('(xy %.3f %.3f)' % p for p in q), lay)
+        edits.append((a, z, body[:end] + draw + '\n' + body[end:])); done.append(name(f))
+    return kicad_text.replace_spans(text, edits), sorted(set(done))
+
+
+_HEAD = re.compile(r'\((?:footprint|module)\s+(?:"(?:[^"\\]|\\.)*"|[^\s()]+)'); _LOCK = ' (locked yes)'
+
+
+def hold(text, refs, on=True):
+    """Lock the named parts, which are not locked, or let them go again."""
+    refs = set(refs); edits = []
+    for f in kicad_text.Board(text).footprints:
+        if name(f) not in refs or on == bool(f['locked']): continue
+        a = f['span'][0]; m = _HEAD.match(text, a).end()
+        if on: edits.append((m, m, _LOCK))
+        elif text.startswith(_LOCK, m): edits.append((m, m + len(_LOCK), ''))
+    return kicad_text.replace_spans(text, edits)

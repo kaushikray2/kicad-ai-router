@@ -29,7 +29,7 @@ import shutil
 import time
 
 from .. import kicad_text, naming
-from . import cluster, gate, solver
+from . import cluster, gate, precheck, solver
 
 
 def _write(path, text):
@@ -151,12 +151,20 @@ def arrangement(seed, kept):
     rnd, i = divmod(seed - 1, 100); return 0 if not i else i + (0 if kept else 23 * rnd)
 
 
-def place(board_path, intent, cfg, work, seeds=range(1, TRIES + 1), keep=(), scratch=True, route=True, probe_s=300, threads=8, effort=1.0, engine=None, log=print, cancelled=lambda: False, both_sides=False, finals=FINALS, quick_s=QUICK_S):
+def place(board_path, intent, cfg, work, seeds=range(1, TRIES + 1), keep=(), scratch=True, route=True, probe_s=300, threads=8, effort=1.0, engine=None, log=print, cancelled=lambda: False, both_sides=False, finals=FINALS, quick_s=QUICK_S, fix_parts=False, leave_out=()):
     """`keep`: references that stay where they are ("lock what I like").
     `scratch`: from nothing; False improves the placement it finds.
-    `both_sides`: small parts may move to the other side of the board."""
+    `both_sides`: small parts may move to the other side of the board.
+    Parts that fail the parts check are not placed: `fix_parts` repairs
+    those that can be, on the new board; those in `leave_out` stay where
+    they are; with any other, precheck.NotReady is raised."""
     t0 = time.time(); os.makedirs(work, exist_ok=True)
     with open(board_path, encoding='utf-8', newline='') as f: text = f.read()
+    checked = precheck.check(board_path, text, (cfg or {}).get('kicad_cli'), set(keep) | {a['ref'] for a in ((intent or {}).get('placement') or {}).get('anchors') or []}, schematic=False); bad = precheck.settle(checked, fix_parts, leave_out)
+    if bad: raise precheck.NotReady(bad)
+    leave_out = sorted(set(leave_out)); text = precheck.hold(text, leave_out); text, fixed = precheck.repair(text, checked) if fix_parts else (text, [])
+    if fixed: log('repaired before placing (a courtyard was drawn): ' + precheck.some(fixed, 12))
+    if leave_out: log('not placed, because they did not pass the parts check: ' + precheck.some(leave_out, 12))
     parts = cluster.Parts(text, intent); lib, rules = gate.library(board_path, parts.b); spec = cluster.propose(text, intent, rules)
     unknown = sorted(set(keep) - set(parts.parts))
     if unknown: raise ValueError('not on the board: %s' % ', '.join(unknown))
@@ -194,10 +202,10 @@ def place(board_path, intent, cfg, work, seeds=range(1, TRIES + 1), keep=(), scr
             except (RuntimeError, OSError, ValueError) as e: errors.append('try %d again: %s' % (r['seed'], e)); log(errors[-1]); continue
             n['short_open'] = r['open']; r.update(n); last.append(r); said(r['seed'], r, 'long ')
         if last: w = last[gate.best(last)]
-    with open(w['board'], encoding='utf-8', newline='') as f: placed = f.read()
+    with open(w['board'], encoding='utf-8', newline='') as f: placed = precheck.hold(f.read(), leave_out, on=False)
     final = os.path.join(work, 'placed.kicad_pcb'); _write(final, placed)
     for s, e in side: shutil.copyfile(s, os.path.join(work, 'placed' + e))
     out = {'version': 1, 'placed': final, 'seed': w['seed'], 'legal': w['legal'], 'faults': w['faults'], 'findings': w['findings'], 'open': w['open'], 'vias': w['vias'], 'length_mm': w['length_mm'],
-           'moved': moved(positions(bare), positions(placed)), 'spec': spec, 'connectors': [r for r in w['movable'] if (parts.parts.get(r) or {}).get('cls') == 'conn' and not r.startswith('JP')], 'removed_copper': gone, 'both_sides': bool(both_sides), 'packed': w['packed'], 'errors': errors, 'seconds': round(time.time() - t0, 1),
+           'moved': moved(positions(bare), positions(placed)), 'spec': spec, 'connectors': [r for r in w['movable'] if (parts.parts.get(r) or {}).get('cls') == 'conn' and not r.startswith('JP')], 'removed_copper': gone, 'both_sides': bool(both_sides), 'packed': w['packed'], 'repaired': fixed, 'left_out': leave_out, 'part_notes': [r for r in checked if r['level'] == 'note'], 'errors': errors, 'seconds': round(time.time() - t0, 1),
            'candidates': [{k: r[k] for k in ('seed', 'arrangement', 'legal', 'open', 'vias', 'length_mm', 'short_open') if k in r} | {'faults': len(r['faults']), 'missed': len(r['findings'])} for r in res]}
     _write(os.path.join(work, 'result.json'), json.dumps(out, indent=1)); return out

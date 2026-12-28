@@ -61,6 +61,11 @@ and `POST /api/place` on a backend.
 - Each try after the first starts from another arrangement of the big
   chips (the placer's `--arrange`). More seeds alone always ended with
   the big chips in the same places.
+- `precheck.py`, the parts check, runs before the placer. A part without a
+  courtyard, of unknown size, with bad pads, with a name used twice, or
+  that does not agree with its symbol is not placed. Missing and broken
+  courtyards can be drawn on the new board; other parts are corrected in
+  KiCad or left out by name (`fix_parts` and `leave_out` in the API).
 - Parts lying on each other are a fault (`bodies_overlap`) also where KiCad
   says nothing because a footprint has no courtyard, such as two modules
   on two rows of pins.
@@ -70,7 +75,7 @@ and `POST /api/place` on a backend.
   review suggests it when parts do not fit, or only just fit and the test
   route left connections open.
 - Backend: job kind `place` with the options `keep`, `scratch`,
-  `both_sides`, `tries` and `seed`; report at `GET /api/runs/<id>/place` and on the job page.
+  `both_sides`, `tries`, `seed`, `fix_parts` and `leave_out`; report at `GET /api/runs/<id>/place` and on the job page.
 
 ## v1.13.0 -- 2026-12-27
 

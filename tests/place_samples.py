@@ -2,10 +2,11 @@
 """A small board and a stand-in placer for the placement tests."""
 
 
-def fp(ref, value, x, y, pads, lib='L:P', sheet='', locked=False, rot=0):
-    """pads: [(number, net, function, dx, dy)]"""
+def fp(ref, value, x, y, pads, lib='L:P', sheet='', locked=False, rot=0, yard=True):
+    """pads: [(number, net, function, dx, dy)]; `yard`: with a courtyard."""
+    X, Y = [p[3] for p in pads], [p[4] for p in pads]
     return ('(footprint "%s" (layer "F.Cu") %s(at %g %g%s) (property "Reference" "%s" (at 0 0)) (property "Value" "%s" (at 0 0)) (sheetname "%s")\n' % (lib, '(locked yes) ' if locked else '', x, y, ' %g' % rot if rot else '', ref, value, sheet or '/')
-            + '\n'.join('(pad "%s" smd rect (at %g %g) (size 0.6 0.6) (layers "F.Cu") (net "%s") (pinfunction "%s"))' % (n, dx, dy, net, fn) for n, net, fn, dx, dy in pads) + ')\n')
+            + '\n'.join('(pad "%s" smd rect (at %g %g) (size 0.6 0.6) (layers "F.Cu") (net "%s") (pinfunction "%s"))' % (n, dx, dy, net, fn) for n, net, fn, dx, dy in pads) + ('\n(fp_rect (start %g %g) (end %g %g) (stroke (width 0.05) (type solid)) (layer "F.CrtYd"))' % (min(X) - .55, min(Y) - .55, max(X) + .55, max(Y) + .55) if yard else '') + ')\n')
 
 
 def two(ref, value, x, y, a, b, **k): return fp(ref, value, x, y, [('1', a, '', -.8, 0), ('2', b, '', .8, 0)], **k)
