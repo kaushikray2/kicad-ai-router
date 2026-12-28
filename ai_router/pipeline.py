@@ -555,6 +555,14 @@ def _cap_blocks(after, before, key):
     at = [i for i in at if i is not None]
     return bool(at) and key(after)[:min(at)] == key(before)[:min(at)]
 
+# A repair's own faults get one go at being fixed before it is undone,
+# when there are few of them (_fix_first).
+FIX_FIRST_MAX = 16
+FIX_FIRST_S = 300
+# The engine's repair windows on the finished board (tool_engine_repair).
+ENGINE_REPAIR_WORK = 10000000
+ENGINE_REPAIR_S = 300
+
 def _keep_step(after, before):
     # A repair step stands when it is no worse, and that is known.
     return _accept_key(after) <= _accept_key(before) and not _cap_blocks(after, before, _accept_key)
@@ -4057,7 +4065,31 @@ class Pipeline:
             out.append({'type': t, 'x': round(sum(xs) / len(xs), 2), 'y': round(sum(ys) / len(ys), 2), 'nets': cand})
         return out
 
-    def tool_fix_violations(self):
+    def _fix_first(self, step, prev, before, after):
+        # A repair that closes connections but adds copper faults used
+        # to be undone at once.  Those faults are what fix_violations
+        # repairs, so it gets one go at them first.  The caller then
+        # judges the pair against the board from before the repair, by
+        # the same rule as ever: nothing is kept that adds a fault.
+        # Returns the gate of self.current, the repaired board.
+        if _keep_step(after, before) or _cap_blocks(after, before, _accept_key): return after
+        a, b = after.get('unconnected_total'), before.get('unconnected_total')
+        if not self.cfg.get('fix_undone_repairs', True) or a is None or b is None or int(a) >= int(b): return after
+        n = fault_count(after) - fault_count(before)
+        if not 0 < n <= FIX_FIRST_MAX: return after
+        self.log('%s closes %d connection(s) but adds %d copper fault(s): trying to fix them before undoing it' % (step, int(b) - int(a), n))
+        board = self.current
+        try:
+            self.tool_fix_violations(base=prev, budget_s=FIX_FIRST_S)
+            return self.tool_gate()
+        except Exception as e:
+            self.log('%s: fixing its faults failed: %s' % (step, e))
+            self.current = board; self.last_gate = after
+            return after
+
+    def tool_fix_violations(self, base=None, budget_s=None):
+        # base: the board whose faults are not ours to fix -- the run's
+        # own base board, or the one from before a single repair.
         self._check_deadline('fix_violations')  # #61
         # P2.1b (#155): repair router-added copper faults on
         # already-connected nets. Diff the current board's
@@ -4072,7 +4104,7 @@ class Pipeline:
         # A fix that trades faults is reverted.
         before = self.last_gate if self.last_gate is not None else self.tool_gate()
         cur = self._drc_fault_items(self.current)
-        base = self._drc_fault_items(self.base)
+        base = self._drc_fault_items(base or self.base)
         # #334: base faults KiCad did not list would make current ones
         # look router-added, so a type at the limit on the base is
         # left alone.
@@ -4100,6 +4132,7 @@ class Pipeline:
         # instead stops between faults and saves what stands.
         _rem = self._deadline_remaining()
         _wt = 1800 if _rem is None else min(1800, max(_rem, 0.0) + 300)
+        if budget_s is not None: _wt = min(_wt, budget_s + 120)
         r = self._worker('fix_violations', '--board', self.current, '--out', outp, '--faults', fp,
                          '--kicad-cli', kicad_tools.kicad_cli(self.cfg.get('kicad_cli')),  # #165: the per-fault recount uses the same DRC binary as the gate
                          '--budget', str(max(1.0, _wt - 120)),  # #316: the stage budget inside the worker timeout
@@ -4268,6 +4301,69 @@ class Pipeline:
         self.log('reroute_window %s: %s (key %s -> %s)' % (net, st, kb, ka))
         return {'status': st, 'net': net, 'gate': after}
 
+    def tool_engine_repair(self):
+        # The engine's own repair windows (TraceMaker docs/05-routing.md
+        # section 75) on the finished board: every track is fixed copper
+        # except near a connection that is still open, where the
+        # neighbours are lifted and routed again, all or nothing.  Its
+        # passes start from a bare board, where the engine leaves this
+        # off, so AUTO never had it.  Only on a board whose copper is
+        # ours: it may lift any unlocked track.
+        self._check_deadline('engine_repair')  # #61
+        if self.cfg.get('route_open_only') or not self.cfg.get('strip_existing', True):
+            self._record('engine_repair', {'status': 'skipped_existing_copper'})
+            return {'status': 'skipped_existing_copper'}
+        if getattr(self, '_repaired_board', None) == self.current:
+            return {'status': 'same_board'}                          # the engine had this very board: the same answer again
+        before = self.last_gate if self.last_gate is not None else self.tool_gate()
+        kb = _accept_key(before)
+        outp = self._out('repaired'); n = self._oseq
+        jp, sp, log_path = [os.path.join(self.workdir, x % n) for x in ('route-er-%d.json', 'stuck-er-%d.json', 'tm-er-%d.log')]
+        banned = self._banned_for(self.current)
+        einp, view = self._engine_view(self.current, outp)
+        cmdline = [self.cfg['tracemaker_path'], 'route', einp, '-o', outp, '--json', jp, '--stuck-report', sp,
+                   '--soft-zones', '--keep-vias-off-pads', '--diff-pairs', '--si-rules', '--critical-auto']
+        if banned: cmdline += ['--no-tracks-on', ','.join(banned)]
+        _cost = self._layer_cost_spec(self.current)
+        if _cost: cmdline += ['--layer-cost', _cost]
+        work = min(ENGINE_REPAIR_WORK, int(self.cfg.get('work') or ENGINE_REPAIR_WORK))
+        _rem = self._deadline_remaining(); _ign = []
+        cmdline += engine_run.route_flags(self.cfg, work, ENGINE_REPAIR_S if _rem is None else max(1, min(ENGINE_REPAIR_S, int(_rem))), ignored_out=_ign)
+        self._note_engine_flags_ignored(_ign)
+        _oom_base = oom_probe.oom_kill_count(); _t0 = time.time(); rj = {}
+        try:
+            with open(log_path, 'w') as lf:
+                rc = subprocess.run(cmdline, stdout=lf, stderr=subprocess.STDOUT, timeout=ENGINE_REPAIR_S + 900, **child_registry.spawn_kwargs()).returncode
+            self._engine_restore(view, outp, [jp, sp], [log_path])
+        except Exception as e:
+            if isinstance(e, subprocess.TimeoutExpired): self._mark_nondeterministic('engine_repair_timeout')
+            self._note_memory(engine_run.memory_state(self.cfg, None, _t0))
+            self._record('engine_repair', {'status': 'error', 'detail': str(e)[:200]}); self.log('engine_repair failed: %s' % str(e)[:200])
+            return {'status': 'error'}
+        try: rj = json.load(open(jp, encoding='utf-8', errors='replace'))
+        except Exception: pass
+        _mem = self._note_memory(engine_run.memory_state(self.cfg, rj.get('kb_used'), _t0))
+        _err = engine_run.engine_error(rc, rj, oom_baseline=_oom_base) or (None if os.path.exists(outp) else 'the engine wrote no board')
+        if _err:
+            if (rc == -9 or rj.get('exit_code') == -9) and oom_probe.oom_confirmed(_oom_base): self._mark_nondeterministic('engine_oom')
+            self._record('engine_repair', {'status': 'engine_failed', 'detail': _err, 'engine_memory': _mem}); self.log('engine_repair: %s (see %s)' % (_err, log_path))
+            return {'status': 'engine_failed'}
+        if rj.get('time_limited') or rj.get('stopped_by') == 'time': self._mark_nondeterministic('engine_time_limited')
+        try: self._worker('refill', '--board', outp, '--out', outp)
+        except Exception as e: self.log('WARNING: refill after engine_repair failed (%s); the gate refills before measuring' % e)
+        self._sidecars(outp)
+        prev = self.current; self.current = outp
+        after = self._fix_first('engine_repair', prev, before, self.tool_gate())
+        ka = _accept_key(after); ok = ka < kb and _keep_step(after, before)
+        if not ok:
+            self.current = prev; self.last_gate = before
+        self._repaired_board = self.current
+        r = {'status': 'accepted' if ok else 'reverted', 'key_before': kb, 'key_after': ka, 'exit_reason': rj.get('exit_reason'), 'engine_memory': _mem}
+        if not ok: self._note_cap('engine_repair', r, after, before)
+        self._record('engine_repair', r)
+        self.log('engine_repair: %s, open connections %s -> %s' % (r['status'], before.get('unconnected_total'), after.get('unconnected_total')))
+        return r
+
     def _leg_domain_args(self):
         # #80: the finisher/repair legs receive the domain spec so
         # their Grids can enforce HV/quiet spacing net-selectively.
@@ -4308,6 +4404,7 @@ class Pipeline:
             prev = self.current
             self.current = outp
             after = self.tool_gate()
+            after = self._fix_first('finish_leg', prev, before, after)
             if not _keep_step(after, before):
                 self.current = prev
                 self.last_gate = before
@@ -4340,6 +4437,7 @@ class Pipeline:
             prev = self.current
             self.current = outp
             after = self.tool_gate()
+            after = self._fix_first('long_finish', prev, before, after)
             if not _keep_step(after, before):
                 self.current = prev
                 self.last_gate = before
@@ -4421,6 +4519,7 @@ class Pipeline:
                 prev = self.current
                 self.current = outp
                 after = self.tool_gate()
+                after = self._fix_first('heal', prev, cur_gate, after)
                 if not _keep_step(after, cur_gate):
                     self.current = prev
                     self.last_gate = cur_gate
@@ -4450,6 +4549,7 @@ class Pipeline:
             prev = self.current
             self.current = outp
             after = self.tool_gate()
+            after = self._fix_first('stitch', prev, before, after)
             if not _keep_step(after, before):
                 self.current = prev
                 self.last_gate = before

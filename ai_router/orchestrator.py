@@ -601,6 +601,15 @@ def _run_auto_once(cfg, pipe, log):
     if best and pipe.current != best[1]:
         log('Restoring best pass board (%d unconnected) over the last pass' % best[0][0])
         pipe.current = best[1]
+    # The engine's own repair windows come first: they may move other
+    # nets' copper to reach a walled-in pad or ground island, close
+    # several connections at once, and take seconds to minutes where the
+    # steps below can search for twenty.
+    gate = pipe.tool_gate()
+    _er = cfg.get('engine_repair', True)
+    if _er and gate.get('unconnected_total'):
+        try: pipe.tool_engine_repair()
+        except Exception as e: log('engine_repair failed: %s' % e)
     # finish legs for nets that failed twice (or are still failing)
     gate = pipe.tool_gate()
     pour = set(gate.get('pour_nets') or [])
@@ -684,6 +693,12 @@ def _run_auto_once(cfg, pipe, log):
                 try: pipe.tool_reroute_window(net, margin=float(cfg.get('reroute_margin', 6.0)))
                 except Exception as e: log('reroute_window %s failed: %s' % (net, e))
             gate = pipe.tool_gate()
+    # The engine's repair windows once more on whatever is still open, if
+    # the steps above changed the board since.
+    if _er and gate.get('unconnected_total'):
+        try: pipe.tool_engine_repair()
+        except Exception as e: log('engine_repair failed: %s' % e)
+        gate = pipe.tool_gate()
     # v1.12 (#155, P2.1b): repair router-added copper faults on
     # already-connected nets -- after reroute_window, so it also
     # cleans up the trades that stage accepted. Gate-verified

@@ -12,6 +12,33 @@ Entries below are in a single descending order, newest first (the pre-version da
 
 ## Unreleased
 
+**AUTO closes more of what the engine leaves open.** Two changes to the
+steps after the last engine pass; the acceptance keys are unchanged.
+
+- `tool_engine_repair` runs the engine's own repair windows
+  (TraceMaker `docs/05-routing.md` section 75) on the finished board:
+  the copper near a connection that is still open is lifted and routed
+  again, all or nothing. The engine leaves this off on a bare board,
+  which is what every pass starts from, so AUTO never had it. It runs
+  first after the passes, and once more at the end if the board changed
+  since. Never on a board whose existing copper is kept. Config key
+  `engine_repair`.
+- A repair (`finish_leg`, `long_finish`, `stitch`, `heal`) that closes
+  connections but adds copper faults used to be undone at once: 21
+  times in the 66 AUTO runs of the Phase 3 comparison. Its faults now
+  get one go at `fix_violations` first, and the pair is judged against
+  the board from before the repair. Config key `fix_undone_repairs`.
+- Measured by replaying these steps from the best saved pass of twelve
+  runs that had ended with open connections (KiCad 10.0.9,
+  phase-4-end): 110 open before, 86 after, none worse. Most of it is
+  the engine repair: SpaceTeam 8 to 1, ThePurple 11 to 3, juniper 7 to
+  3, RWeick 33 to 29. With the engine repair at the end instead of
+  first: 91, and the closing steps took about half as long again,
+  because `stitch` had searched for twenty minutes at a time for
+  connections the engine closes in one.
+- What it does not do: mlab's last ground island is walled in by
+  several nets at once, and no via or single lifted net frees it.
+
 **Automatic placement (Phase 3).** "Place parts..." in the plugin window,
 and `POST /api/place` on a backend.
 
