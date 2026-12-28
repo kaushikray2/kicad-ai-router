@@ -61,6 +61,11 @@ and `POST /api/place` on a backend.
 - Each try after the first starts from another arrangement of the big
   chips (the placer's `--arrange`). More seeds alone always ended with
   the big chips in the same places.
+- Parts lying on each other are a fault (`bodies_overlap`) also where KiCad
+  says nothing because a footprint has no courtyard, such as two modules
+  on two rows of pins.
+- Two circuits on one panel that share no net, each with locked parts on
+  its own piece, stay on their own piece.
 - "Use both sides" (off by default): small parts may change side. The
   review suggests it when parts do not fit, or only just fit and the test
   route left connections open.

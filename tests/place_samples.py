@@ -2,9 +2,9 @@
 """A small board and a stand-in placer for the placement tests."""
 
 
-def fp(ref, value, x, y, pads, lib='L:P', sheet='', locked=False):
+def fp(ref, value, x, y, pads, lib='L:P', sheet='', locked=False, rot=0):
     """pads: [(number, net, function, dx, dy)]"""
-    return ('(footprint "%s" (layer "F.Cu") %s(at %g %g) (property "Reference" "%s" (at 0 0)) (property "Value" "%s" (at 0 0)) (sheetname "%s")\n' % (lib, '(locked yes) ' if locked else '', x, y, ref, value, sheet or '/')
+    return ('(footprint "%s" (layer "F.Cu") %s(at %g %g%s) (property "Reference" "%s" (at 0 0)) (property "Value" "%s" (at 0 0)) (sheetname "%s")\n' % (lib, '(locked yes) ' if locked else '', x, y, ' %g' % rot if rot else '', ref, value, sheet or '/')
             + '\n'.join('(pad "%s" smd rect (at %g %g) (size 0.6 0.6) (layers "F.Cu") (net "%s") (pinfunction "%s"))' % (n, dx, dy, net, fn) for n, net, fn, dx, dy in pads) + ')\n')
 
 

@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Automatic placement: what belongs together, the engine's constraint
 file, the selection gate and the flow, with a stand-in placer."""
-import json, os, sys
+import json, math, os, sys
 
 import pytest
 
@@ -194,6 +194,41 @@ def test_both_sides_only_when_asked_and_never_for_what_faces_the_user(placed, tm
     _b, run = placed; e = E(); run(seeds=(1,), engine=e); run(seeds=(1,), engine=e, both_sides=True); assert e.got[0] == [] and e.got[1][0] == '--flip'
     old = write_fake_exe(str(tmp_path / 'old-place'), '#!/usr/bin/env python3\nprint("--constraints")')
     with pytest.raises(solver.SolverError, match='both sides'): solver.side_flags(solver.EnginePlacer(old), [])
+
+
+PANEL = '(gr_line (start 0 0) (end 38 0) (layer "Edge.Cuts"))(gr_line (start 38 0) (end 38 {n}) (layer "Edge.Cuts"))(gr_line (start 38 {n}) (end 42 {n}) (layer "Edge.Cuts"))(gr_line (start 42 {n}) (end 42 0) (layer "Edge.Cuts"))(gr_line (start 42 0) (end 80 0) (layer "Edge.Cuts"))' \
+        '(gr_line (start 80 0) (end 80 60) (layer "Edge.Cuts"))(gr_line (start 80 60) (end 0 60) (layer "Edge.Cuts"))(gr_line (start 0 60) (end 0 0) (layer "Edge.Cuts"))'
+
+
+def halves(cut=55, bridge='', j2=70):
+    """Two circuits of five parts, all parts of both in a heap, each with a locked connector on its half; the board is 60 mm high and `cut` mm of that are cut in the middle."""
+    P = [two('J%d' % k, 'plug', x, 10, 'A%d' % k, 'G%d' % k, locked=True) for k, x in ((1, 5), (2, j2))]
+    P += [two('R%d%d' % (k, i), '1k', 100, 30, 'A%d' % k, 'G%d' % k) for k in (1, 2) for i in range(4)] + ([two('R9', '0', 100, 30, 'G1', 'G2')] if bridge else [])
+    return cluster.Parts(board(*P).replace('(gr_rect (start 0 0) (end 80 60) (layer "Edge.Cuts"))', PANEL.format(n=cut)))
+
+
+def test_separate_circuits_on_a_panel_stay_on_their_own_piece():
+    r = flow.panel_rooms(halves(), {'J1', 'J2'}); assert [m['refs'] for m in r] == [['R%d%d' % (k, i) for i in range(4)] for k in (1, 2)]
+    (a, _y, b, _z), (c, _u, d, _v) = r[0]['rect'], r[1]['rect']; assert a == 0 and 38 <= b == c <= 42 and d == 80
+    assert flow.panel_rooms(halves(bridge='yes'), {'J1', 'J2'}) == []            # one part joins them: one circuit
+    assert flow.panel_rooms(halves(cut=5), {'J1', 'J2'}) == []                   # one solid board
+    assert flow.panel_rooms(halves(), {'J1'}) == []                              # nothing says where the second one belongs
+    assert flow.panel_rooms(halves(j2=8), {'J1', 'J2'}) == []                    # both on the same piece
+
+
+def test_a_part_in_two_rooms_gets_what_they_share():
+    got = flow.join_rooms([{'name': 'a', 'refs': ['U1', 'U2'], 'rect': [0, 0, 50, 50]}], [{'name': 'half', 'refs': ['U1', 'R1'], 'rect': [40, 0, 80, 60]}])
+    assert got == [{'name': 'a', 'refs': ['U1'], 'rect': [40, 0, 50, 50]}, {'name': 'a', 'refs': ['U2'], 'rect': [0, 0, 50, 50]}, {'name': 'half', 'refs': ['R1'], 'rect': [40, 0, 80, 60]}]
+
+
+def test_modules_without_a_courtyard_must_not_lie_on_each_other():
+    module = lambda ref, x, y, rot=0, **k: fp(ref, 'module', x, y, [(str(i), 'N%d' % i, '', -7 if i < 6 else 7, (i % 6) * 2.5 - 6) for i in range(12)], rot=rot, **k)
+    on = lambda *p: [f['refs'] for f in gate.bodies(kicad_text.Board(board(*p)))]
+    assert on(module('U1', 20, 20), module('U2', 24, 23)) == [['U1', 'U2']] and on(module('U1', 20, 20), two('R1', '1k', 20, 20, 'A', 'B')) == [['R1', 'U1']]
+    assert on(module('U1', 20, 20), module('U2', 50, 20)) == [] and on(module('U1', 20, 20), module('U2', 34.6, 20)) == []      # apart; side by side
+    a = math.radians(35); u, v = 15 * math.cos(a), -15 * math.sin(a)                                                              # turned by 35 degrees, side by side along the turned axis
+    assert on(module('U1', 30, 30, 35), module('U2', 30 + u, 30 + v, 35)) == [] and on(module('U1', 30, 30, 35), module('U2', 30 + u / 2, 30 + v / 2, 35)) == [['U1', 'U2']]
+    assert gate.bodies(kicad_text.Board(board(module('U1', 20, 20), module('U2', 24, 23))), {'R1'}) == []                         # neither was moved
 
 
 def test_the_review_says_when_parts_did_not_fit_or_changed_side():

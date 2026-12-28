@@ -84,6 +84,48 @@ def off_board(b, movable=None):
     return out
 
 
+def _own_box(f):
+    """The box over the pads in the footprint's own frame, as four corners
+    on the board, with its size and the area of the pads in it."""
+    a = math.radians(f['rot'] or 0); c, s = math.cos(a), math.sin(a); xs, ys, area = [], [], 0
+    for p in f['pads']:
+        x0, y0, x1, y1 = kicad_text.pad_box(p); area += (x1 - x0) * (y1 - y0); h = min(x1 - x0, y1 - y0) / 2
+        x, y = (x0 + x1) / 2 - f['x'], (y0 + y1) / 2 - f['y']; u, v = x * c - y * s, x * s + y * c; xs += [u - h, u + h]; ys += [v - h, v + h]
+    if not xs: return None
+    q = [(min(xs), min(ys)), (max(xs), min(ys)), (max(xs), max(ys)), (min(xs), max(ys))]
+    return [(f['x'] + u * c + v * s, f['y'] - u * s + v * c) for u, v in q], (max(xs) - min(xs)) * (max(ys) - min(ys)), area
+
+
+def _depth(p, q):
+    """How far two convex outlines are into each other; 0 or less: apart."""
+    best = math.inf
+    for r in (p, q):
+        for (x1, y1), (x2, y2) in zip(r, r[1:] + r[:1]):
+            n = math.hypot(x2 - x1, y2 - y1)
+            if n < 1e-9: continue
+            nx, ny = (y2 - y1) / n, (x1 - x2) / n; a = [x * nx + y * ny for x, y in p]; b = [x * nx + y * ny for x, y in q]
+            best = min(best, min(max(a), max(b)) - max(min(a), min(b)))
+    return best
+
+
+def bodies(b, movable=None):
+    """Parts on one side that lie on each other where KiCad says nothing
+    because a footprint has no courtyard: a module on two rows of pins has
+    a body between them.  Neighbours may reach a little into each other's box
+    (key switches do).  What spans a quarter of the board, or is fixed and
+    mostly empty (a shield, a frame), may have parts inside."""
+    seg = outline(b); area = (max(max(s[0], s[2]) for s in seg) - min(min(s[0], s[2]) for s in seg)) * (max(max(s[1], s[3]) for s in seg) - min(min(s[1], s[3]) for s in seg)) if seg else math.inf; box = []; out = []
+    for f in sorted(b.footprints, key=lambda f: f['ref'] or ''):
+        o = _own_box(f) if f['ref'] and not f['ref'].startswith('REF**') and len(f['pads']) > 1 else None
+        if not o or o[1] >= area / 4: continue
+        can = movable is None or f['ref'] in movable
+        if can or o[2] >= .2 * o[1]: box.append((f, o[0], can))
+    for i, (f, p, m) in enumerate(box):
+        for g, q, k in box[:i]:
+            if (m or k) and f['side'] == g['side'] and not (f['courtyard'] and g['courtyard']) and _depth(p, q) > .25 * min(math.dist(p[0], p[1]), math.dist(p[1], p[2]), math.dist(q[0], q[1]), math.dist(q[1], q[2])): out.append({'kind': 'bodies_overlap', 'refs': sorted((f['ref'], g['ref'])), 'x': f['x'], 'y': f['y'], 'text': 'one part lies on the other'})
+    return out
+
+
 def _gap(a, b):
     return math.hypot(max(b[0] - a[2], a[0] - b[2], 0), max(b[1] - a[3], a[1] - b[3], 0))
 
@@ -187,7 +229,7 @@ def judge(board, spec, work, cfg, movable=None, route=True, time_s=600, threads=
     `lib`: the library rules of its footprints, from library()."""
     cli = (cfg or {}).get('kicad_cli'); r = {'board': board}
     with open(board, encoding='utf-8') as f: text = f.read()
-    b = kicad_text.Board(text); r['faults'] = off_board(b, movable) + faults(drc(board, os.path.join(work, 'placed.drc.json'), cli), movable); r['findings'] = findings(b, spec, movable)
+    b = kicad_text.Board(text); r['faults'] = off_board(b, movable) + bodies(b, movable) + faults(drc(board, os.path.join(work, 'placed.drc.json'), cli), movable); r['findings'] = findings(b, spec, movable)
     if any(f['rules'] or f['keepouts'] for f in b.footprints) or any(v and (v.get('properties') or v.get('zones')) for v in (lib or {}).values()): r['findings'] += rule_findings(b, audit_facts(board, work), lib or {}, movable)
     r['open'], r['vias'], r['length_mm'] = None, None, None
     if route:

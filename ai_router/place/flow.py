@@ -82,6 +82,60 @@ def edge_rooms(b, rules, taken):
 TRIES, FINALS, QUICK_S = 10, 4, 45
 
 
+def circuits(P):
+    """The parts as electrically separate circuits: no net joins two of them."""
+    up = {}
+    def top(x):
+        while up.setdefault(x, x) != x: up[x] = up[up[x]]; x = up[x]
+        return x
+    for r, f in P.parts.items():
+        for n in f['nets']: up[top(('net', n))] = top(r)
+    out = {}
+    for r in P.parts: out.setdefault(top(r), []).append(r)
+    return [sorted(v) for v in out.values()]
+
+
+def panel_rooms(P, fixed):
+    """Two circuits on one panel, each with fixed parts on its own piece: the
+    pieces will be snapped apart, so each circuit gets its piece as a room.
+    A piece ends where the board narrows to a few bridges."""
+    seg = gate.outline(P.b); box = gate.pad_boxes(P.b); out = []
+    if not seg: return out
+    X0, X1, Y0, Y1 = min(min(s[0], s[2]) for s in seg), max(max(s[0], s[2]) for s in seg), min(min(s[1], s[3]) for s in seg), max(max(s[1], s[3]) for s in seg)
+    def width(k, v):                                    # how much board a straight cut at v goes through
+        v += 1.3e-5; c = sorted(s[1 - k] + (v - s[k]) * (s[3 - k] - s[1 - k]) / (s[2 + k] - s[k]) for s in seg if (s[k] > v) != (s[2 + k] > v))
+        return sum(b - a for a, b in zip(c[::2], c[1::2]))
+    big = [(c, [box[r] for r in c if r in fixed and r in box and gate.on_board(seg, P.parts[r]['x'], P.parts[r]['y'])]) for c in circuits(P) if len(c) >= 5]
+    big = [(c, b) for c, b in big if b]
+    if len(big) < 2: return out
+    for k, lo, hi in ((0, X0, X1), (1, Y0, Y1)):
+        big.sort(key=lambda e: min(b[k] for b in e[1])); cuts = [lo]
+        for (_c, a), (_d, b) in zip(big, big[1:]):
+            u, v = max(x[k + 2] for x in a), min(x[k] for x in b)
+            if v <= u: break
+            at = [u + (v - u) * i / 400 for i in range(1, 400)]; w = [width(k, x) for x in at]; m = min(w); i = [j for j, x in enumerate(w) if x <= m + .01]; cuts.append(at[i[len(i) // 2]])
+            if m > .3 * min(max(width(k, x) for x in at[:200]), max(width(k, x) for x in at[200:])): break       # one solid board, not a panel
+        else:
+            cuts.append(hi)
+            for (c, _b), a, b in zip(big, cuts, cuts[1:]): out.append({'name': 'its own piece of the panel: nothing connects it to the other circuit', 'refs': [r for r in c if r not in fixed], 'rect': [round(x, 3) for x in ((a, Y0, b, Y1) if k == 0 else (X0, a, X1, b))]})
+            return [m for m in out if m['refs']]
+    return []
+
+
+def join_rooms(rooms, more):
+    """`rooms` with `more` laid over them: the placer takes one room for each
+    part, so a part in both gets what they share."""
+    out = []; left = [dict(m, refs=list(m['refs'])) for m in more]
+    for m in rooms:
+        stay = list(m['refs'])
+        for q in left:
+            both = [r for r in stay if r in q['refs']]; a, b = m['rect'], q['rect']; c = [max(a[0], b[0]), max(a[1], b[1]), min(a[2], b[2]), min(a[3], b[3])]
+            if both and c[0] < c[2] and c[1] < c[3]: out.append(dict(m, refs=both, rect=c)); stay = [r for r in stay if r not in both]
+            q['refs'] = [r for r in q['refs'] if r not in m['refs']]
+        if stay: out.append(dict(m, refs=stay))
+    return out + [q for q in left if q['refs']]
+
+
 def stay_on_side(spec, P):
     """With both sides allowed: what must not change side.  Connectors,
     switches and lights face the user; a room may name its side."""
@@ -108,6 +162,7 @@ def place(board_path, intent, cfg, work, seeds=range(1, TRIES + 1), keep=(), scr
     if unknown: raise ValueError('not on the board: %s' % ', '.join(unknown))
     have = {a['ref'] for a in spec['anchors']}; spec['anchors'] += [{'ref': r, 'why': 'kept by you'} for r in sorted(set(keep) - have)]
     spec['rooms'] += edge_rooms(parts.b, {r: f for r, f in rules.items() if r in parts.parts}, {r for m in spec['rooms'] for r in m['refs']} | {a['ref'] for a in spec['anchors']} | {r for r, f in parts.parts.items() if f['locked']})
+    spec['rooms'] = join_rooms(spec['rooms'], panel_rooms(parts, {a['ref'] for a in spec['anchors']} | {r for r, f in parts.parts.items() if f['locked']}))
     bare, gone = strip_copper(text); src = os.path.join(work, 'input.kicad_pcb'); _write(src, bare)
     side = [(s, e) for s, e in zip(naming.sidecar_paths(board_path), ('.kicad_pro', '.kicad_dru')) if s]
     for s, e in side: shutil.copyfile(s, os.path.join(work, 'input' + e))
