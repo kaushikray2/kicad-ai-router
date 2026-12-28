@@ -73,6 +73,7 @@ def rows(result):
         out.append({'kind': f['kind'], 'level': 'broken' if f['hard'] else 'wish', 'refs': r, 'text': t, 'x': f['x'], 'y': f['y']})
     off = sorted({r for f in result['faults'] if f['kind'] == 'off_board' for r in f['refs']})
     if off and not result.get('both_sides'): out.append({'kind': 'note', 'level': 'note', 'refs': off, 'text': '%d part%s did not fit on the board. Letting parts go on both sides makes room; assembly on two sides costs more' % (len(off), '' if len(off) == 1 else 's'), 'x': None, 'y': None})
+    if not off and result.get('packed') and result.get('open') and not result.get('both_sides'): out.append({'kind': 'note', 'level': 'note', 'refs': [], 'text': 'The parts only just fit, so there is little room for tracks. Letting parts go on both sides makes room; assembly on two sides costs more', 'x': None, 'y': None})
     over = [m['ref'] for m in result.get('moved') or [] if m.get('side0') and m['side0'] != m['side']]
     if over: out.append({'kind': 'note', 'level': 'note', 'refs': over, 'text': '%d part%s went to the other side of the board (%s%s)' % (len(over), '' if len(over) == 1 else 's', ', '.join(over[:8]), ', ...' if len(over) > 8 else ''), 'x': None, 'y': None})
     c = result.get('connectors')

@@ -128,7 +128,7 @@ def place(board_path, intent, cfg, work, seeds=range(1, TRIES + 1), keep=(), scr
             r = judged(out, d, mv, quick_s if short else probe_s)
         except (solver.SolverError, RuntimeError, OSError, ValueError) as e:
             errors.append('try %d: %s' % (s, e)); log(errors[-1]); continue
-        r.update(seed=s, legal=rep['legal'], movable=sorted(mv), arrangement=(rep.get('arrange') or {}).get('index', 0)); res.append(r); said(s, r)
+        r.update(seed=s, legal=rep['legal'], movable=sorted(mv), arrangement=(rep.get('arrange') or {}).get('index', 0), packed=bool((rep.get('legalise') or {}).get('packed'))); res.append(r); said(s, r)
     if not res: raise RuntimeError('no placement came out. ' + '; '.join(errors))
     w = res[gate.best(res)]
     if short and w['open']:                       # nothing complete yet: the best few get the time the winner deserves
@@ -143,6 +143,6 @@ def place(board_path, intent, cfg, work, seeds=range(1, TRIES + 1), keep=(), scr
     final = os.path.join(work, 'placed.kicad_pcb'); _write(final, placed)
     for s, e in side: shutil.copyfile(s, os.path.join(work, 'placed' + e))
     out = {'version': 1, 'placed': final, 'seed': w['seed'], 'legal': w['legal'], 'faults': w['faults'], 'findings': w['findings'], 'open': w['open'], 'vias': w['vias'], 'length_mm': w['length_mm'],
-           'moved': moved(positions(bare), positions(placed)), 'spec': spec, 'connectors': [r for r in w['movable'] if (parts.parts.get(r) or {}).get('cls') == 'conn' and not r.startswith('JP')], 'removed_copper': gone, 'both_sides': bool(both_sides), 'errors': errors, 'seconds': round(time.time() - t0, 1),
+           'moved': moved(positions(bare), positions(placed)), 'spec': spec, 'connectors': [r for r in w['movable'] if (parts.parts.get(r) or {}).get('cls') == 'conn' and not r.startswith('JP')], 'removed_copper': gone, 'both_sides': bool(both_sides), 'packed': w['packed'], 'errors': errors, 'seconds': round(time.time() - t0, 1),
            'candidates': [{k: r[k] for k in ('seed', 'arrangement', 'legal', 'open', 'vias', 'length_mm', 'short_open') if k in r} | {'faults': len(r['faults']), 'missed': len(r['findings'])} for r in res]}
     _write(os.path.join(work, 'result.json'), json.dumps(out, indent=1)); return out

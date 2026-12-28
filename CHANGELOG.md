@@ -61,7 +61,9 @@ and `POST /api/place` on a backend.
 - Each try after the first starts from another arrangement of the big
   chips (the placer's `--arrange`). More seeds alone always ended with
   the big chips in the same places.
-- "Use both sides" (off by default): small parts may change side.
+- "Use both sides" (off by default): small parts may change side. The
+  review suggests it when parts do not fit, or only just fit and the test
+  route left connections open.
 - Backend: job kind `place` with the options `keep`, `scratch`,
   `both_sides`, `tries` and `seed`; report at `GET /api/runs/<id>/place` and on the job page.
 

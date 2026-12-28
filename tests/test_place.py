@@ -198,6 +198,8 @@ def test_both_sides_only_when_asked_and_never_for_what_faces_the_user(placed, tm
 
 def test_the_review_says_when_parts_did_not_fit_or_changed_side():
     f = {'kind': 'off_board', 'refs': ['R9'], 'text': '', 'x': 0, 'y': 0}; t = [x['text'] for x in review.rows({'faults': [f], 'findings': []})]; assert 'both sides' in t[-1]
+    full = {'faults': [], 'findings': [], 'packed': True, 'open': 3}; assert 'only just fit' in review.rows(full)[-1]['text']
+    assert not review.rows(dict(full, open=0)) and not review.rows(dict(full, both_sides=True)) and not review.rows(dict(full, packed=False))
     r = {'faults': [f], 'findings': [], 'both_sides': True, 'moved': [{'ref': 'C1', 'side0': 'top', 'side': 'bottom'}, {'ref': 'C2', 'side0': 'top', 'side': 'top'}]}; t = [x['text'] for x in review.rows(r)]; assert t[-1] == '1 part went to the other side of the board (C1)'
 
 
