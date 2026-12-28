@@ -103,6 +103,12 @@ def supports(path, flag):
     return re.search(re.escape(flag) + r'\b', _help[key]) is not None
 
 
+def side_flags(engine, stay):
+    """Placer options that let parts change side, all but `stay`."""
+    if getattr(engine, 'path', None) and not supports(engine.path, '--flip'): raise SolverError('This tracemaker-place is too old: it cannot use both sides of the board.')
+    return ['--flip'] + (['--keep-side', ','.join(stay)] if stay else [])
+
+
 class EnginePlacer:
     """tracemaker-place in full mode; from scratch unless told otherwise."""
 

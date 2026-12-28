@@ -91,9 +91,10 @@ class PlaceDialog(wx.Dialog):
         self.rev = R.Review(board_path, it.data if it else None, self.tmp.name); self.stop = threading.Event(); self.running = False
         box = wx.BoxSizer(wx.VERTICAL); top = wx.BoxSizer(wx.HORIZONTAL)
         self.how = wx.Choice(self, choices=['New placement of all parts', 'Improve the placement there is']); self.how.SetSelection(0)
-        self.tries = wx.SpinCtrl(self, min=1, max=8, initial=3, size=(60, -1)); self.tries.SetToolTip('Each try is placed and test-routed; the best one is shown. More tries take longer.')
+        self.tries = wx.SpinCtrl(self, min=1, max=24, initial=3, size=(60, -1)); self.tries.SetToolTip('Every try is placed and routed for a short time; the best few are routed longer, and the best one is shown. More tries take longer.')
+        self.sides = wx.CheckBox(self, label='Use both sides'); self.sides.SetToolTip('Small parts may move to the other side of the board, for boards that are too full. Connectors, switches and lights stay on their side. Assembly on two sides costs more.')
         self.go = wx.Button(self, label='Place parts'); self.halt = wx.Button(self, label='Cancel'); self.halt.Disable()
-        for w, g in ((self.how, 0), (wx.StaticText(self, label='Tries'), 12), (self.tries, 4), (self.go, 12), (self.halt, 6)): top.Add(w, 0, wx.LEFT | wx.ALIGN_CENTER_VERTICAL, g)
+        for w, g in ((self.how, 0), (wx.StaticText(self, label='Tries'), 12), (self.tries, 4), (self.sides, 12), (self.go, 12), (self.halt, 6)): top.Add(w, 0, wx.LEFT | wx.ALIGN_CENTER_VERTICAL, g)
         box.Add(top, 0, wx.ALL, 8); self.head = wx.StaticText(self, label='Parts you locked in KiCad, and those named as fixed in the design intent, stay where they are. Your board is not changed.', style=wx.ST_NO_AUTORESIZE); box.Add(self.head, 0, wx.EXPAND | wx.LEFT | wx.RIGHT, 8)
         mid = wx.BoxSizer(wx.HORIZONTAL); left = wx.BoxSizer(wx.VERTICAL); self.pic = Picture(self, self.click_part); left.Add(self.pic, 1, wx.EXPAND)
         self.crowd = wx.CheckBox(self, label='Show where tracks will be crowded'); self.crowd.SetValue(True); left.Add(self.crowd, 0, wx.TOP, 4); mid.Add(left, 3, wx.EXPAND)
@@ -123,7 +124,7 @@ class PlaceDialog(wx.Dialog):
     def _buttons(self):
         r = bool(self.rev.last); on = not self.running
         self.go.SetLabel('Place the rest again' if r and self.rev.keep else 'Place again' if r else 'Place parts'); self.go.Enable(on); self.halt.Enable(self.running)
-        for b, k in ((self.how, True), (self.tries, True), (self.all_b, r), (self.none_b, bool(self.rev.keep)), (self.back_b, len(self.rev.results) > 1), (self.see_b, r), (self.save_b, r)): b.Enable(on and k)
+        for b, k in ((self.how, True), (self.tries, True), (self.sides, True), (self.all_b, r), (self.none_b, bool(self.rev.keep)), (self.back_b, len(self.rev.results) > 1), (self.see_b, r), (self.save_b, r)): b.Enable(on and k)
         self.Layout()
 
     def _crowd(self): self.pic.show_crowd = self.crowd.GetValue(); self.pic.Refresh()
@@ -150,21 +151,21 @@ class PlaceDialog(wx.Dialog):
 
     def start(self):
         if self.running: return
-        self.running = True; self.stop.clear(); self._buttons(); tries, scratch = self.tries.GetValue(), self.how.GetSelection() == 0
+        self.running = True; self.stop.clear(); self._buttons(); tries, scratch, both = self.tries.GetValue(), self.how.GetSelection() == 0, self.sides.GetValue()
         run = self._remote if self.cfg.get('use_backend') and not self.engine else self._local
         def work():
-            try: r, err = run(tries, scratch), None
+            try: r, err = run(tries, scratch, both), None
             except Stopped: r, err = None, 'Stopped.'
             except Exception as e: r, err = None, str(e) or type(e).__name__
             wx.CallAfter(self._done, r, err)
         threading.Thread(target=work, daemon=True).start()
 
-    def _local(self, tries, scratch):
-        return self.rev.run_here(self.cfg, tries, scratch, threads=max(1, min(16, os.cpu_count() or 1)), log=self._say, cancelled=self.stop.is_set, engine=self.engine)
+    def _local(self, tries, scratch, both=False):
+        return self.rev.run_here(self.cfg, tries, scratch, threads=max(1, min(16, os.cpu_count() or 1)), log=self._say, cancelled=self.stop.is_set, engine=self.engine, both_sides=both)
 
-    def _remote(self, tries, scratch):
+    def _remote(self, tries, scratch, both=False):
         url, tok = (self.cfg.get('backend_url') or 'http://127.0.0.1:8731').rstrip('/'), self.cfg.get('backend_token', ''); src, keep = self.rev.source()
-        jid = backend_client.submit_place(url, tok, src, {'keep': keep, 'scratch': scratch, 'tries': tries, 'seed': self.rev.seeds(tries)[0]}, intent=self.rev.intent); self._say('Placing on the backend: job %s' % jid); seen = ''
+        jid = backend_client.submit_place(url, tok, src, dict({'keep': keep, 'scratch': scratch, 'tries': tries, 'seed': self.rev.seeds(tries)[0]}, **({'both_sides': True} if both else {})), intent=self.rev.intent); self._say('Placing on the backend: job %s' % jid); seen = ''
         while True:
             if self.stop.wait(3): backend_client.cancel(url, tok, jid); raise Stopped()
             j = backend_client.get_job(url, tok, jid); tail = j.get('log_tail') or ''

@@ -161,6 +161,33 @@ def test_the_flow_picks_the_best_try_and_leaves_the_board_alone(placed):
     json.dumps(r)
 
 
+def test_many_tries_get_a_short_route_and_the_best_few_a_long_one(placed, monkeypatch):
+    _b, run = placed; asked = []; left = {(21, 45): 4, (22, 45): 3, (23, 45): 2, (24, 45): 9, (21, 300): 0, (22, 300): 1, (23, 300): 2, (24, 300): 0}
+    def probe(board, out, cfg, t, *a): x = kicad_text.Board(open(board, encoding='utf-8').read()).by_ref()['C2']['x']; asked.append((int(x), t)); return {'vias': 1, 'length_mm': 1.0}
+    monkeypatch.setattr(gate, 'probe', probe)
+    monkeypatch.setattr(gate, 'drc', lambda board, out, cli=None, **k: {'violations': [], 'unconnected_items': [{}] * (left[asked[-1]] if 'probe' in out else 0)})
+    r = run(seeds=(1, 2, 3, 4), finals=2, quick_s=45); assert asked == [(21, 45), (22, 45), (23, 45), (24, 45), (23, 300), (22, 300)]
+    assert (r['seed'], r['open']) == (2, 1) and [c.get('short_open') for c in r['candidates']] == [None, 3, 2, None]
+    left[(24, 45)] = 0; asked.clear(); assert run(seeds=(1, 2, 3, 4), finals=2, quick_s=45)['seed'] == 4 and len(asked) == 4      # complete: no longer route needed
+    asked.clear(); run(seeds=(1, 2), finals=2); assert {t for _x, t in asked} == {300}                                           # few tries: the long route at once
+
+
+def test_both_sides_only_when_asked_and_never_for_what_faces_the_user(placed, tmp_path):
+    P = cluster.Parts(board(MCU, two('LED1', 'red', 10, 10, 'A', 'B'), two('C1', '100nF', 22, 24, '+3V3', 'GND'), two('J1', 'plug', 50, 10, 'A', 'B'), two('SW1', 'key', 50, 30, 'A', 'B'), two('R1', '1k', 60, 40, 'A', 'B')))
+    assert flow.stay_on_side({'rooms': [{'refs': ['R1'], 'side': 'top'}, {'refs': ['C1']}]}, P) == ['J1', 'LED1', 'R1', 'SW1']
+    class E:
+        def __init__(self): self.got = []
+        def run(self, src, cons, out, seed=1, scratch=True, extra=()): self.got.append(list(extra)); open(out, 'w', encoding='utf-8').write(open(src, encoding='utf-8').read()); return {'legal': True, 'placement': []}
+    _b, run = placed; e = E(); run(seeds=(1,), engine=e); run(seeds=(1,), engine=e, both_sides=True); assert e.got[0] == [] and e.got[1][0] == '--flip'
+    old = write_fake_exe(str(tmp_path / 'old-place'), '#!/usr/bin/env python3\nprint("--constraints")')
+    with pytest.raises(solver.SolverError, match='both sides'): solver.side_flags(solver.EnginePlacer(old), [])
+
+
+def test_the_review_says_when_parts_did_not_fit_or_changed_side():
+    f = {'kind': 'off_board', 'refs': ['R9'], 'text': '', 'x': 0, 'y': 0}; t = [x['text'] for x in review.rows({'faults': [f], 'findings': []})]; assert 'both sides' in t[-1]
+    r = {'faults': [f], 'findings': [], 'both_sides': True, 'moved': [{'ref': 'C1', 'side0': 'top', 'side': 'bottom'}, {'ref': 'C2', 'side0': 'top', 'side': 'top'}]}; t = [x['text'] for x in review.rows(r)]; assert t[-1] == '1 part went to the other side of the board (C1)'
+
+
 def test_parts_the_user_keeps_do_not_move(placed):
     _b, run = placed; assert run(seeds=(1,), keep=['C2'])['moved'] == []
     with pytest.raises(ValueError, match='C99'): run(seeds=(1,), keep=['C99'])
@@ -192,7 +219,7 @@ def test_the_review_loop_keeps_what_the_user_likes(rev):
     assert review.headline(r.last).startswith('1 part placed \u00b7 no placement faults \u00b7 the test route completed')
     assert r.nearest(21, 26) == 'C2' and r.nearest(79, 59) is None
     assert r.toggle('C2') and r.source()[1] == ['C2']
-    x = go(); assert x['seed'] == 11 and [m['x'] for m in x['moved']] == [21] and not r.toggle('C2')       # still counted against the user's board
+    x = go(); assert x['seed'] == 101 and [m['x'] for m in x['moved']] == [21] and not r.toggle('C2')       # still counted against the user's board
     assert r.back()['seed'] == 1 and r.back()['seed'] == 1
 
 

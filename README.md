@@ -63,11 +63,11 @@ Old `.ai-router-markings.json` files are still read. Length matches, switching l
 **Place parts…** in the plugin window places the parts of a board and lets you review the result before anything is saved:
 
 1. **Place.** The parts that belong together are found from the netlist: a capacitor at its supply pin, a crystal at its oscillator pins, the loop of a switching regulator, protection parts at their connector. The placement limits of your design intent come first. Fields in your footprints count too: `AIRuleDecapMm`, `AIRuleEdgeClearanceMm` and keepout areas. TraceMaker's placer then makes several tries.
-2. **Judge.** Each try is checked by KiCad's DRC, checked against the limits above, and test-routed. The try with the fewest placement faults wins, then the one that breaks the fewest rules, then the one the test route leaves the fewest connections open on.
+2. **Judge.** Each try is checked by KiCad's DRC, checked against the limits above, and test-routed: with more than two tries, all of them for a short time and the best two for longer. The try with the fewest placement faults wins, then the one that breaks the fewest rules, then the one the test route leaves the fewest connections open on.
 3. **Review.** The window lists what is wrong or could be better and shows where it is, with a map of where tracks will be crowded. Click the parts you like to keep them where they are, then place the rest again.
 4. **Save as a new board.** Your own board is never changed. The new board has the new positions and no tracks, except locked ones.
 
-Put connectors, mounting holes and anything else your enclosure fixes in place first, and lock them: locked parts do not move. Parts stay on the side of the board they are on. Copper zones and drawings stay where they are, so check pours drawn round a part. Two parts with the same reference are left without limits of their own.
+Put connectors, mounting holes and anything else your enclosure fixes in place first, and lock them: locked parts do not move. Parts stay on the side of the board they are on, unless you tick **Use both sides**: then small parts may move to the other side, while connectors, switches and lights stay. That is for boards that are too full; assembly on two sides costs more. Copper zones and drawings stay where they are, so check pours drawn round a part. Two parts with the same reference are left without limits of their own.
 
 Placing runs on your backend or on this computer. Both need the program `tracemaker-place` beside TraceMaker, in a version that takes `--constraints`. A backend whose TraceMaker has none says so.
 
@@ -470,7 +470,7 @@ A job may override only these settings: `mode`, `max_passes`,
 `pair_negotiate`, `engine_memory`, `engineered_nets` and `time_limit_s`. `POST /api/runs` refuses any
 other key with a 400 that names it; everything else comes from the
 backend's own settings. A placement job (`POST /api/place`) takes only
-`keep` (parts that stay), `scratch`, `tries` (1 to 8) and `seed` (the
+`keep` (parts that stay), `scratch`, `both_sides`, `tries` (1 to 24) and `seed` (the
 number of the first try; another number, another placement); its report is
 at `GET /api/runs/<id>/place`.
 

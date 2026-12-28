@@ -36,7 +36,7 @@ def test_a_placement_job_is_queued_as_its_own_kind(srv):
     assert not post({'board_b64': b64('board-p1'), 'intent_b64': b64('{}')}, path='/api/runs')[1]['duplicate'], 'a route of the same board is another job'
 
 
-@pytest.mark.parametrize('o,field', [({'mode': 'llm'}, 'options.mode'), ({'keep': 'U1'}, 'options.keep'), ({'keep': [1]}, 'options.keep'), ({'scratch': 1}, 'options.scratch'), ({'tries': 0}, 'options.tries'), ({'tries': 9}, 'options.tries'), ({'tries': True}, 'options.tries'), ({'seed': 0}, 'options.seed'), ({'seed': '1'}, 'options.seed')])
+@pytest.mark.parametrize('o,field', [({'mode': 'llm'}, 'options.mode'), ({'keep': 'U1'}, 'options.keep'), ({'keep': [1]}, 'options.keep'), ({'scratch': 1}, 'options.scratch'), ({'tries': 0}, 'options.tries'), ({'tries': 25}, 'options.tries'), ({'both_sides': 1}, 'options.both_sides'), ({'tries': True}, 'options.tries'), ({'seed': 0}, 'options.seed'), ({'seed': '1'}, 'options.seed')])
 def test_options_outside_the_list_are_refused(srv, o, field):
     code, d = post({'board_b64': b64('x'), 'options': o}); assert code == 400 and d['field'] == field
 

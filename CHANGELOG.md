@@ -29,8 +29,10 @@ and `POST /api/place` on a backend.
 - `review.py` and `place_dialog.py`: findings with their place on the
   board, a map of crowded areas, keep parts and place the rest again,
   save as a new board. The user's board is never written.
+- Many tries: each gets a short test route, the best two the long one.
+- "Use both sides" (off by default): small parts may change side.
 - Backend: job kind `place` with the options `keep`, `scratch`,
-  `tries` and `seed`; report at `GET /api/runs/<id>/place` and on the job page.
+  `both_sides`, `tries` and `seed`; report at `GET /api/runs/<id>/place` and on the job page.
 
 ## v1.13.0 -- 2026-12-27
 

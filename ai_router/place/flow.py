@@ -24,6 +24,7 @@ and apply.
 """
 import json
 import os
+import re
 import shutil
 import time
 
@@ -52,11 +53,11 @@ def positions(text):
 
 
 def moved(before, after):
-    """[{ref, x0, y0, rot0, x, y, rot, side}] of the parts that changed."""
+    """[{ref, x0, y0, rot0, side0, x, y, rot, side}] of the parts that changed."""
     out = []
     for r, a in sorted(before.items()):
         z = after.get(r)
-        if z and (abs(a[0] - z[0]) > 1e-4 or abs(a[1] - z[1]) > 1e-4 or abs((a[2] - z[2] + 180) % 360 - 180) > 1e-3 or a[3] != z[3]): out.append({'ref': r, 'x0': a[0], 'y0': a[1], 'rot0': a[2], 'x': z[0], 'y': z[1], 'rot': z[2], 'side': z[3]})
+        if z and (abs(a[0] - z[0]) > 1e-4 or abs(a[1] - z[1]) > 1e-4 or abs((a[2] - z[2] + 180) % 360 - 180) > 1e-3 or a[3] != z[3]): out.append({'ref': r, 'x0': a[0], 'y0': a[1], 'rot0': a[2], 'side0': a[3], 'x': z[0], 'y': z[1], 'rot': z[2], 'side': z[3]})
     return out
 
 
@@ -74,9 +75,20 @@ def edge_rooms(b, rules, taken):
     return out
 
 
-def place(board_path, intent, cfg, work, seeds=(1, 2, 3), keep=(), scratch=True, route=True, probe_s=300, threads=8, effort=1.0, engine=None, log=print, cancelled=lambda: False):
+FINALS, QUICK_S = 2, 45     # with more tries than FINALS each gets a test route of QUICK_S seconds, and the best FINALS the long one
+
+
+def stay_on_side(spec, P):
+    """With both sides allowed: what must not change side.  Connectors,
+    switches and lights face the user; a room may name its side."""
+    side = {r for m in spec['rooms'] if m.get('side') for r in m['refs']}
+    return sorted(r for r, f in P.parts.items() if r in side or f['cls'] in ('conn', 'switch') or r.upper().startswith('LED') or 'led' in re.split(r'[^a-z]+', (f['lib'] + ' ' + f['value']).lower()))
+
+
+def place(board_path, intent, cfg, work, seeds=(1, 2, 3), keep=(), scratch=True, route=True, probe_s=300, threads=8, effort=1.0, engine=None, log=print, cancelled=lambda: False, both_sides=False, finals=FINALS, quick_s=QUICK_S):
     """`keep`: references that stay where they are ("lock what I like").
-    `scratch`: from nothing; False improves the placement it finds."""
+    `scratch`: from nothing; False improves the placement it finds.
+    `both_sides`: small parts may move to the other side of the board."""
     t0 = time.time(); os.makedirs(work, exist_ok=True)
     with open(board_path, encoding='utf-8', newline='') as f: text = f.read()
     parts = cluster.Parts(text, intent); lib, rules = gate.library(board_path, parts.b); spec = cluster.propose(text, intent, rules)
@@ -90,24 +102,34 @@ def place(board_path, intent, cfg, work, seeds=(1, 2, 3), keep=(), scratch=True,
     track, gap = solver.track_and_gap(board_path); cons = solver.constraint_file(spec, parts, track, gap)
     engine = engine or solver.EnginePlacer(solver.placer_path(cfg), threads, effort)
     log('placement: %d parts, %d ties, %d groups, %d parts stay' % (len(parts.parts), len(spec['ties']), len(spec['clusters']), len(spec['anchors'])))
-    res = []; errors = []
+    more = {'extra': solver.side_flags(engine, stay_on_side(spec, parts))} if both_sides else {}
+    seeds = list(seeds); short = route and len(seeds) > finals; res = []; errors = []
+    def judged(out, d, mv, t): return gate.judge(out, spec, d, cfg, movable=mv or None, route=route, time_s=t, threads=threads, lib=lib)
+    def said(s, r, how=''): log('try %d%s: %d placement faults, %s connections left open by the %stest route, %d wishes missed' % (s, ' again' if how else '', len(r['faults']), '-' if r['open'] is None else r['open'], how or ('short ' if short else ''), len(r['findings'])))
     for s in seeds:
         if cancelled(): break
         d = os.path.join(work, 'seed%d' % s); os.makedirs(d, exist_ok=True); out = os.path.join(d, 'placed.kicad_pcb')
         for f, e in side: shutil.copyfile(f, os.path.join(d, 'placed' + e))
         try:
-            rep = engine.run(src, cons, out, seed=s, scratch=scratch); mv = {p['ref'] for p in rep.get('placement') or [] if p.get('movable')}
-            r = gate.judge(out, spec, d, cfg, movable=mv or None, route=route, time_s=probe_s, threads=threads, lib=lib)
+            rep = engine.run(src, cons, out, seed=s, scratch=scratch, **more); mv = {p['ref'] for p in rep.get('placement') or [] if p.get('movable')}
+            r = judged(out, d, mv, quick_s if short else probe_s)
         except (solver.SolverError, RuntimeError, OSError, ValueError) as e:
             errors.append('try %d: %s' % (s, e)); log(errors[-1]); continue
-        r.update(seed=s, legal=rep['legal'], movable=sorted(mv)); res.append(r)
-        log('try %d: %d placement faults, %s connections left open by the test route, %d wishes missed' % (s, len(r['faults']), '-' if r['open'] is None else r['open'], len(r['findings'])))
+        r.update(seed=s, legal=rep['legal'], movable=sorted(mv)); res.append(r); said(s, r)
     if not res: raise RuntimeError('no placement came out. ' + '; '.join(errors))
     w = res[gate.best(res)]
+    if short and w['open']:                       # nothing complete yet: the best few get the time the winner deserves
+        last = []
+        for r in sorted(res, key=lambda r: r['key'])[:finals]:
+            if cancelled(): break
+            try: n = judged(r['board'], os.path.dirname(r['board']), set(r['movable']), probe_s)
+            except (RuntimeError, OSError, ValueError) as e: errors.append('try %d again: %s' % (r['seed'], e)); log(errors[-1]); continue
+            n['short_open'] = r['open']; r.update(n); last.append(r); said(r['seed'], r, 'long ')
+        if last: w = last[gate.best(last)]
     with open(w['board'], encoding='utf-8', newline='') as f: placed = f.read()
     final = os.path.join(work, 'placed.kicad_pcb'); _write(final, placed)
     for s, e in side: shutil.copyfile(s, os.path.join(work, 'placed' + e))
     out = {'version': 1, 'placed': final, 'seed': w['seed'], 'legal': w['legal'], 'faults': w['faults'], 'findings': w['findings'], 'open': w['open'], 'vias': w['vias'], 'length_mm': w['length_mm'],
-           'moved': moved(positions(bare), positions(placed)), 'spec': spec, 'connectors': [r for r in w['movable'] if (parts.parts.get(r) or {}).get('cls') == 'conn' and not r.startswith('JP')], 'removed_copper': gone, 'errors': errors, 'seconds': round(time.time() - t0, 1),
-           'candidates': [{k: r[k] for k in ('seed', 'legal', 'open', 'vias', 'length_mm')} | {'faults': len(r['faults']), 'missed': len(r['findings'])} for r in res]}
+           'moved': moved(positions(bare), positions(placed)), 'spec': spec, 'connectors': [r for r in w['movable'] if (parts.parts.get(r) or {}).get('cls') == 'conn' and not r.startswith('JP')], 'removed_copper': gone, 'both_sides': bool(both_sides), 'errors': errors, 'seconds': round(time.time() - t0, 1),
+           'candidates': [{k: r[k] for k in ('seed', 'legal', 'open', 'vias', 'length_mm', 'short_open') if k in r} | {'faults': len(r['faults']), 'missed': len(r['findings'])} for r in res]}
     _write(os.path.join(work, 'result.json'), json.dumps(out, indent=1)); return out

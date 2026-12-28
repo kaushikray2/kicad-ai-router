@@ -63,17 +63,19 @@ def check_overrides(overrides, routing):
 
 # What POST /api/place takes in "options" (Phase 3): the references that
 # stay, a new placement or a better one from where the parts are, how
-# many tries, and the number of the first (a new number, a new placement).
-PLACE_TRIES = (1, 8)
+# many tries, the number of the first (a new number, a new placement), and
+# whether small parts may go to the other side.
+PLACE_TRIES = (1, 24)
 
 def check_place_options(o):
     """(http status, field, message) for the first problem, or None."""
     for k in o:
-        if k not in ('keep', 'scratch', 'tries', 'seed'): return (400, 'options.' + k[:64], 'option %r is not allowed; allowed: keep, scratch, seed, tries' % k[:64])
+        if k not in ('keep', 'scratch', 'tries', 'seed', 'both_sides'): return (400, 'options.' + k[:64], 'option %r is not allowed; allowed: both_sides, keep, scratch, seed, tries' % k[:64])
     keep = o.get('keep', [])
     if not isinstance(keep, list) or len(keep) > 20000 or not all(isinstance(r, str) and 0 < len(r) <= 100 for r in keep):
         return (400, 'options.keep', 'options.keep must be a list of part references')
     if not isinstance(o.get('scratch', True), bool): return (400, 'options.scratch', 'options.scratch must be true or false')
+    if not isinstance(o.get('both_sides', False), bool): return (400, 'options.both_sides', 'options.both_sides must be true or false')
     n = o.get('tries', 1)
     if isinstance(n, bool) or not isinstance(n, int) or not PLACE_TRIES[0] <= n <= PLACE_TRIES[1]:
         return (400, 'options.tries', 'options.tries must be a whole number from %d to %d' % PLACE_TRIES)

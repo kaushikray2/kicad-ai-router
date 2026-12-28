@@ -71,6 +71,10 @@ def rows(result):
              'edge': lambda: '%s is %.1f mm from the board edge; its footprint asks for at least %g mm' % (r[0], f['mm'], f['limit']),
              'room': lambda: '%s is outside its area (%s)' % (r[0], f['why'])}[f['kind']]()
         out.append({'kind': f['kind'], 'level': 'broken' if f['hard'] else 'wish', 'refs': r, 'text': t, 'x': f['x'], 'y': f['y']})
+    off = sorted({r for f in result['faults'] if f['kind'] == 'off_board' for r in f['refs']})
+    if off and not result.get('both_sides'): out.append({'kind': 'note', 'level': 'note', 'refs': off, 'text': '%d part%s did not fit on the board. Letting parts go on both sides makes room; assembly on two sides costs more' % (len(off), '' if len(off) == 1 else 's'), 'x': None, 'y': None})
+    over = [m['ref'] for m in result.get('moved') or [] if m.get('side0') and m['side0'] != m['side']]
+    if over: out.append({'kind': 'note', 'level': 'note', 'refs': over, 'text': '%d part%s went to the other side of the board (%s%s)' % (len(over), '' if len(over) == 1 else 's', ', '.join(over[:8]), ', ...' if len(over) > 8 else ''), 'x': None, 'y': None})
     c = result.get('connectors')
     if c: out.append({'kind': 'note', 'level': 'note', 'refs': c, 'text': '%s free to move. Only you know where your enclosure needs a connector: put it there, lock it in KiCad and place again (%s%s)' % ('%d connectors were' % len(c) if len(c) > 1 else 'A connector was', ', '.join(c[:8]), ', ...' if len(c) > 8 else ''), 'x': None, 'y': None})
     return out
@@ -131,11 +135,11 @@ class Review:
 
     def round_dir(self): return os.path.join(self.work, 'round%d' % (len(self.results) + 1))
 
-    def run_here(self, cfg, tries, scratch, threads=8, log=print, cancelled=lambda: False, engine=None):
+    def run_here(self, cfg, tries, scratch, threads=8, log=print, cancelled=lambda: False, engine=None, both_sides=False):
         src, keep = self.source()
-        return flow.place(src, self.intent, cfg, self.round_dir(), seeds=self.seeds(tries), keep=keep, scratch=scratch, threads=threads, engine=engine, log=log, cancelled=cancelled)
+        return flow.place(src, self.intent, cfg, self.round_dir(), seeds=self.seeds(tries), keep=keep, scratch=scratch, threads=threads, engine=engine, log=log, cancelled=cancelled, both_sides=both_sides)
 
-    def seeds(self, tries): n = 10 * len(self.results); return range(n + 1, n + tries + 1)      # a new round tries something new
+    def seeds(self, tries): n = 100 * len(self.results); return range(n + 1, n + tries + 1)      # a new round tries something new
 
     def add(self, result):
         with open(result['placed'], encoding='utf-8', newline='') as f: text = f.read()
