@@ -8,6 +8,7 @@ from ai_router import orchestrator
 
 
 class _Pipe:
+    cfg = {'engineered_nets': False}  # Only exercise the conversation loop.
     board_path = 'example.kicad_pcb'
 
     def tool_finish_leg(self, net):
