@@ -172,6 +172,19 @@ def test_many_tries_get_a_short_route_and_the_best_few_a_long_one(placed, monkey
     asked.clear(); run(seeds=(1, 2), finals=2); assert {t for _x, t in asked} == {300}                                           # few tries: the long route at once
 
 
+def test_each_further_try_starts_from_another_arrangement_of_the_big_parts(placed, tmp_path):
+    A = flow.arrangement
+    assert [A(s, []) for s in (1, 2, 3, 101, 102)] == [0, 1, 2, 0, 24] and [A(s, ['U1']) for s in (1, 2, 101, 102)] == [0, 1, 0, 1]
+    class E:
+        path = write_fake_exe(str(tmp_path / 'new-place'), '#!/usr/bin/env python3\nprint("--constraints --arrange --flip")')
+        def __init__(self): self.got = []
+        def run(self, src, cons, out, seed=1, scratch=True, extra=()): self.got.append(list(extra)); open(out, 'w', encoding='utf-8').write(open(src, encoding='utf-8').read()); return dict({'legal': True, 'placement': []}, **({'arrange': {'index': int(extra[-1])}} if '--arrange' in extra else {}))
+    _b, run = placed; e = E(); r = run(seeds=(1, 2, 3), engine=e); assert e.got == [[], ['--arrange', '1'], ['--arrange', '2']] and [c['arrangement'] for c in r['candidates']] == [0, 1, 2]
+    e.got.clear(); run(seeds=(1, 2), engine=e, scratch=False); assert e.got == [[], []]                                          # improving a placement keeps its big parts
+    e.got.clear(); run(seeds=(2,), engine=e, both_sides=True); assert e.got[0][0] == '--flip' and e.got[0][-2:] == ['--arrange', '1']
+    E.path = write_fake_exe(str(tmp_path / 'older-place'), '#!/usr/bin/env python3\nprint("--constraints")'); e.got.clear(); run(seeds=(2,), engine=e); assert e.got == [[]]
+
+
 def test_both_sides_only_when_asked_and_never_for_what_faces_the_user(placed, tmp_path):
     P = cluster.Parts(board(MCU, two('LED1', 'red', 10, 10, 'A', 'B'), two('C1', '100nF', 22, 24, '+3V3', 'GND'), two('J1', 'plug', 50, 10, 'A', 'B'), two('SW1', 'key', 50, 30, 'A', 'B'), two('R1', '1k', 60, 40, 'A', 'B')))
     assert flow.stay_on_side({'rooms': [{'refs': ['R1'], 'side': 'top'}, {'refs': ['C1']}]}, P) == ['J1', 'LED1', 'R1', 'SW1']

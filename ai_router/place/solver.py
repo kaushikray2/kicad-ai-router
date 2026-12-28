@@ -109,6 +109,11 @@ def side_flags(engine, stay):
     return ['--flip'] + (['--keep-side', ','.join(stay)] if stay else [])
 
 
+def can_arrange(engine):
+    """Can this placer start from different arrangements of the big parts?"""
+    return bool(getattr(engine, 'path', None)) and supports(engine.path, '--arrange')
+
+
 class EnginePlacer:
     """tracemaker-place in full mode; from scratch unless told otherwise."""
 

@@ -57,6 +57,9 @@ and `POST /api/place` on a backend.
   board, a map of crowded areas, keep parts and place the rest again,
   save as a new board. The user's board is never written.
 - Many tries: each gets a short test route, the best two the long one.
+- Each try after the first starts from another arrangement of the big
+  chips (the placer's `--arrange`). More seeds alone always ended with
+  the big chips in the same places.
 - "Use both sides" (off by default): small parts may change side.
 - Backend: job kind `place` with the options `keep`, `scratch`,
   `both_sides`, `tries` and `seed`; report at `GET /api/runs/<id>/place` and on the job page.
