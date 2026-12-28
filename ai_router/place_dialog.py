@@ -91,7 +91,7 @@ class PlaceDialog(wx.Dialog):
         self.rev = R.Review(board_path, it.data if it else None, self.tmp.name); self.stop = threading.Event(); self.running = False
         box = wx.BoxSizer(wx.VERTICAL); top = wx.BoxSizer(wx.HORIZONTAL)
         self.how = wx.Choice(self, choices=['New placement of all parts', 'Improve the placement there is']); self.how.SetSelection(0)
-        self.tries = wx.SpinCtrl(self, min=1, max=24, initial=3, size=(60, -1)); self.tries.SetToolTip('Every try is placed and routed for a short time; the best few are routed longer, and the best one is shown. More tries take longer.')
+        self.tries = wx.SpinCtrl(self, min=1, max=24, initial=R.flow.TRIES, size=(60, -1)); self.tries.SetToolTip('Every try is placed and routed for a short time; the best few are routed longer, and the best one is shown. More tries take longer.')
         self.sides = wx.CheckBox(self, label='Use both sides'); self.sides.SetToolTip('Small parts may move to the other side of the board, for boards that are too full. Connectors, switches and lights stay on their side. Assembly on two sides costs more.')
         self.go = wx.Button(self, label='Place parts'); self.halt = wx.Button(self, label='Cancel'); self.halt.Disable()
         for w, g in ((self.how, 0), (wx.StaticText(self, label='Tries'), 12), (self.tries, 4), (self.sides, 12), (self.go, 12), (self.halt, 6)): top.Add(w, 0, wx.LEFT | wx.ALIGN_CENTER_VERTICAL, g)

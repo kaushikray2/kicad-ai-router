@@ -75,7 +75,11 @@ def edge_rooms(b, rules, taken):
     return out
 
 
-FINALS, QUICK_S = 2, 45     # with more tries than FINALS each gets a test route of QUICK_S seconds, and the best FINALS the long one
+# With more tries than FINALS each gets a test route of QUICK_S seconds, and
+# the best FINALS the long one.  Measured on 12 placements of 8 boards: the
+# short route ranks them only roughly, so four finalists, not two; ten tries
+# and four finalists come within 1 % of ten long routes in about half the time.
+TRIES, FINALS, QUICK_S = 10, 4, 45
 
 
 def stay_on_side(spec, P):
@@ -93,7 +97,7 @@ def arrangement(seed, kept):
     rnd, i = divmod(seed - 1, 100); return 0 if not i else i + (0 if kept else 23 * rnd)
 
 
-def place(board_path, intent, cfg, work, seeds=(1, 2, 3), keep=(), scratch=True, route=True, probe_s=300, threads=8, effort=1.0, engine=None, log=print, cancelled=lambda: False, both_sides=False, finals=FINALS, quick_s=QUICK_S):
+def place(board_path, intent, cfg, work, seeds=range(1, TRIES + 1), keep=(), scratch=True, route=True, probe_s=300, threads=8, effort=1.0, engine=None, log=print, cancelled=lambda: False, both_sides=False, finals=FINALS, quick_s=QUICK_S):
     """`keep`: references that stay where they are ("lock what I like").
     `scratch`: from nothing; False improves the placement it finds.
     `both_sides`: small parts may move to the other side of the board."""

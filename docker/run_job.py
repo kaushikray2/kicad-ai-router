@@ -200,7 +200,7 @@ def run_place(cfg, jd, options, write_status):
         from ai_router import intent as intent_file
         with open(ip, encoding='utf-8') as f: intent = intent_file.validate(json.load(f))
     first = options.get('seed', 1)
-    r = flow.place(os.path.join(jd, 'input.kicad_pcb'), intent, cfg, os.path.join(jd, 'place'), seeds=range(first, first + options.get('tries', 3)), keep=options.get('keep') or (),
+    r = flow.place(os.path.join(jd, 'input.kicad_pcb'), intent, cfg, os.path.join(jd, 'place'), seeds=range(first, first + options.get('tries', flow.TRIES)), keep=options.get('keep') or (),
                    scratch=options.get('scratch', True), both_sides=options.get('both_sides', False), threads=max(1, min(16, os.cpu_count() or 1)), log=lambda m: print('[job] ' + str(m), flush=True))
     _atomic_copy(r['placed'], os.path.join(jd, 'result.kicad_pcb')); r['placed'] = 'result.kicad_pcb'; r.update(headline=review.headline(r), rows=review.rows(r))
     for ext in ('.kicad_pro', '.kicad_dru'):

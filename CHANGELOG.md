@@ -56,7 +56,8 @@ and `POST /api/place` on a backend.
 - `review.py` and `place_dialog.py`: findings with their place on the
   board, a map of crowded areas, keep parts and place the rest again,
   save as a new board. The user's board is never written.
-- Many tries: each gets a short test route, the best two the long one.
+- Many tries: each gets a short test route, the best four the
+  long one. Default ten tries.
 - Each try after the first starts from another arrangement of the big
   chips (the placer's `--arrange`). More seeds alone always ended with
   the big chips in the same places.
