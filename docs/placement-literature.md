@@ -56,6 +56,50 @@ The spread between tries is wide, so the last three rows are close to each other
 - **Changes:** no more tuning of estimate weights; routing chooses among more candidates and then drives the moves. The Python annealer is no longer the automatic fallback.
 - **Done:** the way out of a chip's pins is kept clear (above), the simple form of [3]. Ordering a chip's own parts by its pins stays in reserve.
 
+## Second search: patents, vendors, ideas for what still fails (2026-12-28)
+
+Patent dates and status are what Google Patents shows, not a legal check. "Not read" means only a search result was seen.
+
+### Patents
+
+Open source is not an exception to patent law: in the US, making or using a patented method is enough to infringe, sale is not needed (35 U.S.C. 271(a)), and the research exception is very narrow (Madey v. Duke). GPLv3 section 11 only covers patents of the people who contribute. An expired patent can be used, unless a later patent of the same family or on an improvement is still in force. **Rule here: take ideas from expired patents and from papers; do not work from the claims of live patents.**
+
+| Patent | Status shown | Idea | Use here |
+|---|---|---|---|
+| US 5,481,474, Cadence, filed 1993 (read) | expired 2013 | Each part is tried on both sides and in every orientation; the cheapest position wins; repeated from alternating directions | Full boards. The engine's `--flip` already does the same job in the annealer |
+| US 6,654,941, Cypress Semiconductor, filed 2001 (most read) | expired 2021 | A bus is kept as one group with a side and a bit order, so its tracks run parallel | Chips on shared buses (RWeick) |
+| US 5,742,510, LSI Logic, priority 1994 (part read) | expired 2014 | The global router is run again only when the moves since the last run may have made its picture wrong | Routing in the loop at less cost |
+| US 12,223,248 and US 12,216,975, granted 2025 (claims not read) | live | Optimisation-based board design | Legal check before building a learned routability predictor |
+
+### What the vendors say in public
+
+- **Cadence Allegro X AI** (engineer's slides, 2024, read): tree search, genetic and force-directed placement, clustering, and a neural network that predicts whether a placement will route; thousands of alternatives in the cloud. No routing results. An MIT thesis with a Cadence co-advisor (2020, abstract read) trained such a network on over 75,000 placements of six boards and says wire length and crossings follow routability only roughly.
+- **Quilter** (own pages, read): dozens or hundreds of candidates per job, ranked first by how completely they route. No independent numbers there; [4] has some.
+- **Zuken CR-8000 2026** (own pages, read): reuses placements from earlier designs; does not claim automatic placement.
+- **Altium** (documentation, read): placement is by hand; the advice is short uncrossed connections and room for fan-out.
+- **Siemens**: the white paper is behind a form; not read. **Cadence's white paper**: the page refused access; not read.
+
+None publishes a measured comparison with human layouts.
+
+### Trial: parts on both sides
+
+`--flip`, connectors and switches kept on their side, seeds 1 and 2, effort 1, 4 threads, placer-5, KiCad 10.0.9 (records: ML350 `agent-runs/phase3-place/boards/*/flip-*`). Placement faults, not routed:
+
+| Board | One side | Both sides |
+|---|---|---|
+| han-mosquito (parts need 102 % of the top) | 30, 23 | 13, 12 |
+| bose (48 % top, 71 % bottom) | 9, 10 | 9, 9 |
+
+The same parts stay off the board in all runs (han-mosquito R11 and SW2; bose Q1, R9 and U1), so there is a second cause to find.
+
+### Ideas, in order
+
+1. **More candidates, tested in stages**: many placements, a short route for all, longer routes for the best. Our own best-of-seven gave 99 open against 213 on average; Quilter and Cadence both work this way.
+2. **Both sides on boards that are too full**, only when the user allows it: assembly on two sides costs more.
+3. **Buses as groups** with an order and a direction, for chips that share address and data lines.
+4. **Ground on two-layer boards**: join islands with vias where their areas overlap on the two sides (Radiopromyshlennost, June 2020, abstract only), and charge placements for cutting up the ground side.
+5. **Not now: a network that predicts routability.** It needs far more routed placements than we have, and a legal check first.
+
 ## Sources
 
 1. C.-K. Cheng, C.-T. Ho, C. Holtz, "Net Separation-Oriented Printed Circuit Board Placement via Margin Maximization", ASP-DAC 2022. <https://arxiv.org/abs/2210.14259>
@@ -65,3 +109,8 @@ The spread between tries is wide, so the last three rows are close to each other
 5. Y.-J. Chen et al., "Clearance-Constrained PCB Global Placement with Heterogeneous Components", DAC 2025.
 6. L. Vassallo, J. Bajada, "Learning Circuit Placement Techniques Through Reinforcement Learning with Adaptive Rewards", DATE 2024. <https://github.com/LukeVassallo/RL_PCB>
 7. X. Shen et al., "GRADPlace: Geometry-Based Routing-Augmented Differentiable Placement for Routability Optimization", 2026. <https://arxiv.org/abs/2611.27287>
+8. US 5,481,474 <https://patents.google.com/patent/US5481474A/en>, US 6,654,941 <https://patents.google.com/patent/US6654941B1/en>, US 5,742,510 <https://patents.google.com/patent/US5742510A/en>
+9. T. Hogan, "Accelerating PCB Design With AI", MEPTEC, June 2024. <https://events.meptec.org/wp-content/uploads/AiforSemi/3-Hogan-meptec2024-1.pdf>
+10. J. R. Murphy, "Neural network fitness function for optimization-based approaches to PCB design automation", MIT, 2020. <https://dspace.mit.edu/handle/1721.1/129238>
+11. Quilter technology page <https://www.quilter.ai/product/technology>; Zuken, "What Can AI Actually Do Today?" <https://www.zuken.com/us/blog/ai-pcb-place-and-route-what-can-ai-actually-do-today/>; Altium Situs documentation <https://www.altium.com/documentation/altium-designer/pcb/routing/situs-topological-autorouter>
+12. 35 U.S.C. 271 <https://www.law.cornell.edu/uscode/text/35/271>; GPLv3 <https://www.gnu.org/licenses/gpl-3.0.html>; Madey v. Duke <https://en.wikipedia.org/wiki/Madey_v._Duke_University>
