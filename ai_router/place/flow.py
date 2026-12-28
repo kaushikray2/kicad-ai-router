@@ -160,7 +160,7 @@ def place(board_path, intent, cfg, work, seeds=range(1, TRIES + 1), keep=(), scr
     they are; with any other, precheck.NotReady is raised."""
     t0 = time.time(); os.makedirs(work, exist_ok=True)
     with open(board_path, encoding='utf-8', newline='') as f: text = f.read()
-    checked = precheck.check(board_path, text, (cfg or {}).get('kicad_cli'), set(keep) | {a['ref'] for a in ((intent or {}).get('placement') or {}).get('anchors') or []}, schematic=False); bad = precheck.settle(checked, fix_parts, leave_out)
+    checked = precheck.check(board_path, text, (cfg or {}).get('kicad_cli'), set(keep) | {a['ref'] for a in ((intent or {}).get('placement') or {}).get('anchors') or []}, schematic=False, engine=(cfg or {}).get('tracemaker_path'), references=(cfg or {}).get('footprint_refs')); bad = precheck.settle(checked, fix_parts, leave_out)
     if bad: raise precheck.NotReady(bad)
     leave_out = sorted(set(leave_out)); text = precheck.hold(text, leave_out); text, fixed = precheck.repair(text, checked) if fix_parts else (text, [])
     if fixed: log('repaired before placing (a courtyard was drawn): ' + precheck.some(fixed, 12))

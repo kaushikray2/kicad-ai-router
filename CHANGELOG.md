@@ -66,6 +66,9 @@ and `POST /api/place` on a backend.
   that does not agree with its symbol is not placed. Missing and broken
   courtyards can be drawn on the new board; other parts are corrected in
   KiCad or left out by name (`fix_parts` and `leave_out` in the API).
+  It names each such part's datasheet link or part number, lists parts
+  that have neither, and compares the pads with the user's library of
+  datasheet land patterns when there is one.
 - Parts lying on each other are a fault (`bodies_overlap`) also where KiCad
   says nothing because a footprint has no courtyard, such as two modules
   on two rows of pins.

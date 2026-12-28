@@ -140,7 +140,7 @@ class Review:
     def check(self, cfg):
         """The parts check on the user's own board, where the schematic is.
         Rows the user has to decide about; none once that is settled."""
-        self.checked = precheck.check(self.path, self.before, (cfg or {}).get('kicad_cli'), {a['ref'] for a in ((self.intent or {}).get('placement') or {}).get('anchors') or []} | self.keep)
+        self.checked = precheck.check(self.path, self.before, (cfg or {}).get('kicad_cli'), {a['ref'] for a in ((self.intent or {}).get('placement') or {}).get('anchors') or []} | self.keep, engine=(cfg or {}).get('tracemaker_path'), references=(cfg or {}).get('footprint_refs'))
         return precheck.settle(self.checked, self.fix, self.leave) + ([r for r in self.checked if r['kind'] == 'missing_footprint'] if not self.fix and not self.leave else [])
 
     def settle(self):

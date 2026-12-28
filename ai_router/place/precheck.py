@@ -131,6 +131,60 @@ def courtyard(b, f):
     return outline_of(boxes) or [(x, y) for x0, y0, x1, y1 in (_box([p for q in boxes for p in (q[:2], q[2:])]),) for x, y in ((x0, y0), (x1, y0), (x1, y1), (x0, y1))]
 
 
+# ------------------------------------------------------------ datasheets
+_MPN = re.compile(r'(manuf\w*|mfr|mfg)?[ _.-]*(mpn|part[ _.-]*(number|no|num)|pn|p/n)', re.I); _SHOP = re.compile(r'(lcsc|jlc|digi-?key|mouser|farnell|supplier|distributor)', re.I)
+_PLAIN = frozenset(('res', 'cap', 'bead', 'ind', 'test'))      # what a size code describes well enough
+
+
+def _fields(node):
+    """(datasheet link, part number) of a footprint or a symbol."""
+    link = mpn = shop = ''
+    for n in node:
+        if not (isinstance(n, list) and len(n) > 2 and n[0] == 'property' and isinstance(n[1], str) and isinstance(n[2], str)): continue
+        k, v = n[1].strip(), n[2].strip(' ~')
+        if not v: continue
+        if re.match(r'(https?|ftp|file)://', v) and (k.lower() == 'datasheet' or not link and 'datasheet' in (k + v).lower()): link = v
+        elif k.lower() == 'datasheet' and not link: link = v                       # a file beside the project
+        elif _SHOP.match(k) and re.search(r'\d', v) and not v.lower().startswith('http') and 'price' not in k.lower(): shop = shop or '%s %s' % (k, v)
+        elif _MPN.fullmatch(k): mpn = mpn or v
+    return link, mpn or shop
+
+
+def datasheets(path, b):
+    """{part: (link, part number)}, from the board and, where that says
+    nothing, from the symbols in the schematic beside it."""
+    out = {name(f): _fields(kicad_text.parse(b.text, f['span'][0])[0]) for f in b.footprints if f['pads']}; todo = [naming.project_sidecar_path(path, '.kicad_sch')]; seen = set()
+    while todo:
+        p = os.path.normpath(todo.pop())
+        if p in seen or not os.path.isfile(p): continue
+        seen.add(p)
+        try:
+            with open(p, encoding='utf-8') as f: t = f.read()
+            for kind, a, _z in kicad_text.children(t):
+                if kind not in ('symbol', 'sheet'): continue
+                n = kicad_text.parse(t, a)[0]
+                if kind == 'sheet': todo += [os.path.join(os.path.dirname(p), q[2]) for q in n if isinstance(q, list) and len(q) > 2 and q[0] == 'property' and q[1] in ('Sheetfile', 'Sheet file')]; continue
+                got = _fields(n); refs = {q[2] for q in n if isinstance(q, list) and len(q) > 2 and q[0] == 'property' and q[1] == 'Reference'} | set(re.findall(r'\(reference "([^"]+)"', t[a:_z]))
+                for r in refs & set(out): out[r] = tuple(x or y for x, y in zip(out[r], got))
+        except (OSError, ValueError, IndexError): continue
+    return out
+
+
+def _source(d):
+    """Where the size of a part can be looked up, as the end of a hint."""
+    return ' from its datasheet: %s' % d[0] if d[0] else ' from the datasheet of %s' % d[1] if d[1] else '. It has no datasheet link and no part number either: give its symbol one'
+
+
+def _land_patterns(path, engine, refs):
+    """The engine's comparison with the user's own library of datasheet
+    land patterns: [(part, what differs)]."""
+    with tempfile.TemporaryDirectory() as t:
+        out = os.path.join(t, 'fp.json'); p = subprocess.run([engine, 'footprint-check', path, '--refs', refs, '--json', out], capture_output=True, encoding='utf-8', errors='replace', timeout=180)
+        if not os.path.isfile(out): raise RuntimeError((p.stderr or p.stdout or 'no report').strip()[-200:])
+        with open(out, encoding='utf-8') as f: j = json.load(f)
+    return [(f.get('ref'), next((i.get('message') for i in f.get('issues') or [] if i.get('message')), 'its pads differ')) for f in j.get('footprints') or [] if f.get('status') == 'mismatch']
+
+
 # ------------------------------------------------------------ the check
 def _kicad(path, cli):
     """KiCad's own report on the board as it is, with the schematic beside
@@ -148,9 +202,11 @@ def _erc(path, cli):
         with open(out, encoding='utf-8') as f: return [v for s in json.load(f).get('sheets') or [] for v in s.get('violations') or []]
 
 
-def check(path, text=None, cli=None, keep=(), schematic=True):
+def check(path, text=None, cli=None, keep=(), schematic=True, engine=None, references=None):
     """Everything that is wrong with the parts of a board.  Parts that stay
-    where they are (locked, or in `keep`) are not placed and not judged."""
+    where they are (locked, or in `keep`) are not placed and not judged.
+    `references`: the user's library of datasheet land patterns, which
+    `engine` compares the footprints with."""
     if text is None:
         with open(path, encoding='utf-8', newline='') as f: text = f.read()
     b = kicad_text.Board(text); keep = set(keep); P = cluster.Parts(b); out = []; F = [f for f in b.footprints if f['pads'] and not f['locked'] and f['ref'] not in keep]; go = {name(f) for f in F}
@@ -158,12 +214,12 @@ def check(path, text=None, cli=None, keep=(), schematic=True):
     if not seg: out.append(row('board', 'no_outline', [], 'the board has no outline', 'draw it on layer Edge.Cuts'))
     if not F: out.append(row('board', 'nothing', [], 'there is no part to place: all are locked or kept'))
     elif not P.nets: out.append(row('board', 'no_nets', [], 'no pad has a net, so nothing says which parts belong together', 'use Update PCB from Schematic in KiCad'))
-    group = collections.OrderedDict(); where = {name(f): (f['x'], f['y']) for f in F}
+    paper = datasheets(path, b); group = collections.OrderedDict(); where = {name(f): (f['x'], f['y']) for f in F}
     def add(kind, ref, text, how='', fix=False): group.setdefault((kind, text, how, fix), []).append(ref)
     for f in F:
         if not f['courtyard']:
             if courtyard(b, f): add('no_courtyard', name(f), 'no courtyard, so nothing says how much room the part needs. One can be drawn round its body and pads', fix=True)
-            else: add('no_size', name(f), 'no courtyard, and the footprint does not show the size of the body', 'draw the courtyard (layer F.Courtyard) in the footprint editor')
+            else: add('no_size', name(f), 'no courtyard, and the footprint does not show the size of the body', 'draw the courtyard (layer F.Courtyard) in the footprint editor' + _source(paper[name(f)]))
     if seg:
         w, h = sorted((max(max(s[0], s[2]) for s in seg) - min(min(s[0], s[2]) for s in seg), max(max(s[1], s[3]) for s in seg) - min(min(s[1], s[3]) for s in seg)))
         for f in F:
@@ -196,13 +252,20 @@ def check(path, text=None, cli=None, keep=(), schematic=True):
             if e: out.append(row('note', 'erc', [], 'the schematic has %d electrical error%s, the first: %s' % (len(e), '' if len(e) == 1 else 's', e[0].get('description'))))
         except (OSError, ValueError, subprocess.SubprocessError): out.append(row('note', 'not_run', [], 'KiCad could not run the electrical check of the schematic'))
     elif schematic: out.append(row('note', 'no_schematic', [], 'no schematic beside the board, so the symbols were not compared with the footprints'))
+    if engine and references:
+        try:
+            for r, t in _land_patterns(path, engine, references):
+                if r in go: add('land_pattern', r, 'the footprint differs from its datasheet: %s' % t, 'correct the pads in the footprint editor')
+        except (RuntimeError, OSError, ValueError, subprocess.SubprocessError) as e: out.append(row('note', 'not_run', [], 'the footprints were not compared with your datasheet library: %s' % str(e)[:200]))
     for (kind, t, how, fix), refs in group.items():
-        r = row('part', kind, refs, t, how, fix, where.get(refs[0])); same = next((q for q in out if q['kind'] == kind and q['refs'] == r['refs']), None)
+        r = row('part', kind, refs, t, how, fix, where.get(refs[0])); r['link'] = next((paper[q][0] for q in refs if q in paper and paper[q][0].startswith(('http://', 'https://'))), ''); same = next((q for q in out if q['kind'] == kind and q['refs'] == r['refs']), None)
         if not same: out.append(r)
     blank = [r for r, f in P.parts.items() if r in go and f['cls'] == 'cap' and not f['value']]; mute = [r for r, f in P.parts.items() if r in go and f['cls'] == 'ic' and not any(p['fn'] for p in f['pads'])]
     if blank: out.append(row('note', 'no_value', blank, 'no value, so it is not known which chip pin the capacitor serves'))
     if mute: out.append(row('note', 'no_pin_names', mute, 'the pads carry no pin names from the symbol, so supply pins are told from net names only'))
     loose = [r for r, f in P.parts.items() if r in go and f['cls'] == 'conn' and not r.startswith('JP')]
+    bare = [r for r, f in P.parts.items() if r in go and f['cls'] not in _PLAIN and not any(paper[r])]
+    if bare: out.append(row('note', 'no_datasheet', bare, 'no datasheet link and no part number, so nobody can look up whether the footprint is right'))
     if loose: out.append(row('note', 'loose_connector', loose, 'not locked, so free to move. Lock what your enclosure fixes'))
     order = {'board': 0, 'part': 1, 'note': 2}; return sorted(out, key=lambda r: (order[r['level']], r['fix']))
 

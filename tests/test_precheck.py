@@ -35,7 +35,7 @@ def drawn(*what, pads=((-3, 0), (3, 0)), hole=False, rot=0, at=(20, 20), side='F
 
 
 def test_a_board_whose_parts_are_complete_passes(tmp_path, said):
-    r = rows(tmp_path, FULL); assert stop(r) == [] and [x['kind'] for x in r] == ['no_schematic'] and said['asked'] == [{'refill': False}]
+    r = rows(tmp_path, FULL); assert stop(r) == [] and [x['kind'] for x in r] == ['no_schematic', 'no_datasheet'] and said['asked'] == [{'refill': False}]
 
 
 def test_a_missing_courtyard_is_drawn_round_body_and_pads(tmp_path, said):
@@ -81,8 +81,27 @@ def test_what_kicad_finds_in_the_symbols_and_footprints(tmp_path, said, monkeypa
     (tmp_path / 'b.kicad_sch').write_text('(kicad_sch)'); monkeypatch.setattr(precheck, '_erc', lambda *a: [{'description': 'Pin not connected'}])
     r = rows(tmp_path, FULL); assert said['asked'] == [{'refill': False, 'parity': True}]
     assert sorted(stop(r)) == [('extra_footprint', ['L1'], False), ('malformed_courtyard', ['C1'], True), ('missing_footprint', ['C77'], False), ('net_conflict', ['R2'], False), ('shorting_items', ['U1'], False)]
-    assert precheck.unfit(r) == ['L1', 'R2', 'U1'] and precheck.settle(r, True, ['L1', 'R2', 'U1']) == [] and {x['kind'] for x in r if x['level'] == 'note'} == {'symbol_differs', 'erc'}
+    assert precheck.unfit(r) == ['L1', 'R2', 'U1'] and precheck.settle(r, True, ['L1', 'R2', 'U1']) == [] and {x['kind'] for x in r if x['level'] == 'note'} == {'symbol_differs', 'erc', 'no_datasheet'}
     new, done = precheck.repair(FULL, r); assert done == ['C1'] and new.count('CrtYd') == FULL.count('CrtYd') and new.count('fp_poly') == 1       # the broken one is gone
+
+
+def test_the_datasheet_of_a_part_is_found_on_the_board_or_in_the_schematic(tmp_path, said, monkeypatch):
+    p = lambda k, v: '(property "%s" "%s" (at 0 0))' % (k, v); part = lambda *more: board(MCU, drawn(hole=True).replace('(property "Reference"', ' '.join(more) + ' (property "Reference"', 1))
+    size = lambda rs: next(r for r in rs if r['kind'] == 'no_size'); none = lambda rs: next((r['refs'] for r in rs if r['kind'] == 'no_datasheet'), [])
+    r = rows(tmp_path, part(p('Datasheet', '~'))); assert 'It has no datasheet link' in size(r)['text'] and size(r)['link'] == '' and none(r) == ['U1', 'U9']
+    r = rows(tmp_path, part(p('Datasheet', 'https://x.test/a.pdf'))); assert size(r)['text'].endswith('from its datasheet: https://x.test/a.pdf') and size(r)['link'] == 'https://x.test/a.pdf' and none(r) == ['U1']
+    for k, v, want in (('MPN', 'ABC-1', 'ABC-1'), ('Manufacturer_Part_Number', 'ABC-2', 'ABC-2'), ('LCSC', 'C123', 'LCSC C123')): assert size(rows(tmp_path, part(p(k, v))))['text'].endswith('the datasheet of ' + want)
+    assert 'It has no datasheet' in size(rows(tmp_path, part(p('Mouser Price/Stock', '12'), p('PARTREV', '3'))))['text']
+    monkeypatch.setattr(precheck, '_erc', lambda *a: []); sym = lambda ref, more, u: '(symbol (lib_id "x") %s %s (instances (project "b" (path "/1" (reference "%s") (unit 1)))))' % (p('Reference', ref), more, u)
+    (tmp_path / 'b.kicad_sch').write_text('(kicad_sch %s (sheet %s))' % (sym('U1', p('Datasheet', 'https://x.test/mcu.pdf'), 'U1'), p('Sheetfile', 'sub.kicad_sch'))); (tmp_path / 'sub.kicad_sch').write_text('(kicad_sch (lib_symbols) %s)' % sym('U5', p('MPN', 'DEEP'), 'U9'))
+    r = rows(tmp_path, part()); assert size(r)['text'].endswith('the datasheet of DEEP') and none(r) == []
+
+
+def test_pads_that_differ_from_the_users_datasheet_library(tmp_path, said, monkeypatch):
+    j = {'footprints': [{'ref': 'U1', 'status': 'mismatch', 'issues': [{'message': 'pad 3 is 0.2 mm off'}]}, {'ref': 'U2', 'status': 'ok', 'issues': []}]}; seen = []
+    def fake(cmd, **k): seen.append(cmd); open(cmd[cmd.index('--json') + 1], 'w').write(json.dumps(j)); return type('P', (), {'stderr': '', 'stdout': '', 'returncode': 4})()
+    monkeypatch.setattr(precheck.subprocess, 'run', fake); r = rows(tmp_path, FULL, engine='tm', references='lib'); assert stop(r) == [('land_pattern', ['U1'], False)] and 'pad 3 is 0.2 mm off' in r[0]['text'] and seen[0][1] == 'footprint-check'
+    monkeypatch.setattr(precheck.subprocess, 'run', lambda *a, **k: type('P', (), {'stderr': 'no such library', 'stdout': '', 'returncode': 1})()); r = rows(tmp_path, FULL, engine='tm', references='lib'); assert stop(r) == [] and any('no such library' in x['text'] for x in r)
 
 
 def test_a_check_that_did_not_run_says_so(tmp_path, monkeypatch):

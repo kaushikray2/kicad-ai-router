@@ -19,7 +19,7 @@
 """The placement window: place the parts, look at the result, keep what
 is good and place the rest again, then save it as a new board.  What it
 knows is in place.review.Review; this is only the window."""
-import os, tempfile, threading
+import os, tempfile, threading, webbrowser
 import wx
 
 try:
@@ -107,7 +107,7 @@ class PlaceDialog(wx.Dialog):
         box.Add(end, 0, wx.EXPAND | wx.ALL, 8); self.SetSizer(box)
         ca = wx.GetClientDisplayRect(); w, h, mw, mh = ui_model.capped_open_size(1060, 720, ca.width, ca.height); self.SetMinSize((mw, mh)); self.SetSize(wx.Size(w, h))
         for b, f in ((self.go, self.start), (self.halt, self.cancel), (self.back_b, self.back), (self.see_b, self.look), (self.save_b, self.save), (self.close_b, self.close), (self.all_b, self.keep_good), (self.none_b, self.keep_none)): b.Bind(wx.EVT_BUTTON, lambda e, f=f: f())
-        self.crowd.Bind(wx.EVT_CHECKBOX, lambda e: self._crowd()); self.list.Bind(wx.EVT_LIST_ITEM_SELECTED, lambda e: self.locate(e.GetIndex())); self.Bind(wx.EVT_CLOSE, lambda e: self.close()); self.refresh()
+        self.crowd.Bind(wx.EVT_CHECKBOX, lambda e: self._crowd()); self.list.Bind(wx.EVT_LIST_ITEM_SELECTED, lambda e: self.locate(e.GetIndex())); self.list.Bind(wx.EVT_LIST_ITEM_ACTIVATED, lambda e: self.datasheet(e.GetIndex())); self.Bind(wx.EVT_CLOSE, lambda e: self.close()); self.refresh()
 
     # ------------------------------------------------------------ show
     def refresh(self):
@@ -133,6 +133,11 @@ class PlaceDialog(wx.Dialog):
     def _crowd(self): self.pic.show_crowd = self.crowd.GetValue(); self.pic.Refresh()
 
     def locate(self, i): self.pic.at = i; self.pic.Refresh()
+
+    def datasheet(self, i):
+        """A double click on a part that is not ready opens its datasheet."""
+        u = self.pic.found[i].get('link') or ''
+        if u.startswith(('http://', 'https://')): webbrowser.open(u)
 
     def click_part(self, x, y):
         if self.running: return
