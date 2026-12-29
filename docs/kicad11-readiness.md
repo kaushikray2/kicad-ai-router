@@ -137,8 +137,12 @@ zl2brg that KiCad 11 counts differently without the wizard too.
 
 **Then, the port,** without the date pressing:
 
-4. **TraceMaker reads and writes the new file format**, and refuses one newer
-   than it knows.
+4. **TraceMaker reads and writes the new file format: built**, not released
+   (TraceMaker branch `t3-kicad11-files`, a24a072). It refuses a file newer than
+   KiCad 11.0's and a scaled part. On the 22 boards, each given once as a
+   KiCad 10 and once as a KiCad 11 file, 21 got the same copper and the same
+   KiCad 11 DRC; zl2brg differs because KiCad 11 fills one of its zones
+   differently. The engine pinned today still lacks it.
 5. **One board module of our own** that reads and writes the file and offers
    the calls the worker uses, proven on KiCad 10: same board, same command,
    same answer from both. The three small readers were moved this way.
