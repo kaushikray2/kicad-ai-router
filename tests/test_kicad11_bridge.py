@@ -2,7 +2,7 @@
 """Phase 7: boards of KiCad 11 reach the KiCad 10 backend converted, and
 the plugin for KiCad 11 is complete. KiCad 11 itself is played by a small
 script here; the real one was run by hand (docs/kicad11-readiness.md)."""
-import base64, json, os, re, shutil, stat, subprocess, sys, zipfile
+import base64, json, os, shutil, stat, subprocess, sys, zipfile
 import pytest
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..'); sys.path.insert(0, ROOT)
 from ai_router import backend_client, kicad11, kicad_tools
@@ -83,8 +83,12 @@ def test_package_for_kicad11(tmp_path):
             for f in [a['entrypoint']] + a['icons-light'] + a['icons-dark']: assert 'plugins/' + f in names, f
         assert {'plugins/ai_router/' + f for f in os.listdir(os.path.join(ROOT, 'ai_router')) if f.endswith('.py')} <= names
         z.extractall(tmp_path / 'x')
-    # KiCad takes built packages only, and PyPI has no wxPython for Linux.
-    assert re.search(r'^wxPython.*sys_platform != "linux"', open(os.path.join(ROOT, 'ipc', 'requirements.txt')).read(), re.M)
+    # KiCad takes built packages only, and PyPI has wxPython for newer x86 Linux alone.
+    from packaging.requirements import Requirement
+    wx = next(Requirement(l.strip()) for l in open(os.path.join(ROOT, 'ipc', 'requirements.txt')) if l.startswith('wxPython'))
+    asks = lambda s, v, m: wx.marker.evaluate({'sys_platform': s, 'python_version': v, 'platform_machine': m})
+    assert asks('win32', '3.14', 'AMD64') and asks('darwin', '3.14', 'arm64') and asks('linux', '3.13', 'x86_64')
+    assert not asks('linux', '3.10', 'x86_64') and not asks('linux', '3.13', 'aarch64')
     # The packaged files load in a Python without pcbnew, and quietly: KiCad shows what a plugin prints as a warning.
     code = 'import sys; sys.modules["pcbnew"] = None; sys.path.insert(0, "."); import main, ai_router.backend_client as b, ai_router.kicad_tools as t; assert not t.has_pcbnew(); assert b.kicad11'
     r = subprocess.run([sys.executable, '-c', code], cwd=tmp_path / 'x' / 'plugins', capture_output=True, text=True, env=dict(os.environ, PYTHONPATH=''))

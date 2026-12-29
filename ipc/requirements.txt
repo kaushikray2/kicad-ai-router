@@ -1,3 +1,5 @@
 kicad-python>=0.9.3,<1
-# On Linux wxPython comes from the system: PyPI has no built package for it.
-wxPython>=4.2; sys_platform != "linux"
+# KiCad installs built packages only. PyPI has wxPython for Windows, macOS and
+# newer x86 Linux (glibc 2.39, about Python 3.12 on); elsewhere it comes from
+# the system, and main.py says so when it is missing.
+wxPython>=4.2; sys_platform != "linux" or (python_version >= "3.12" and platform_machine == "x86_64")

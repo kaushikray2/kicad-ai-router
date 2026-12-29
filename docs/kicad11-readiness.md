@@ -131,8 +131,8 @@ zl2brg that KiCad 11 counts differently without the wizard too.
   by its number alone, so the KiCad 10 and KiCad 11 packages cannot both be
   1.14.0. CI expects one version in the index, and needs a change as well.
 - On first use KiCad downloads the plugin's requirements from PyPI
-  (kicad-python, and wxPython on Windows and macOS if KiCad does not bring it).
-  On Linux wxPython has to be installed from the system's packages.
+  (kicad-python and wxPython; KiCad 11 for Windows has Python 3.14 without
+  wxPython). On ARM or older Linux wxPython has to come from the system.
 - "Locate" in the report cannot move KiCad's view; it gives the coordinates.
 
 **Then, the port,** without the date pressing:
@@ -153,5 +153,5 @@ for every parallel repair.
 ## Not known yet
 
 - Stability of the api-server, several side by side.
-- Whether KiCad 11 brings wxPython on Windows and macOS.
+- Whether KiCad 11 brings wxPython on macOS.
 - What changes between rc1 and 11.0.
