@@ -307,6 +307,8 @@ Commit this table into `docs/pivot-inventory.md`. Every implemented feature is m
 
 ## Phase 7 — KiCad 11 readiness (start no later than Phase 4; done before KiCad 11 GA, expected ~Feb 2027)
 
+**Status (2026-12-29): IN PROGRESS** on branch `phase7-kicad11`; nothing merged. The inventory is done: `docs/kicad11-readiness.md`, kept true by `tests/test_kicad11_inventory.py`. The window's three board readers no longer use `pcbnew`. `kicad-cli` fills zones exactly as the worker does (22 boards), but too slowly for the repair loops. Next: the board module the worker would use instead; nothing has been run on KiCad 11 yet.
+
 - The UI becomes an IPC-API plugin (kicad-python).
 - **Headless backend work:** KiCad 11's kicad-cli headless IPC and exports, plus engine file I/O, for anything `worker.py` does with SWIG today.
 - **Inventory first:** list every `pcbnew` call in `worker.py`, `pipeline.py` and `dialog.py`; classify each as port / delegate to the engine / delegate to kicad-cli / retire.

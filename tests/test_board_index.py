@@ -17,9 +17,8 @@
 #
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-"""board_index against the committed GUI fixture board (needs
-pcbnew: runs standalone under system python3 and under pytest
-where pcbnew is importable)."""
+"""board_index against the committed GUI fixture board (needs no
+pcbnew: runs standalone and under pytest)."""
 import os, sys
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..'))
 from ai_router import board_index
@@ -29,8 +28,6 @@ FIXTURE = os.path.join(os.path.dirname(os.path.abspath(__file__)),
 
 
 def test_fixture_index():
-    import pytest
-    pytest.importorskip('pcbnew')
     idx = board_index.load_index(FIXTURE)
     assert idx is not None
     assert idx['layers'] == ['F.Cu', 'B.Cu']

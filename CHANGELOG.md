@@ -10,6 +10,18 @@ open-schematics) are named as published by their authors.
 
 Entries below are in a single descending order, newest first (the pre-version dated records from 2026-11-21 close the file).  The README-style sections that used to sit here (Install / Use / Modes / Honest limits) moved to the README appendix on 2026-11-25 (#149 D10).
 
+## Unreleased
+
+- **Boards with teardrops saved by KiCad 9 are read whole.** KiCad 9 can
+  leave out a bracket in a pad's teardrop settings. The design intent
+  wizard then stopped reading there and said nothing: on KiCad's own demo
+  board RoyalBlue54L-Feather it saw 2 of 71 parts. A file that cannot be
+  read to its end is now refused instead.
+- **The plugin window reads the board without `pcbnew`**, which KiCad 11
+  removes. Nets, parts, layers and zones are the same as before on 99
+  boards. Where every use of `pcbnew` is and what replaces it:
+  `docs/kicad11-readiness.md`.
+
 ## v1.13.0 -- 2026-12-27
 
 The main changes; each has its own section below.

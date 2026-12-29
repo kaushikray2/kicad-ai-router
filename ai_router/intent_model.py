@@ -267,15 +267,7 @@ class IntentModel:
     def candidates(self):
         if self._cands is None:
             from . import suggest
-            data = suggest.load_board_data(self.path)
-            if data is None:       # no pcbnew here: the same facts from the text
-                data = {'nets': {}, 'footprints': {}}
-                for f in self.board.footprints:
-                    m = re.search(r'\(property "Value" "((?:[^"\\]|\\.)*)"', self.text[f['span'][0]:f['span'][1]])
-                    data['footprints'][f['ref']] = {'value': m.group(1) if m else '', 'name': f['lib'].split(':')[-1]}
-                    for p in f['pads']:
-                        if p['net']: data['nets'].setdefault(p['net'], []).append([f['ref'], p['num']])
-            self._cands = suggest.suggest_candidates(data)
+            self._cands = suggest.suggest_candidates(suggest.board_data(self.board))
         return self._cands
 
     def confirm(self, prop, role=None):

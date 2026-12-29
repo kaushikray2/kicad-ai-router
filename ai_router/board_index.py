@@ -19,18 +19,17 @@
 
 """Board index for the markings editor: the board's nets,
 footprints (reference, value, pad -> net, AIRule* properties) and
-copper layer names, read from the board FILE with pcbnew.
+copper layer names, read from the board FILE as text -- no pcbnew,
+which KiCad 11 no longer has (Phase 7).
 
-Guarded exactly like board_facts.load_facts: import-safe without
-pcbnew, returns None on ANY failure, never raises -- the editor
-then opens with an empty index and says so, rather than failing.
+Guarded exactly like board_facts.load_facts: returns None on ANY
+failure, never raises -- the editor then opens with an empty index and
+says so, rather than failing.
 """
-import os
-
 try:
-    from . import board_facts
+    from . import kicad_text
 except ImportError:
-    import board_facts
+    import kicad_text
 
 RULE_PROPERTIES = ('AIRuleDecapMm', 'AIRuleEdgeClearanceMm', 'AIRuleClass')
 
@@ -40,41 +39,11 @@ def load_index(board_path):
     #     'pads': {pad: net}, 'properties': {name: text}}],
     #     'layers': [canonical copper names]}  or None.
     try:
-        if not board_path or not os.path.exists(board_path):
-            return None  # pcbnew.LoadBoard segfaults on a bad path
-        import pcbnew
-        b = pcbnew.LoadBoard(board_path)
-        if b is None:
-            return None
-        canon, _ids = board_facts._stack(b, pcbnew)
-        nets = set()
-        footprints = []
-        for fp in b.GetFootprints():
-            pads = {}
-            for pad in fp.Pads():
-                net = pad.GetNetname()
-                if net:
-                    nets.add(net)
-                pads[str(pad.GetNumber())] = net
-            props = {}
-            for name in RULE_PROPERTIES:
-                try:
-                    fld = fp.GetField(name)
-                    if fld is not None and fld.GetText():
-                        props[name] = fld.GetText()
-                except Exception:
-                    pass
-            footprints.append({'ref': fp.GetReference(),
-                               'value': fp.GetValue(),
-                               'pads': pads, 'properties': props})
-        for t in b.GetTracks():
-            if t.GetNetname():
-                nets.add(t.GetNetname())
-        for z in b.Zones():
-            if z.GetNetname():
-                nets.add(z.GetNetname())
-        footprints.sort(key=lambda f: f['ref'])
-        return {'nets': sorted(nets), 'footprints': footprints,
-                'layers': list(canon)}
+        b = kicad_text.load(board_path)
+        if b is None or not b.copper: return None
+        fps = [{'ref': f['ref'], 'value': f['value'], 'pads': {p['num']: p['net'] for p in f['pads']},
+                'properties': {k: f['rules'][k] for k in RULE_PROPERTIES if f['rules'].get(k)}} for f in b.footprints]
+        nets = b.nets() | b.track_nets() | {z['net'] for z in b.zones() if z['net']}
+        return {'nets': sorted(nets), 'footprints': sorted(fps, key=lambda f: f['ref']), 'layers': kicad_text.canon_layers(len(b.copper))}
     except Exception:
         return None

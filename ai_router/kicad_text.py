@@ -23,7 +23,10 @@ byte for byte the same.  Used where no KiCad is running and wherever the
 user's own formatting must survive."""
 import math, re
 
-_TOK = re.compile(r'"(?:[^"\\]|\\.)*"|[()]', re.S)
+# KiCad 9 wrote a pad's teardrop setting filter_ratio without its opening
+# bracket, and reads it like that; here the word counts as the bracket.
+_TOK = re.compile(r'"(?:[^"\\]|\\.)*"|[()]|(?<!\()\bfilter_ratio(?=\s)', re.S)
+_NET = re.compile(r'\(net\s+(?:([^\s()"]+)\s*\)|(?:\d+\s+)?"((?:[^"\\]|\\.)*)")')
 _ATOM = re.compile(r'"((?:[^"\\]|\\.)*)"|([()])|([^\s()"]+)', re.S)
 
 
@@ -46,6 +49,8 @@ def parse(text, start=0):
         elif par == ')':
             stack.pop()
             if not stack: return root, m.end()
+        elif bare == 'filter_ratio' and stack and stack[-1]:
+            stack[-1].append([bare]); stack.append(stack[-1][-1])
         elif stack: stack[-1].append(_unq(q) if q is not None else bare)
     raise ValueError('unbalanced file')
 
@@ -54,7 +59,7 @@ def span_end(text, start):
     depth = 0
     for m in _TOK.finditer(text, start):
         c = text[m.start()]
-        if c == '(': depth += 1
+        if c in '(f': depth += 1
         elif c == ')':
             depth -= 1
             if not depth: return m.end()
@@ -67,7 +72,7 @@ def children(text, start=None, end=None):
     out, depth, at = [], 0, 0
     for m in _TOK.finditer(text, start, end if end is not None else len(text)):
         c = text[m.start()]
-        if c == '(':
+        if c in '(f':
             depth += 1
             if depth == 2: at = m.start()
         elif c == ')':
@@ -83,7 +88,7 @@ def child_span(text, *path):
     depth, want, at = 0, 1, 0
     for m in _TOK.finditer(text):
         c = text[m.start()]
-        if c == '(':
+        if c in '(f':
             depth += 1
             if depth == want + 1 and re.match(r'\(\s*%s[\s()]' % re.escape(path[want - 1]), text[m.start():m.start() + len(path[want - 1]) + 40]):
                 if want == len(path): return m.start(), span_end(text, m.start())
@@ -111,6 +116,14 @@ def _val(tree, key):
 def _pt(tree, key='at'):
     n = get(tree, key) or [key, '0', '0']
     return [float(v) for v in n[1:] if re.fullmatch(r'-?[\d.]+(e-?\d+)?', v)]
+
+
+def load(path):
+    """The Board of a file, or None when there is no such file or it is not
+    a board.  Needs no KiCad and starts none."""
+    try:
+        with open(path, encoding='utf-8') as f: return Board(f.read())
+    except (OSError, ValueError, TypeError): return None
 
 
 def replace_spans(text, edits):
@@ -244,14 +257,19 @@ class Board:
     def __init__(self, text):
         self.text = text
         self.kids = children(text)
+        if text[self.kids[-1][2] if self.kids else 0:].split() != [')'] and self.kids: raise ValueError('the board file cannot be read to its end')
         self.copper = []          # [(canonical name, the board's name)]
         lay = next((k for k in self.kids if k[0] == 'layers'), None)
         if lay:
             for n in parse(text, lay[1])[0][1:]:
-                if len(n) > 2 and isinstance(n[1], str) and n[1].endswith('.Cu'): self.copper.append((n[1], n[3] if len(n) > 3 else n[1]))
+                if len(n) < 3 or not isinstance(n[1], str): continue
+                if n[1].endswith('.Cu'): self.copper.append((n[1], n[3] if len(n) > 3 and isinstance(n[3], str) and n[3] != 'hide' else n[1]))
+                # KiCad 5 and before: the user's name stands in place of the layer's own, and the number says which it is
+                elif n[2] in ('signal', 'power', 'mixed', 'jumper') and n[0].isdigit() and int(n[0]) < 32:
+                    self.copper.append(({0: 'F.Cu', 31: 'B.Cu'}.get(int(n[0]), 'In%s.Cu' % n[0]), n[1]))
         self._fps = self._vias = None
         # KiCad 9 and before number the nets; tracks and vias give the number only
-        self.numbered = {n: _unq(s) for n, s in re.findall(r'\(net\s+(\d+)\s+"((?:[^"\\]|\\.)*)"\)', text)}
+        self.numbered = {n: _unq(q) or w for n, q, w in re.findall(r'\(net\s+(\d+)\s+(?:"((?:[^"\\]|\\.)*)"|([^\s()"]+))\s*\)', text)}
 
     def _net(self, tree):
         n = get(tree, 'net')
@@ -280,6 +298,8 @@ class Board:
              'locked': 'locked' in t or (_val(t, 'locked') == 'yes'), 'span': (a, b), 'lib': t[1] if len(t) > 1 and isinstance(t[1], str) else '', 'pads': []}
         f['courtyard'] = any(isinstance(n, list) and (_val(n, 'layer') or '').endswith('.CrtYd') for n in t)
         f['net_ties'] = [g for g in (get(t, 'net_tie_pad_groups') or [])[1:]]
+        f['value'] = next((n[2] for n in t if isinstance(n, list) and len(n) > 2 and ((n[0] == 'property' and n[1] == 'Value') or (n[0] == 'fp_text' and n[1] == 'value'))), '')
+        f['rules'] = {n[1]: n[2] for n in t if isinstance(n, list) and len(n) > 2 and n[0] == 'property' and isinstance(n[1], str) and n[1].startswith('AIRule')}
         for n in t:
             if not (isinstance(n, list) and n and n[0] == 'pad'): continue
             p = _pt(n); w, h = (_pt(n, 'size') + [0, 0])[:2]
@@ -316,6 +336,27 @@ class Board:
     def nets(self):
         # \(net "x") in KiCad 10, (net 3 "x") before
         return {n for f in self.footprints for n in (p['net'] for p in f['pads']) if n}
+
+    def zones(self):
+        """[{'net', 'layers' (canonical copper names), 'rule_area'}] of the board's own zones."""
+        names = [c for c, _n in self.copper]; own = {n: c for c, n in self.copper}; out = []
+        for a, b in self.spans('zone'):
+            t = parse(self.text, a)[0]; lay = []
+            for v in ((get(t, 'layers') or [])[1:] or (get(t, 'layer') or [])[1:]):
+                if v == '*.Cu': lay += names
+                elif v == 'F&B.Cu': lay += ['F.Cu', 'B.Cu']
+                else: lay.append(own.get(v, v))
+            out.append({'net': _val(t, 'net_name') or self._net(t), 'layers': [n for n in names if n in lay], 'rule_area': get(t, 'keepout') is not None})
+        return out
+
+    def track_nets(self):
+        """The nets of the tracks, arcs and vias, without reading their shapes."""
+        out = set()
+        for k, a, b in self.kids:
+            if k in ('segment', 'arc', 'via'):
+                m = _NET.search(self.text, a, b)
+                if m: out.add(self.numbered.get(m.group(1), m.group(1)) if m.group(1) else _unq(m.group(2)))
+        return out - {''}
 
     def pads_of(self, net): return [p for f in self.footprints for p in f['pads'] if p['net'] == net]
 

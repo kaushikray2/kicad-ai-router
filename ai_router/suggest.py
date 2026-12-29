@@ -44,39 +44,32 @@ Data shape:
     {'nets': {net: [[ref, pin], ...]},
      'footprints': {ref: {'value': str, 'name': str}}}
 """
-import os
 import re
+
+try:
+    from . import kicad_text
+except ImportError:
+    import kicad_text
 
 
 def load_board_data(board_path):
-    """Board data via pcbnew, or None on ANY failure (same
-    contract as board_facts.load_facts: detection is an aid,
-    never a gate; pcbnew.LoadBoard segfaults on a bad path, so
-    existence is checked first)."""
+    """Board data read from the file, or None on ANY failure (same
+    contract as board_facts.load_facts: detection is an aid, never a
+    gate). Read as text: KiCad 11 has no pcbnew (Phase 7)."""
     try:
-        if not board_path or not os.path.exists(board_path):
-            return None
-        import pcbnew
-        b = pcbnew.LoadBoard(board_path)
-        if b is None:
-            return None
-        nets = {}
-        footprints = {}
-        for fp in b.GetFootprints():
-            ref = fp.GetReference()
-            try:
-                name = str(fp.GetFPID().GetLibItemName())
-            except Exception:
-                name = ''
-            footprints[ref] = {'value': fp.GetValue() or '', 'name': name}
-            for pad in fp.Pads():
-                net = pad.GetNetname()
-                if not net:
-                    continue
-                nets.setdefault(net, []).append([ref, pad.GetNumber()])
-        return {'nets': nets, 'footprints': footprints}
+        b = kicad_text.load(board_path)
+        return board_data(b) if b is not None and b.copper else None
     except Exception:
         return None
+
+
+def board_data(b):
+    """The same from a kicad_text.Board that is already read."""
+    nets = {}
+    for f in b.footprints:
+        for p in f['pads']:
+            if p['net']: nets.setdefault(p['net'], []).append([f['ref'], p['num']])
+    return {'nets': nets, 'footprints': {f['ref']: {'value': f['value'], 'name': f['lib'].split(':', 1)[-1]} for f in b.footprints}}
 
 
 def _refs_of(endpoints):
