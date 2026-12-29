@@ -118,6 +118,18 @@ def _pt(tree, key='at'):
     return [float(v) for v in n[1:] if re.fullmatch(r'-?[\d.]+(e-?\d+)?', v)]
 
 
+def _spot(fp):
+    """[x, y, angle] of a footprint: (at x y angle) up to KiCad 10,
+    (transform (translate x y) (rotate angle) (scale 1 1)) from KiCad 11 on.
+    A form not known here is refused: a part at 0, 0 is a wrong answer."""
+    t = get(fp, 'transform')
+    if t is None:
+        if get(fp, 'at') is None: raise ValueError('where a part stands cannot be read')
+        return (_pt(fp) + [0.0])[:3]
+    if get(t, 'translate') is None or any(abs(abs(v) - 1) > 1e-9 for v in _pt(t, 'scale') if get(t, 'scale')): raise ValueError('where a part stands cannot be read')
+    return _pt(t, 'translate')[:2] + (_pt(t, 'rotate')[:1] if get(t, 'rotate') else [0.0])
+
+
 def load(path):
     """The Board of a file, or None when there is no such file or it is not
     a board.  Needs no KiCad and starts none."""
@@ -291,7 +303,7 @@ class Board:
 
     def _footprint(self, a, b):
         t = parse(self.text, a)[0]
-        at = _pt(t); x, y = at[0], at[1]; ang = at[2] if len(at) > 2 else 0.0
+        x, y, ang = _spot(t)
         ref = next((n[2] for n in t if isinstance(n, list) and len(n) > 2 and ((n[0] == 'property' and n[1] == 'Reference') or (n[0] == 'fp_text' and n[1] == 'reference'))), '')
         c, s = math.cos(math.radians(ang)), math.sin(math.radians(ang))
         f = {'ref': ref, 'uuid': _val(t, 'uuid') or _val(t, 'tstamp'), 'x': x, 'y': y, 'rot': ang, 'side': 'bottom' if (_val(t, 'layer') or '').startswith('B') else 'top',

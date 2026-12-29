@@ -21,6 +21,9 @@ Entries below are in a single descending order, newest first (the pre-version da
   removes. Nets, parts, layers and zones are the same as before on 99
   boards. Where every use of `pcbnew` is and what replaces it:
   `docs/kicad11-readiness.md`.
+- **Board files of KiCad 11 are read correctly** by the parts that read the
+  file themselves: KiCad 11 stores where a part stands in a new way. The
+  router cannot read them yet.
 
 ## v1.13.0 -- 2026-12-27
 

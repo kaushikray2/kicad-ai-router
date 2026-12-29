@@ -52,6 +52,18 @@ def test_kicad9_teardrops_without_their_bracket(tmp_path):
     assert b.text[slice(*b.footprints[0]['span'])].endswith('))') and K.span_end(b.text, b.footprints[0]['span'][0]) == b.footprints[0]['span'][1]
 
 
+def test_kicad11_part_positions(tmp_path):
+    """KiCad 11 writes (transform ...) where a part had (at ...)."""
+    old = '(footprint "l:F" (layer "B.Cu") (at 10 20 90) (property "Reference" "U1" (at 1 2)) (pad "1" smd rect (at 3 0 90) (size 1 2) (layers "B.Cu") (net "A")))'
+    new = old.replace('(at 10 20 90)', '(transform (translate 10 20) (rotate 90) (scale 1 1))')
+    a, b = K.load(write(tmp_path, old)).footprints[0], K.load(write(tmp_path, new)).footprints[0]
+    assert (a['x'], a['y'], a['rot']) == (10, 20, 90) and a['pads'][0]['y'] == pytest.approx(17)
+    for f in (a, b): f.pop('span')
+    assert a == b
+    for unknown in (old.replace('(at 10 20 90)', ''), new.replace('scale 1 1', 'scale 2 1'), new.replace('(translate 10 20)', '')):
+        with pytest.raises(ValueError): K.load(write(tmp_path, unknown)).footprints
+
+
 @pytest.mark.parametrize('cut', ['(gr_text "x" (at 0 0)))', '(gr_text "x" (at 0 0)'])
 def test_a_file_that_does_not_add_up_is_refused(tmp_path, cut):
     p = write(tmp_path, cut + part('R1', PAD % ('1', '"A"', '')))
