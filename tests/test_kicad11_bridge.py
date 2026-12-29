@@ -95,6 +95,19 @@ def test_package_for_kicad11(tmp_path):
     assert (r.returncode, r.stdout) == (0, ''), r.stderr[-600:]
 
 
+def test_kicad_without_its_api_server(monkeypatch):
+    """KiCad 11.0.0-rc1 on its first start: the API is ticked, no server runs, and the address it passes on is empty."""
+    import importlib.util, types
+    monkeypatch.setenv('AIR_IPC', '1')   # main.py sets it; this puts it back afterwards
+    spec = importlib.util.spec_from_file_location('k11_main', os.path.join(ROOT, 'ipc', 'main.py')); m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+    shown = []; wx = types.SimpleNamespace(App=lambda _r: None, MessageBox=lambda text, *a: shown.append(text), OK=1, ICON_ERROR=2)
+    kipy, errors = types.ModuleType('kipy'), types.ModuleType('kipy.errors'); errors.ApiError = type('ApiError', (Exception,), {})
+    kipy.KiCad = lambda **k: pytest.fail('nothing to connect to')
+    for n, mod in (('wx', wx), ('kipy', kipy), ('kipy.errors', errors)): monkeypatch.setitem(sys.modules, n, mod)
+    monkeypatch.setenv('KICAD_API_SOCKET', '')
+    assert m.main() == 1 and len(shown) == 1 and 'Click OK' in shown[0] and 'not running' in shown[0]
+
+
 def test_the_backend_refuses_a_kicad11_board():
     import test_backend_api_contract as c
     srv = c._srv(); assert srv.KICAD10_FILE == kicad11.KICAD10_FILE

@@ -248,11 +248,12 @@ class RouterDialog(wx.Dialog):
         # Natural size: the outer sizer's min counts the scroll
         # region at its floor height, so swap in the settings
         # stack's real natural height (and width, plus room for
-        # the scroll region's padding and scrollbar).
+        # the scroll region's padding and scrollbar). These are sizes
+        # inside the window; its border and title come on top.
         fixed = self._outer_sizer.CalcMin()
         content = self.panel.GetSizer().CalcMin()
-        want_w = max(fixed.x, content.x + 34)
         want_h = fixed.y - self.scroll.GetMinSize().y + content.y
+        want_w, want_h = self.ClientToWindowSize((max(fixed.x, content.x + 34), want_h))
         w, h, min_w, min_h = ui_model.capped_open_size(
             want_w, want_h, ca.width, ca.height)
         self.SetMinSize((min_w, min_h))
@@ -280,6 +281,7 @@ class RouterDialog(wx.Dialog):
         self.lamp_dot.SetForegroundColour(LAMP_COLOURS[state])
         self.lamp_state_ctrl.SetLabel(state)
         self.lamp_detail.SetLabel(detail)
+        self.lamp_detail.GetContainingSizer().Layout()   # a longer state moves the text beside it
 
     def _set_status(self, state, detail=''):
         wx.CallAfter(self.set_status, state, detail)
@@ -302,6 +304,7 @@ class RouterDialog(wx.Dialog):
     # ---------------------------------------------------------- Board group
     def _build_board_group(self, panel, board_path):
         box = wx.StaticBoxSizer(wx.StaticBox(panel, label='Board'), wx.VERTICAL)
+        panel = box.GetStaticBox()
         row = wx.BoxSizer(wx.HORIZONTAL)
         self.board_ctrl = wx.TextCtrl(panel, value=board_path, style=wx.TE_READONLY)
         self.board_ctrl.SetToolTip('The board to route. Opens on the board currently loaded in the PCB Editor.')
@@ -318,6 +321,7 @@ class RouterDialog(wx.Dialog):
     # ---------------------------------------------------------- Strategy group
     def _build_strategy_group(self, panel):
         box = wx.StaticBoxSizer(wx.StaticBox(panel, label='Strategy'), wx.VERTICAL)
+        panel = box.GetStaticBox()
         self.mode_auto_rb = wx.RadioButton(panel, label='Auto — rule-based, deterministic', style=wx.RB_GROUP)
         self.mode_llm_rb = wx.RadioButton(panel, label='LLM — the model picks strategy step by step via the endpoint')
         for rb in (self.mode_auto_rb, self.mode_llm_rb):
@@ -363,6 +367,7 @@ class RouterDialog(wx.Dialog):
     # ---------------------------------------------------------- Layers group
     def _build_layers_group(self, panel):
         box = wx.StaticBoxSizer(wx.StaticBox(panel, label='Layers'), wx.VERTICAL)
+        panel = self.layers_box = box.GetStaticBox()
         lrow = wx.BoxSizer(wx.HORIZONTAL)
         self.law_auto_rb = wx.RadioButton(panel, label='Layer law: Automatic (recommended)', style=wx.RB_GROUP)
         self.law_custom_rb = wx.RadioButton(panel, label='Custom')
@@ -396,31 +401,31 @@ class RouterDialog(wx.Dialog):
         self.fallback_cost_ctrl = None
         if not self.facts:
             g = wx.FlexGridSizer(0, 2, 6, 8); g.AddGrowableCol(1, 1)
-            self.fallback_layers_ctrl = wx.TextCtrl(self.panel, value='')
-            self.fallback_cost_ctrl = wx.TextCtrl(self.panel, value='')
-            g.Add(wx.StaticText(self.panel, label='No tracks on layers'), 0, wx.ALIGN_CENTER_VERTICAL)
+            self.fallback_layers_ctrl = wx.TextCtrl(self.layers_box, value='')
+            self.fallback_cost_ctrl = wx.TextCtrl(self.layers_box, value='')
+            g.Add(wx.StaticText(self.layers_box, label='No tracks on layers'), 0, wx.ALIGN_CENTER_VERTICAL)
             g.Add(self.fallback_layers_ctrl, 1, wx.EXPAND)
-            g.Add(wx.StaticText(self.panel, label='Layer costs (e.g. In1.Cu=10,In2.Cu=1.5)'), 0, wx.ALIGN_CENTER_VERTICAL)
+            g.Add(wx.StaticText(self.layers_box, label='Layer costs (e.g. In1.Cu=10,In2.Cu=1.5)'), 0, wx.ALIGN_CENTER_VERTICAL)
             g.Add(self.fallback_cost_ctrl, 1, wx.EXPAND)
             self.rows_sizer.Add(g, 0, wx.EXPAND)
             self._config_controls += [self.fallback_layers_ctrl, self.fallback_cost_ctrl]
             return
         hdr = wx.BoxSizer(wx.HORIZONTAL)
         for txt, w in (('Layer', 170), ('No tracks', 70), ('Cost', 90), ('Note', 0)):
-            t = wx.StaticText(self.panel, label=txt)
+            t = wx.StaticText(self.layers_box, label=txt)
             hdr.Add(t, 1 if w == 0 else 0, wx.EXPAND if w == 0 else 0, w)
             if w: t.SetMinSize((w, -1))
         self.rows_sizer.Add(hdr, 0, wx.EXPAND | wx.BOTTOM, 2)
         for lay in self.facts['layers']:
             canon = lay['canonical']
             row = wx.BoxSizer(wx.HORIZONTAL)
-            name = wx.StaticText(self.panel, label=self._layer_display(lay))
+            name = wx.StaticText(self.layers_box, label=self._layer_display(lay))
             name.SetMinSize((170, -1))
-            ban = wx.CheckBox(self.panel)
+            ban = wx.CheckBox(self.layers_box)
             ban.SetToolTip('Checked layers get vias only — no tracks. A layer that carries a solid plane is normally checked.')
-            cost = wx.Choice(self.panel, choices=list(COST_LABELS))
+            cost = wx.Choice(self.layers_box, choices=list(COST_LABELS))
             cost.SetToolTip('A priced layer is discouraged, not banned: routing there costs more, so the tools avoid it unless it buys completion. 1x = normal (Off). Pricing a layer un-checks its ban.')
-            note = wx.StaticText(self.panel, label=self.classif.get(canon, {}).get('note', ''))
+            note = wx.StaticText(self.layers_box, label=self.classif.get(canon, {}).get('note', ''))
             ban.Bind(wx.EVT_CHECKBOX, lambda e, c=canon: self._on_ban(c))
             cost.Bind(wx.EVT_CHOICE, lambda e, c=canon: self._on_cost(c))
             row.Add(name, 0, wx.ALIGN_CENTER_VERTICAL)
@@ -699,6 +704,7 @@ class RouterDialog(wx.Dialog):
     # ---------------------------------------------------------- Run-on group
     def _build_runon_group(self, panel):
         box = wx.StaticBoxSizer(wx.StaticBox(panel, label='Run on'), wx.VERTICAL)
+        panel = box.GetStaticBox()
         rrow = wx.BoxSizer(wx.HORIZONTAL)
         self.run_backend_rb = wx.RadioButton(panel, label='Docker backend', style=wx.RB_GROUP)
         self.run_local_rb = wx.RadioButton(panel, label='This computer')
@@ -1188,6 +1194,7 @@ class RouterDialog(wx.Dialog):
         self.lamp_dot.SetForegroundColour(wx.Colour(230, 150, 0))
         self.lamp_state_ctrl.SetLabel('DONE (%d GATE FAIL)' % n)
         self.lamp_detail.SetLabel(detail)
+        self.lamp_detail.GetContainingSizer().Layout()
 
     # ---------------------------------------------------------- Advanced
     def _build_advanced(self, panel):
@@ -1423,7 +1430,7 @@ class RouterDialog(wx.Dialog):
         self.open_btn.Enable()
         if final:
             self.open_btn.SetLabel('Open result board (%s)' % os.path.basename(final))
-            self._relayout()
+            self.open_btn.GetParent().Layout()   # the label got longer
 
     def on_cancel(self, _evt):
         self.cancel_event.set()
