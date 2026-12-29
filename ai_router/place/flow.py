@@ -158,18 +158,20 @@ def arrangement(seed, kept):
     rnd, i = divmod(seed - 1, 100); return 0 if not i else i + (0 if kept else 23 * rnd)
 
 
-def place(board_path, intent, cfg, work, seeds=range(1, TRIES + 1), keep=(), scratch=True, route=True, probe_s=300, threads=8, effort=None, engine=None, log=print, cancelled=lambda: False, both_sides=False, finals=FINALS, quick_s=QUICK_S, fix_parts=False, leave_out=()):
+def place(board_path, intent, cfg, work, seeds=range(1, TRIES + 1), keep=(), scratch=True, route=True, probe_s=300, threads=8, effort=None, engine=None, log=print, cancelled=lambda: False, both_sides=False, finals=FINALS, quick_s=QUICK_S, fix_parts=False, leave_out=(), sizes=None):
     """`keep`: references that stay where they are ("lock what I like").
     `scratch`: from nothing; False improves the placement it finds.
     `both_sides`: small parts may move to the other side of the board.
     Parts that fail the parts check are not placed: `fix_parts` repairs
     those that can be, on the new board; those in `leave_out` stay where
-    they are; with any other, precheck.NotReady is raised."""
+    they are; `sizes` gives the body of parts whose footprint does not show
+    it ({ref: (width, height) or (width, height, x, y)}, see
+    precheck.courtyard); with any other, precheck.NotReady is raised."""
     t0 = time.time(); os.makedirs(work, exist_ok=True)
     with open(board_path, encoding='utf-8', newline='') as f: text = f.read()
-    checked = precheck.check(board_path, text, (cfg or {}).get('kicad_cli'), set(keep) | {a['ref'] for a in ((intent or {}).get('placement') or {}).get('anchors') or []}, schematic=False, engine=(cfg or {}).get('tracemaker_path'), references=(cfg or {}).get('footprint_refs')); bad = precheck.settle(checked, fix_parts, leave_out)
+    checked = precheck.check(board_path, text, (cfg or {}).get('kicad_cli'), set(keep) | {a['ref'] for a in ((intent or {}).get('placement') or {}).get('anchors') or []}, schematic=False, engine=(cfg or {}).get('tracemaker_path'), references=(cfg or {}).get('footprint_refs')); checked, own = precheck.sized(checked, sizes); bad = precheck.settle(checked, fix_parts, leave_out)
     if bad: raise precheck.NotReady(bad)
-    leave_out = sorted(set(leave_out)); text = precheck.hold(text, leave_out); text, fixed = precheck.repair(text, checked) if fix_parts else (text, [])
+    leave_out = sorted(set(leave_out)); text = precheck.hold(text, leave_out); text, fixed = precheck.repair(text, (checked if fix_parts else []) + own, sizes)
     if fixed: log('repaired before placing (a courtyard was drawn): ' + precheck.some(fixed, 12))
     if leave_out: log('not placed, because they did not pass the parts check: ' + precheck.some(leave_out, 12))
     parts = cluster.Parts(text, intent); lib, rules = gate.library(board_path, parts.b); spec = cluster.propose(text, intent, rules)

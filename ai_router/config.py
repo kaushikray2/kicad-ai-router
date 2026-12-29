@@ -30,6 +30,7 @@ DEFAULTS = {
     'model': 'qwen3-coder-30b',
     'api_key': '',
     'tracemaker_path': '',  # #319: set by the user; TraceMaker releases are Linux builds
+    'placement': False,  # automatic placement is experimental (Phase 3 missed its exit, 2026-12-29); the user turns it on when first asked for
     'placer_path': '',  # Phase 3: tracemaker-place; empty: beside tracemaker_path
     'kicad_cli': 'kicad-cli',
     'mode': 'auto',              # v1.9 (M16): 'auto' is the measured, published path -- every dataset and self-test number comes from it; 'llm' stays available as an explicit choice

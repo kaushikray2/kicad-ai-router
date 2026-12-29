@@ -118,12 +118,24 @@ def outline_of(boxes):
     return [(X[i], Y[j]) for i, j in q]
 
 
-def courtyard(b, f):
+def centre(b, f):
+    """Where the middle of the body probably is, in the part's own frame:
+    the footprint's origin, unless that lies on a pad with a net (pin 1, as
+    is usual for through-hole parts) or outside the pads."""
+    pads = shape(b, f)['pads']; q = _box([p for z in pads for p in (z[:2], z[2:])]); on = lambda z: z[0] <= 0 <= z[2] and z[1] <= 0 <= z[3]
+    if not q or on(q) and not any(on(z) for z, p in zip(pads, f['pads']) if p['net']): return 0.0, 0.0
+    return round((q[0] + q[2]) / 2, 3), round((q[1] + q[3]) / 2, 3)
+
+
+def courtyard(b, f, size=None):
     """The courtyard a part should have, in its own frame: round the body
-    and each pad.  None when nobody can tell how big the part is."""
+    and each pad.  None when nobody can tell how big the part is.  `size`:
+    what the user read in its datasheet, (width, height) of the body or
+    (width, height, x, y) with its middle."""
     s = shape(b, f); body, old = s['body'], s['courtyard']; pads = _box([p for q in s['pads'] for p in (q[:2], q[2:])])
     if not pads: return None
-    if _area(body) < 0.3 * _area(pads):                   # only a mark is drawn, or nothing
+    if size: w, h, x, y = tuple(size) + (() if len(size) == 4 else centre(b, f)); body = (x - w / 2, y - h / 2, x + w / 2, y + h / 2)
+    elif _area(body) < 0.3 * _area(pads):                 # only a mark is drawn, or nothing
         if not old and len(s['pads']) > 1 and any(p['drill'] for p in f['pads']): return None      # a switch, a plug, a module: the pads say little about its size
         body = pads
     grow = lambda q: tuple(round(v + d, 3) for v, d in zip(q, (-MARGIN, -MARGIN, MARGIN, MARGIN)))
@@ -219,7 +231,7 @@ def check(path, text=None, cli=None, keep=(), schematic=True, engine=None, refer
     for f in F:
         if not f['courtyard']:
             if courtyard(b, f): add('no_courtyard', name(f), 'no courtyard, so nothing says how much room the part needs. One can be drawn round its body and pads', fix=True)
-            else: add('no_size', name(f), 'no courtyard, and the footprint does not show the size of the body', 'draw the courtyard (layer F.Courtyard) in the footprint editor' + _source(paper[name(f)]))
+            else: add('no_size', name(f), 'no courtyard, and the footprint does not show the size of the body', 'enter the size of its body when you place, or draw the courtyard (layer F.Courtyard) in the footprint editor' + _source(paper[name(f)]))
     if seg:
         w, h = sorted((max(max(s[0], s[2]) for s in seg) - min(min(s[0], s[2]) for s in seg), max(max(s[1], s[3]) for s in seg) - min(min(s[1], s[3]) for s in seg)))
         for f in F:
@@ -281,13 +293,36 @@ def unfit(rows):
     return sorted({q for r in rows if r['level'] == 'part' and not r['fix'] and r['kind'] != 'missing_footprint' for q in r['refs']})
 
 
-def repair(text, rows):
+def sized(rows, sizes):
+    """(the rows without the parts whose size the user gave, the rows to
+    repair with these sizes)."""
+    rest, own = [], []
+    for r in rows:
+        got = [q for q in r['refs'] if q in (sizes or {})] if r['kind'] == 'no_size' else []
+        if got: own.append(row('part', 'own_size', got, 'its courtyard is drawn from the size you entered', fix=True))
+        left = [q for q in r['refs'] if q not in got]
+        if left or not got: rest.append(dict(r, refs=left, text=some(left) + ': ' + r['text'].split(': ', 1)[1]) if got else r)
+    return rest, own
+
+
+def unsized(b, rows, paper):
+    """What to ask the user: the parts of unknown size, those with the same
+    footprint together.  [{lib, refs, side, pads, centre, link, part}]"""
+    out = collections.OrderedDict(); by = {name(f): f for f in b.footprints if f['pads']}
+    for q in (q for r in rows if r['kind'] == 'no_size' for q in r['refs']):
+        f = by[q]; pads = shape(b, f)['pads']; k = (f['lib'], f['side'], centre(b, f), tuple(round(v, 1) for v in _box([p for z in pads for p in (z[:2], z[2:])])))
+        g = out.setdefault(k, {'lib': f['lib'], 'refs': [], 'pads': pads, 'centre': k[2], 'side': f['side'], 'link': '', 'part': ''}); g['refs'].append(q); link, part = paper.get(q, ('', '')); g['link'] = g['link'] or link; g['part'] = g['part'] or part
+    return list(out.values())
+
+
+def repair(text, rows, sizes=None):
     """(board text, repaired parts): a courtyard for the parts whose row
-    says it can be drawn; a broken one is replaced."""
+    says it can be drawn; a broken one is replaced.  `sizes`: {part: size},
+    see `courtyard`."""
     want = {q for r in rows if r['fix'] for q in r['refs']}; b = kicad_text.Board(text); edits = []; done = []
     for f in b.footprints:
         if name(f) not in want or not f['pads'] or f['locked']: continue
-        q = courtyard(b, f)
+        q = courtyard(b, f, (sizes or {}).get(name(f)))
         if not q: continue
         a, z = f['span']; body = text[a:z]
         for u, v in reversed([(u, v) for _k, u, v in kicad_text.children(text, a, z) if re.match(r'\(fp_(?!text)', text[u:v]) and re.search(r'\(layer "?[FB]\.(CrtYd|Courtyard)"?\)', text[u:v])]): body = body[:u - a] + body[v - a:]

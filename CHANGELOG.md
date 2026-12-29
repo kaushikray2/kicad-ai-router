@@ -57,8 +57,12 @@ steps after the last engine pass; the acceptance keys are unchanged.
 - What it does not do: mlab's last ground island is walled in by
   several nets at once, and no via or single lifted net frees it.
 
-**Automatic placement (Phase 3).** "Place parts..." in the plugin window,
-and `POST /api/place` on a backend.
+**Automatic placement (Phase 3), experimental and off until turned on.**
+"Place parts (experimental)..." in the plugin window, which asks before
+the first use (config key `placement`), and `POST /api/place` on a
+backend. It missed its target: 12 of 22 development boards complete after
+AUTO, against 16 with the human placement (15 needed); placement faults
+on two boards. Record: `docs/programme-plan.md`, Phase 3.
 
 - `ai_router/place/cluster.py` finds what belongs together from the
   netlist (names, values, pin functions, sheets; never positions). The
@@ -95,6 +99,10 @@ and `POST /api/place` on a backend.
   It names each such part's datasheet link or part number, lists parts
   that have neither, and compares the pads with the user's library of
   datasheet land patterns when there is one.
+- For parts whose footprint does not show the size of the body the window
+  asks for width and height from the datasheet, once per footprint, and
+  draws them over the pads. The courtyard is drawn from that on the new
+  board (`sizes` in the API).
 - Parts lying on each other are a fault (`bodies_overlap`) also where KiCad
   says nothing because a footprint has no courtyard, such as two modules
   on two rows of pins.
@@ -104,7 +112,7 @@ and `POST /api/place` on a backend.
   review suggests it when parts do not fit, or only just fit and the test
   route left connections open.
 - Backend: job kind `place` with the options `keep`, `scratch`,
-  `both_sides`, `tries`, `seed`, `fix_parts` and `leave_out`; report at `GET /api/runs/<id>/place` and on the job page.
+  `both_sides`, `tries`, `seed`, `fix_parts`, `leave_out` and `sizes`; report at `GET /api/runs/<id>/place` and on the job page.
 
 ## v1.13.0 -- 2026-12-27
 

@@ -218,7 +218,23 @@ Commit this table into `docs/pivot-inventory.md`. Every implemented feature is m
 
 ## Phase 3 — Placement (AI Router-owned flow, engine solver behind an adapter) (4–6 weeks)
 
-**Status (2026-12-27): IN PROGRESS** on branch `phase3-placement`; nothing merged. The flow, the review window and `/api/place` are built. The exit is not met yet: see the table and the change of direction in `docs/placement-literature.md`.
+**Status (2026-12-29): IN PROGRESS** on branches `phase3-placement` and `phase3-close-gaps`; nothing merged. The flow, the parts check, the review window and `/api/place` are built. **The exit was missed.** Owner's decision, 2026-12-29: ship placement as an optional, experimental feature. It is off until the user turns it on; no new solver is started.
+
+**Final measurement (2026-12-29, once, all 22 development boards):** placer TraceMaker `ea7ee0a`, plugin `1e21ab8`, KiCad 10.0.9, routing engine phase-4-end `a013f365`. "Needed" is 0.9 of the human value, rounded up.
+
+| After AUTO routing | Ours | Human | Needed | |
+|---|---|---|---|---|
+| Boards complete (0 open) | 12 | 16 | 15 | miss |
+| Complete, and routing added no copper fault | 10 | 13 | 12 | miss |
+| 0 open and 0 copper faults | 4 | 4 | 4 | pass |
+| Connections open, all boards | 150 | 29 | - | |
+
+- **Placement faults:** 0 on 20 boards; `e3w2q` 157 and `mathias` 44, where the parts do not fit at their real size.
+- **Parts left out by the parts check:** `homerow` (49 switches of unknown size, 84 of the 150 open connections) and `RWeick` (C6).
+- **Without those four boards (18 boards):** complete 11 against 13, one short; complete with no fault added 9 against 10, pass; open 27 against 16.
+- **Complete by hand, not by us:** `homerow`, `e3w2q`, `juniper` (1 open), `ThePurple` (2), `znuh` (1). By us, not by hand: `harmalkar`.
+
+**Left to do:** an engine release whose placer takes `--constraints` (TraceMaker branch `t3-close-gaps`), then merge. Until then a backend answers 409 to `/api/place`.
 
 **Goal:** "Place" from a schematic-updated board, then a human review loop.
 

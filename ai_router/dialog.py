@@ -1042,8 +1042,8 @@ class RouterDialog(wx.Dialog):
         self.eng_open_btn = wx.Button(box, label='Open JSON\u2026')
         self.eng_repair_btn.Hide(); self.eng_open_btn.Hide()
         btns.Add(self.eng_intent_btn, 0, wx.RIGHT, 6)
-        self.eng_place_btn = wx.Button(box, label='Place parts\u2026')
-        self.eng_place_btn.SetToolTip('Place the parts of a board that is not laid out yet, look at the result, and save it as a new board')
+        self.eng_place_btn = wx.Button(box, label='Place parts (experimental)\u2026')
+        self.eng_place_btn.SetToolTip('Experimental. Place the parts of a board that is not laid out yet, look at the result, and save it as a new board. Routing never does this by itself.')
         btns.Add(self.eng_place_btn, 0, wx.RIGHT, 6)
         btns.Add(self.eng_markings_btn, 0, wx.RIGHT, 6)
         btns.Add(self.eng_repair_btn, 0, wx.RIGHT, 6)
@@ -1151,11 +1151,21 @@ class RouterDialog(wx.Dialog):
             self._refresh_eng_group()
             self._on_settings_changed()
 
+    def _ask_placement(self):
+        d = wx.MessageDialog(self, 'Automatic placement is turned off, because it is experimental.\n\n%s\n\nYour own board is never changed: the result is saved as a new board.' % place_dialog.NOTICE, 'Turn on automatic placement?', wx.YES_NO | wx.NO_DEFAULT | wx.ICON_INFORMATION)
+        d.SetYesNoLabels('Turn it on', 'Leave it off'); yes = d.ShowModal() == wx.ID_YES; d.Destroy(); return yes
+
+    def _turn_on_placement(self):
+        """Asked once; a yes is kept with the settings (collect_cfg saves them)."""
+        if not self._ask_placement(): return False
+        self.cfg['placement'] = True; return True
+
     def _open_place_dialog(self):
         board = self.board_ctrl.GetValue().strip()
         if not board or not os.path.exists(board):
             wx.MessageBox('Board file not found: %s' % board, 'AI Router', wx.OK | wx.ICON_ERROR)
             return
+        if not self.cfg.get('placement') and not self._turn_on_placement(): return
         try:
             dlg = place_dialog.PlaceDialog(self, board, self.collect_cfg())
         except (ValueError, OSError) as e:

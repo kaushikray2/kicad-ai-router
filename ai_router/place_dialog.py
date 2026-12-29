@@ -83,13 +83,79 @@ class Picture(wx.Panel):
             on = i == self.at; dc.SetPen(wx.Pen(LEVEL[f['level']][1], 3 if on else 1)); dc.DrawCircle(X(f['x']), Y(f['y']), 14 if on else 6)
 
 
+NOTICE = ('Experimental: on our 22 test boards 12 were fully connected after placing and routing, against 16 with the original hand placement. '
+          'Look at the result closely before you use it.')
+
+
+def number(t):
+    """What somebody typed as a length in mm, or None."""
+    try: v = float(t.strip().replace(',', '.'))
+    except ValueError: return None
+    return v if abs(v) <= 1000 else None
+
+
+class Outline(wx.Panel):
+    """One footprint: its pads, its origin and the body as entered."""
+
+    def __init__(self, parent, pads):
+        super().__init__(parent, size=(170, 130), style=wx.FULL_REPAINT_ON_RESIZE | wx.BORDER_SIMPLE); self.SetBackgroundStyle(wx.BG_STYLE_PAINT); self.pads, self.body = pads, None
+        self.Bind(wx.EVT_PAINT, lambda e: self.draw(wx.AutoBufferedPaintDC(self)))
+
+    def show(self, size): self.body = size and (size[2] - size[0] / 2, size[3] - size[1] / 2, size[2] + size[0] / 2, size[3] + size[1] / 2); self.Refresh()
+
+    def draw(self, dc):
+        dc.SetBackground(wx.Brush(wx.Colour(250, 250, 248))); dc.Clear(); q = self.pads + ([self.body] if self.body else []) + [(0, 0, 0, 0)]; w, h = self.GetClientSize()
+        x0, y0, x1, y1 = min(b[0] for b in q), min(b[1] for b in q), max(b[2] for b in q), max(b[3] for b in q); k = min((w - 16) / max(x1 - x0, .1), (h - 16) / max(y1 - y0, .1)); ox, oy = (w - k * (x0 + x1)) / 2, (h - k * (y0 + y1)) / 2
+        box = lambda b: dc.DrawRectangle(int(round(b[0] * k + ox)), int(round(b[1] * k + oy)), max(2, int(round((b[2] - b[0]) * k))), max(2, int(round((b[3] - b[1]) * k))))
+        if self.body: dc.SetPen(wx.Pen(wx.Colour(20, 90, 190), 2)); dc.SetBrush(wx.Brush(wx.Colour(225, 235, 250))); box(self.body)
+        dc.SetPen(wx.TRANSPARENT_PEN); dc.SetBrush(wx.Brush(wx.Colour(190, 120, 60))); [box(b) for b in self.pads]
+        dc.SetPen(wx.Pen(wx.Colour(0, 0, 0))); x, y = int(ox), int(oy); dc.DrawLine(x - 5, y, x + 6, y); dc.DrawLine(x, y - 5, x, y + 6)
+
+
+class SizeDialog(wx.Dialog):
+    """Asks for the size of parts whose footprint does not show it.  A row
+    is one footprint; what is left empty stays unknown."""
+
+    def __init__(self, parent, groups):
+        super().__init__(parent, title='How big are these parts?', style=wx.DEFAULT_DIALOG_STYLE | wx.RESIZE_BORDER); self.rows = []; box = wx.BoxSizer(wx.VERTICAL)
+        t = wx.StaticText(self, label='The footprints of these parts do not show how big the body is. Enter its size from the datasheet, in mm, as the footprint lies in the footprint editor. The drawing shows the pads (brown), the origin (cross) and the body you enter (blue): check that it lies right. Leave a row empty to place the board without these parts.'); t.Wrap(620); box.Add(t, 0, wx.ALL, 10)
+        area = wx.ScrolledWindow(self, style=wx.VSCROLL); area.SetScrollRate(0, 10); inner = wx.BoxSizer(wx.VERTICAL)
+        for g in groups:
+            row = wx.BoxSizer(wx.HORIZONTAL); pic = Outline(area, g['pads']); row.Add(pic, 0, wx.RIGHT, 10); col = wx.BoxSizer(wx.VERTICAL)
+            name = wx.StaticText(area, label=(g['lib'].split(':')[-1] or 'Footprint without a name') + (' \u2014 ' + g['part'] if g['part'] else '')); name.SetFont(name.GetFont().Bold()); col.Add(name); col.Add(wx.StaticText(area, label=R.precheck.some(g['refs'], 6) + (' (on the bottom, drawn as seen from the top)' if g['side'] == 'bottom' else '')), 0, wx.TOP, 2)
+            line = wx.FlexGridSizer(0, 4, 4, 6); f = {}
+            for k, label, v in (('w', 'Width', ''), ('h', 'Height', ''), ('x', 'Middle x', '%g' % g['centre'][0]), ('y', 'Middle y', '%g' % g['centre'][1])):
+                f[k] = wx.TextCtrl(area, value=v, size=(70, -1)); line.Add(wx.StaticText(area, label=label), 0, wx.ALIGN_CENTER_VERTICAL); line.Add(f[k]); f[k].Bind(wx.EVT_TEXT, lambda e: self.changed())
+            f['x'].SetToolTip('The middle of the body, seen from the origin of the footprint'); f['y'].SetToolTip('The middle of the body, seen from the origin of the footprint; down is positive, as in KiCad'); col.Add(line, 0, wx.TOP, 6)
+            if g['link'].startswith(('http://', 'https://')): b = wx.Button(area, label='Open the datasheet'); b.Bind(wx.EVT_BUTTON, lambda e, u=g['link']: webbrowser.open(u)); col.Add(b, 0, wx.TOP, 6)
+            row.Add(col, 1, wx.EXPAND); inner.Add(row, 0, wx.EXPAND | wx.ALL, 8); self.rows.append((g, f, pic))
+        area.SetSizer(inner); need = inner.CalcMin(); area.SetMinSize((max(620, need.x + 30), min(need.y, 420))); box.Add(area, 1, wx.EXPAND | wx.LEFT | wx.RIGHT, 6)
+        self.wrong = wx.StaticText(self, label=''); self.wrong.SetForegroundColour(wx.Colour(200, 0, 0)); box.Add(self.wrong, 0, wx.EXPAND | wx.ALL, 8)
+        self.ok = wx.Button(self, wx.ID_OK, 'Continue'); end = wx.BoxSizer(wx.HORIZONTAL); end.AddStretchSpacer(); end.Add(self.ok); end.Add(wx.Button(self, wx.ID_CANCEL, 'Stop'), 0, wx.LEFT, 6); box.Add(end, 0, wx.EXPAND | wx.ALL, 10)
+        self.SetSizerAndFit(box); self.changed(); self.CentreOnParent()
+
+    def size(self, f):
+        """(size or None, what is wrong or '')"""
+        t = [f[k].GetValue().strip() for k in 'whxy']; v = [number(x) for x in t]
+        if not t[0] and not t[1]: return None, ''
+        if None in v or min(v[:2]) < .1: return None, 'Enter width and height in mm, from 0.1 to 1000, and the middle.'
+        return v, ''
+
+    def changed(self):
+        bad = ''
+        for _g, f, pic in self.rows: v, why = self.size(f); pic.show(v); bad = bad or why
+        self.wrong.SetLabel(bad); self.ok.Enable(not bad)
+
+    def sizes(self): return {r: v for g, f, _p in self.rows for v in (self.size(f)[0],) if v for r in g['refs']}
+
+
 class PlaceDialog(wx.Dialog):
     def __init__(self, parent, board_path, cfg, engine=None):
-        super().__init__(parent, title='Place parts \u2014 %s' % os.path.basename(board_path), style=wx.DEFAULT_DIALOG_STYLE | wx.RESIZE_BORDER)
+        super().__init__(parent, title='Place parts (experimental) \u2014 %s' % os.path.basename(board_path), style=wx.DEFAULT_DIALOG_STYLE | wx.RESIZE_BORDER)
         self.cfg, self.engine, self.tmp, self.saved = cfg, engine, tempfile.TemporaryDirectory(), None
         it = I.load(board_path) if cfg.get('engineered_nets', True) else None
         self.rev = R.Review(board_path, it.data if it else None, self.tmp.name); self.stop = threading.Event(); self.running = False
-        box = wx.BoxSizer(wx.VERTICAL); top = wx.BoxSizer(wx.HORIZONTAL)
+        box = wx.BoxSizer(wx.VERTICAL); top = wx.BoxSizer(wx.HORIZONTAL); note = wx.StaticText(self, label=NOTICE, style=wx.ST_NO_AUTORESIZE); note.SetForegroundColour(wx.Colour(170, 100, 0)); box.Add(note, 0, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.TOP, 8)
         self.how = wx.Choice(self, choices=['New placement of all parts', 'Improve the placement there is']); self.how.SetSelection(0)
         self.tries = wx.SpinCtrl(self, min=1, max=24, initial=R.flow.TRIES, size=(60, -1)); self.tries.SetToolTip('Every try is placed and routed for a short time; the best few are routed longer, and the best one is shown. More tries take longer.')
         self.sides = wx.CheckBox(self, label='Use both sides'); self.sides.SetToolTip('Small parts may move to the other side of the board, for boards that are too full. Connectors, switches and lights stay on their side. Assembly on two sides costs more.')
@@ -178,7 +244,12 @@ class PlaceDialog(wx.Dialog):
         def ask():
             try:
                 if not self: return
-                self.show_check(); got.append(self.ask_parts(bad) and self.rev.settle())
+                self.show_check(); groups = self.rev.unsized(); left = bad
+                if groups:
+                    sizes = self.ask_sizes(groups)
+                    if sizes is None: got.append(False); return
+                    self.rev.sizes.update(sizes); left = self.rev.bad()
+                got.append(not left or self.ask_parts(left) and self.rev.settle())
             finally: ready.set()
         wx.CallAfter(ask)
         while not ready.wait(.2):
@@ -187,6 +258,10 @@ class PlaceDialog(wx.Dialog):
 
     def show_check(self):
         self.pic.found = [dict(f) for f in self.rev.checked]; self.pic.at = None; self._list(); self.pic.Refresh()
+
+    def ask_sizes(self, groups):
+        """{part: size} as far as the user knows them; None: stop."""
+        d = SizeDialog(self, groups); s = d.sizes() if d.ShowModal() == wx.ID_OK else None; d.Destroy(); return s
 
     def ask_parts(self, bad):
         """True: repair what can be repaired and go on without the rest."""
@@ -202,7 +277,7 @@ class PlaceDialog(wx.Dialog):
 
     def _remote(self, tries, scratch, both=False):
         url, tok = (self.cfg.get('backend_url') or 'http://127.0.0.1:8731').rstrip('/'), self.cfg.get('backend_token', ''); src, keep = self.rev.source()
-        jid = backend_client.submit_place(url, tok, src, dict({'keep': keep, 'scratch': scratch, 'tries': tries, 'seed': self.rev.seeds(tries)[0]}, **({'both_sides': True} if both else {}), **({'fix_parts': True} if self.rev.fix else {}), **({'leave_out': self.rev.leave} if self.rev.leave else {})), intent=self.rev.intent); self._say('Placing on the backend: job %s' % jid); seen = ''
+        jid = backend_client.submit_place(url, tok, src, dict({'keep': keep, 'scratch': scratch, 'tries': tries, 'seed': self.rev.seeds(tries)[0]}, **({'both_sides': True} if both else {}), **({'fix_parts': True} if self.rev.fix else {}), **({'leave_out': self.rev.leave} if self.rev.leave else {}), **({'sizes': self.rev.sizes} if self.rev.sizes else {})), intent=self.rev.intent); self._say('Placing on the backend: job %s' % jid); seen = ''
         while True:
             if self.stop.wait(3): backend_client.cancel(url, tok, jid); raise Stopped()
             j = backend_client.get_job(url, tok, jid); tail = j.get('log_tail') or ''

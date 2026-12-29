@@ -137,3 +137,28 @@ def test_repaired_parts_are_placed_and_named(run, tmp_path):
 def test_the_window_asks_once_and_remembers(tmp_path, said):
     p = tmp_path / 'b.kicad_pcb'; p.write_text(board(MCU, drawn(hole=True), two('C2', '1u', 40, 50, '+3V3', 'GND', yard=False)), encoding='utf-8'); r = review.Review(str(p), None, str(tmp_path / 'w'))
     bad = r.check({}); assert [(x['kind'], x['refs']) for x in bad] == [('no_size', ['U9']), ('no_courtyard', ['C2'])] and r.settle() and r.fix and r.leave == ['U9'] and r.check({}) == []
+
+
+def test_a_size_from_the_datasheet_makes_a_part_fit_to_place(run, tmp_path):
+    t = board(MCU, drawn(hole=True)); r = run(t, sizes={'U9': (10, 6)}); b = kicad_text.Board(open(r['placed'], encoding='utf-8').read()); assert r['repaired'] == ['U9'] and r['left_out'] == []
+    assert precheck.shape(b, b.by_ref()['U9'])['courtyard'] == (-5.25, -3.25, 5.25, 3.25) and not kicad_text.Board(t).by_ref()['U9']['courtyard'] and (tmp_path / 'b.kicad_pcb').read_text(encoding='utf-8') == t
+    r = run(t, sizes={'U9': (10, 6, 1, -2)}); b = kicad_text.Board(open(r['placed'], encoding='utf-8').read()); assert precheck.shape(b, b.by_ref()['U9'])['courtyard'] == (-4.25, -5.25, 6.25, 1.25)
+    with pytest.raises(precheck.NotReady, match='U9'): run(t, sizes={'U1': (10, 6)})
+
+
+def test_a_size_covers_only_an_unknown_size(run):
+    t = board(MCU, drawn(hole=True), two('U9', '1u', 60, 50, 'A', 'B'))                        # its name is used twice: no size repairs that
+    with pytest.raises(precheck.NotReady, match='U9'): run(t, sizes={'U9': (10, 6)}, fix_parts=True)
+
+
+def test_the_middle_of_the_body_is_proposed_from_the_pads():
+    at = lambda **k: (lambda b: precheck.centre(b, b.by_ref()['U9']))(kicad_text.Board(board(drawn(hole=True, **k))))
+    assert at() == (0, 0) and at(pads=((0, 0), (5, 0))) == (2.5, 0) and at(pads=((0, 0), (5, 0)), rot=90) == (2.5, 0) and at(pads=((4, 4), (8, 4))) == (6, 4)
+
+
+def test_the_user_is_asked_for_each_footprint_once(tmp_path, said):
+    two_u = drawn(hole=True) + drawn(hole=True, at=(50, 20), rot=90).replace('"U9"', '"U8"').replace('"R1"', '"R2"') + drawn(hole=True, at=(50, 50), pads=((0, 0), (5, 0))).replace('"U9"', '"J1"').replace('"R1"', '"R3"').replace('"L:M"', '"L:Plug"')
+    p = tmp_path / 'b.kicad_pcb'; p.write_text(board(MCU, two_u), encoding='utf-8'); r = review.Review(str(p), None, str(tmp_path / 'w')); r.check({}); g = r.unsized()
+    assert [(q['lib'], sorted(q['refs']), q['centre'], len(q['pads'])) for q in g] == [('L:Plug', ['J1'], (2.5, 0), 2), ('L:M', ['U8', 'U9'], (0, 0), 2)]
+    r.sizes = {'U8': [9, 9, 0, 0], 'U9': [9, 9, 0, 0]}; bad = r.bad(); assert [(x['kind'], x['refs']) for x in bad] == [('no_size', ['J1'])] and bad[0]['text'].startswith('J1: no courtyard')
+    assert r.settle() and r.leave == ['J1'] and r.check({}) == [] and r.unsized() and r.sizes, 'the answers hold for the next round'

@@ -53,12 +53,27 @@ def main():
     dlg.Destroy()
     # parts that are not ready: the window shows them, asks, and places only after a yes
     q = os.path.join(d, 'q.kicad_pcb'); open(q, 'w', encoding='utf-8').write(board(MCU, two('C2', '1u', 40, 50, '+3V3', 'GND', yard=False), two('R7', '1k', 60, 50, 'SIG', 'GND', yard=False).replace(' smd ', ' thru_hole ').replace('(size 0.6 0.6)', '(size 0.6 0.6) (drill 0.3)')))
-    dlg = D.PlaceDialog(None, q, {}, engine=Engine()); dlg.tries.SetValue(1); asked = []; answer = [False]
+    dlg = D.PlaceDialog(None, q, {}, engine=Engine()); dlg.tries.SetValue(1); asked = []; answer = [False]; sized = []; dlg.ask_sizes = lambda g: {}
     dlg.ask_parts = lambda bad: asked.append([r['kind'] for r in bad]) or answer[0]
     dlg.start(); wait(dlg); assert asked == [['no_size', 'no_courtyard']] and not dlg.rev.results and dlg.list.GetItemText(0) == 'Part' and 'R7' in dlg.list.GetItemText(0, 1), (asked, dlg.head.GetLabel()); shoot(dlg, 'place-4-parts.png')
-    answer[0] = True; dlg.start(); wait(dlg); assert len(dlg.rev.results) == 1 and dlg.rev.last['left_out'] == ['R7'] and dlg.rev.last['repaired'] == ['C2'], dlg.head.GetLabel(); shoot(dlg, 'place-5-without.png')
+    asked.clear(); dlg.ask_sizes = lambda g: None; dlg.start(); wait(dlg); assert not asked and not dlg.rev.results, 'stopped in the size window'
+    dlg.ask_sizes = lambda g: sized.append(g) or {}; asked.append(0); answer[0] = True; dlg.start(); wait(dlg); assert len(dlg.rev.results) == 1 and dlg.rev.last['left_out'] == ['R7'] and dlg.rev.last['repaired'] == ['C2'], dlg.head.GetLabel(); shoot(dlg, 'place-5-without.png')
     dlg.start(); wait(dlg); assert len(asked) == 2 and len(dlg.rev.results) == 2, 'the answer holds for the next round'; dlg.Destroy()
-    r = dlgmod.RouterDialog(None, path); assert r.eng_place_btn.IsEnabled(); shoot(r, 'place-main.png', scroll_to=r.eng_place_btn); r.Destroy(); print('OK')
+    # the size window: one row for the footprint, checked while typing; with the size R7 is placed too
+    w = D.SizeDialog(None, sized[0]); g, f, pic = w.rows[0]; assert g['refs'] == ['R7'] and w.ok.IsEnabled() and w.sizes() == {}
+    f['w'].SetValue('abc'); assert not w.ok.IsEnabled() and w.wrong.GetLabel(); f['w'].SetValue('4,5'); assert not w.ok.IsEnabled(); f['h'].SetValue('3'); assert w.ok.IsEnabled() and w.sizes() == {'R7': [4.5, 3.0, g['centre'][0], g['centre'][1]]} and pic.body; shoot(w, 'place-6-size.png'); own = w.sizes(); w.Destroy()
+    dlg = D.PlaceDialog(None, q, {}, engine=Engine()); dlg.tries.SetValue(1); dlg.ask_sizes = lambda g: own; dlg.ask_parts = lambda bad: [r['kind'] for r in bad] == ['no_courtyard']
+    dlg.start(); wait(dlg); assert dlg.rev.last['left_out'] == [] and dlg.rev.last['repaired'] == ['C2', 'R7'], dlg.head.GetLabel(); dlg.Destroy()
+    r = dlgmod.RouterDialog(None, path); assert r.eng_place_btn.IsEnabled() and 'experimental' in r.eng_place_btn.GetLabel()
+    # off until the user turns it on; the yes is kept
+    seen = []; r.cfg['placement'] = False; dlgmod.cfgmod.CONFIG_PATH = os.path.join(d, 'settings', 'config.json'); asked = []; r._ask_placement = lambda: asked.append(1) or len(asked) > 1
+    class Stub:
+        saved = None
+        def __init__(self, *a): seen.append(a)
+        def ShowModal(self): pass
+        def Destroy(self): pass
+    real, dlgmod.place_dialog.PlaceDialog = D.PlaceDialog, Stub; r._open_place_dialog(); assert not seen and not r.cfg['placement']; r._open_place_dialog(); r._open_place_dialog(); assert len(seen) == 2 and len(asked) == 2 and dlgmod.cfgmod.load()['placement'] is True; dlgmod.place_dialog.PlaceDialog = real
+    shoot(r, 'place-main.png', scroll_to=r.eng_place_btn); r.Destroy(); print('OK')
 
 
 def test_window_smoke():

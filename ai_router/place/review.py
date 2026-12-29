@@ -125,7 +125,7 @@ class Review:
     """The loop: place, look, keep what is good, place the rest again."""
 
     def __init__(self, board_path, intent, work):
-        self.path, self.intent, self.work = board_path, intent, work; self.results = []; self.keep = set(); self.checked = None; self.fix = False; self.leave = []
+        self.path, self.intent, self.work = board_path, intent, work; self.results = []; self.keep = set(); self.checked = None; self.fix = False; self.leave = []; self.sizes = {}
         with open(board_path, encoding='utf-8', newline='') as f: self.before = f.read()
         self.start = flow.positions(self.before)
 
@@ -141,18 +141,27 @@ class Review:
         """The parts check on the user's own board, where the schematic is.
         Rows the user has to decide about; none once that is settled."""
         self.checked = precheck.check(self.path, self.before, (cfg or {}).get('kicad_cli'), {a['ref'] for a in ((self.intent or {}).get('placement') or {}).get('anchors') or []} | self.keep, engine=(cfg or {}).get('tracemaker_path'), references=(cfg or {}).get('footprint_refs'))
-        return precheck.settle(self.checked, self.fix, self.leave) + ([r for r in self.checked if r['kind'] == 'missing_footprint'] if not self.fix and not self.leave else [])
+        return self.bad()
+
+    def bad(self):
+        rows, _own = precheck.sized(self.checked, self.sizes)
+        return precheck.settle(rows, self.fix, self.leave) + ([r for r in rows if r['kind'] == 'missing_footprint'] if not self.fix and not self.leave else [])
+
+    def unsized(self):
+        """The footprints whose size only the user can tell."""
+        rows, _own = precheck.sized(self.checked, self.sizes); b = kicad_text.Board(self.before)
+        return precheck.unsized(b, rows, precheck.datasheets(self.path, b)) if any(r['kind'] == 'no_size' for r in rows) else []
 
     def settle(self):
         """The user's yes: repair what can be repaired, place the rest without
         the parts that cannot.  False when even that is no way on."""
-        self.fix, self.leave = True, precheck.unfit(self.checked); return not precheck.settle(self.checked, self.fix, self.leave)
+        rows, _own = precheck.sized(self.checked, self.sizes); self.fix, self.leave = True, precheck.unfit(rows); return not precheck.settle(rows, self.fix, self.leave)
 
     def round_dir(self): return os.path.join(self.work, 'round%d' % (len(self.results) + 1))
 
     def run_here(self, cfg, tries, scratch, threads=8, log=print, cancelled=lambda: False, engine=None, both_sides=False):
         src, keep = self.source()
-        return flow.place(src, self.intent, cfg, self.round_dir(), seeds=self.seeds(tries), keep=keep, scratch=scratch, threads=threads, engine=engine, log=log, cancelled=cancelled, both_sides=both_sides, fix_parts=self.fix, leave_out=self.leave)
+        return flow.place(src, self.intent, cfg, self.round_dir(), seeds=self.seeds(tries), keep=keep, scratch=scratch, threads=threads, engine=engine, log=log, cancelled=cancelled, both_sides=both_sides, fix_parts=self.fix, leave_out=self.leave, sizes=self.sizes)
 
     def seeds(self, tries): n = 100 * len(self.results); return range(n + 1, n + tries + 1)      # a new round tries something new
 
