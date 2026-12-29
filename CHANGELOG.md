@@ -36,6 +36,24 @@ steps after the last engine pass; the acceptance keys are unchanged.
   first: 91, and the closing steps took about half as long again,
   because `stitch` had searched for twenty minutes at a time for
   connections the engine closes in one.
+- `tool_close_gaps` runs the engine's `close` (TraceMaker
+  `docs/05-routing.md` section 88) on what is still open after that: a
+  very fine search near each connection, with other nets' tracks moved
+  aside by up to 0.1 mm. It is judged by the gate like every step; when
+  one net spoils the lot, each is tried on its own, and it stands only
+  with fewer connections open. Nothing is moved on
+  a board whose existing copper is kept. **The pinned engine
+  (phase-4-end) does not have `close` yet, so the step does nothing
+  until the engine is updated.** Config key `close_gaps`.
+- The engine command measured alone on 27 finished AUTO results with
+  open connections (KiCad 10.0.9): 157 open before, 145 after, seven
+  boards better with no new fault, at most 61 s. None of the seven is
+  an original design.
+- AUTO's closing steps replayed with and without it on six of these
+  boards (same start, phase-4-end for everything else): 34 open without,
+  28 with. ThePurple 1 to 0 and 2 to 1, juniper 9 to 7, RWeick 9 to 7,
+  jamesturton and zl2brg the same. No copper fault more on any, and no
+  board took longer.
 - What it does not do: mlab's last ground island is walled in by
   several nets at once, and no via or single lifted net frees it.
 

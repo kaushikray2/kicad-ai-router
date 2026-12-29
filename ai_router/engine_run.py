@@ -118,6 +118,25 @@ def engine_flag_support(engine_path):
     return support
 
 
+_command_cache = {}   # (abspath, sha256, command) -> bool
+
+
+def engine_has_command(engine_path, command):
+    """True when the engine at engine_path knows the subcommand (the
+    engine's `--help` lists it).  An engine that cannot be asked has
+    not got it: the caller's step is an extra one."""
+    if not engine_path or not os.path.isfile(engine_path): return False
+    path = os.path.abspath(engine_path)
+    try: key = (path, _binary_sha256(path), command)
+    except OSError: return False
+    if key not in _command_cache:
+        try:
+            p = subprocess.run([path, '--help'], capture_output=True, encoding='utf-8', errors='replace', timeout=30)
+            _command_cache[key] = any(l.split()[:1] == [command] for l in ((p.stdout or '') + (p.stderr or '')).splitlines())
+        except Exception: return False   # not remembered: the next run asks again
+    return _command_cache[key]
+
+
 def memory_on(cfg):
     """Is the engine's memory of earlier runs wanted (#368)?"""
     return bool(cfg.get('engine_memory')) and not cfg.get('deterministic')

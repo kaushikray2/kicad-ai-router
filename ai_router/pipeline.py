@@ -562,6 +562,9 @@ FIX_FIRST_S = 300
 # The engine's repair windows on the finished board (tool_engine_repair).
 ENGINE_REPAIR_WORK = 10000000
 ENGINE_REPAIR_S = 300
+CLOSE_SLACK_UM = 100     # tool_close_gaps: how far a way may miss the rules to copper that can be moved
+CLOSE_S = 600            # its safety net; the engine bounds the step by work, about a minute
+CLOSE_ALONE_CAP = 6      # nets tried one by one when all together were refused
 
 def _keep_step(after, before):
     # A repair step stands when it is no worse, and that is known.
@@ -4362,6 +4365,66 @@ class Pipeline:
         if not ok: self._note_cap('engine_repair', r, after, before)
         self._record('engine_repair', r)
         self.log('engine_repair: %s, open connections %s -> %s' % (r['status'], before.get('unconnected_total'), after.get('unconnected_total')))
+        return r
+
+    def tool_close_gaps(self):
+        # The engine's `close` (TraceMaker docs/05-routing.md section
+        # 88): each open connection is searched near its ends on a very
+        # fine lattice, and other nets' tracks are moved aside up to
+        # 0.1 mm where that is all a way misses.  Seconds, where the
+        # finishers below plan on 0.1 mm with 0.03 mm to spare and
+        # cannot see such a way at all.
+        self._check_deadline('close_gaps')  # #61
+        if not engine_run.engine_has_command(self.cfg.get('tracemaker_path'), 'close'):
+            self._record('close_gaps', {'status': 'not_supported'})
+            return {'status': 'not_supported'}
+        if getattr(self, '_closed_board', None) == self.current:
+            return {'status': 'same_board'}
+        before = first = self.last_gate if self.last_gate is not None else self.tool_gate()
+        # the user's own copper is never moved
+        slack = 0 if self.cfg.get('route_open_only') or not self.cfg.get('strip_existing', True) else CLOSE_SLACK_UM
+        banned = self._banned_for(self.current)
+        todo = [None]; closed = []; refused = []; status = 'nothing_closed'
+        while todo:
+            only = todo.pop(0)
+            outp = self._out('closed'); n = self._oseq
+            jp, log_path = [os.path.join(self.workdir, x % n) for x in ('close-%d.json', 'tm-close-%d.log')]
+            einp, view = self._engine_view(self.current, outp)
+            cmdline = [self.cfg['tracemaker_path'], 'close', einp, '-o', outp, '--json', jp, '--slack-um', str(slack)]
+            if banned: cmdline += ['--no-tracks-on', ','.join(banned)]
+            if only: cmdline += ['--net', view.names.get(only, only) if view else only]
+            try:
+                with open(log_path, 'w') as lf:
+                    rc = subprocess.run(cmdline, stdout=lf, stderr=subprocess.STDOUT, timeout=CLOSE_S, **child_registry.spawn_kwargs()).returncode
+                self._engine_restore(view, outp, [jp], [log_path])
+                cj = json.load(open(jp, encoding='utf-8', errors='replace'))
+                if rc or not os.path.exists(outp): raise RuntimeError('the engine ended with code %s' % rc)
+            except Exception as e:
+                if isinstance(e, subprocess.TimeoutExpired): self._mark_nondeterministic('close_gaps_timeout')
+                self.log('close_gaps failed: %s (see %s)' % (str(e)[:200], log_path))
+                if status != 'accepted': status = 'error'
+                break
+            nets = sorted({s['net'] for s in cj.get('steps') or [] if s.get('closed')})
+            if not nets: continue
+            try: self._worker('refill', '--board', outp, '--out', outp)
+            except Exception as e: self.log('WARNING: refill after close_gaps failed (%s); the gate refills before measuring' % e)
+            self._sidecars(outp)
+            prev = self.current; self.current = outp
+            after = self.tool_gate()
+            # a signal closed by cutting a pour in two is no gain here
+            fewer = (after.get('unconnected_total') if after.get('unconnected_total') is not None else 10**9) < (before.get('unconnected_total') or 0)
+            if fewer and _accept_key(after) < _accept_key(before) and _keep_step(after, before):
+                closed += nets; before = after; status = 'accepted'
+                continue
+            self.current = prev; self.last_gate = before
+            refused += nets
+            if status != 'accepted': status = 'reverted'
+            # one of them spoiled the lot (a pour cut in two, say): each on its own
+            if only is None and len(nets) > 1: todo = list(nets[:CLOSE_ALONE_CAP]); refused = []
+        self._closed_board = self.current
+        r = {'status': status, 'closed': closed, 'refused': refused, 'key_before': _accept_key(first), 'key_after': _accept_key(before)}
+        self._record('close_gaps', r)
+        self.log('close_gaps: %s, open connections %s -> %s' % (status, first.get('unconnected_total'), before.get('unconnected_total')))
         return r
 
     def _leg_domain_args(self):

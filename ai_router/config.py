@@ -53,6 +53,7 @@ DEFAULTS = {
     'layer_cost': '',  # v1.11 (#73): graded layer pricing, engine syntax 'In1.Cu=10,In2.Cu=10' (1 = normal, max 1000; fractional factors to two decimal places since v1.11.5, #121); '' = off. A costed layer is NOT banned -- it leaves the effective no_tracks_on set, and an explicit spec disables layer_law_policy 'auto' escalation.
     'fix_undone_repairs': True,  # a repair that closes connections but adds copper faults has them fixed before it is judged, instead of being undone at once
     'engine_repair': True,  # the engine's repair windows on the connections still open at the end; never on a board whose existing copper is kept
+    'close_gaps': True,  # the engine's `close` on what is still open: a very fine search near each connection, neighbours moved up to 0.1 mm (never on a board whose existing copper is kept: there it moves nothing); skipped by an engine without the command
     'fix_violations': True,  # v1.12 (#155, P2.1b): after reroute_window, repair router-added copper faults on connected nets (base-diff, rip +-3 mm, exact-checked re-close, gate-verified).
     'pour_skeleton': True,  # v1.12 (#63): reserve each pour's pad spanning tree in the finisher grids; the gate counts foreign copper inside a reserved corridor as a router-added fault. Engine passes stay unconstrained -- the post-route gate is the catch.
     'strip_existing': True,

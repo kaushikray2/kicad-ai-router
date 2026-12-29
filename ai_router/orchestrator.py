@@ -610,6 +610,11 @@ def _run_auto_once(cfg, pipe, log):
     if _er and gate.get('unconnected_total'):
         try: pipe.tool_engine_repair()
         except Exception as e: log('engine_repair failed: %s' % e)
+    # Then the ways the lattices are too coarse to see (seconds).
+    _cg = cfg.get('close_gaps', True)
+    if _cg and pipe.tool_gate().get('unconnected_total'):
+        try: pipe.tool_close_gaps()
+        except Exception as e: log('close_gaps failed: %s' % e)
     # finish legs for nets that failed twice (or are still failing)
     gate = pipe.tool_gate()
     pour = set(gate.get('pour_nets') or [])
@@ -698,6 +703,10 @@ def _run_auto_once(cfg, pipe, log):
     if _er and gate.get('unconnected_total'):
         try: pipe.tool_engine_repair()
         except Exception as e: log('engine_repair failed: %s' % e)
+        gate = pipe.tool_gate()
+    if _cg and gate.get('unconnected_total'):
+        try: pipe.tool_close_gaps()
+        except Exception as e: log('close_gaps failed: %s' % e)
         gate = pipe.tool_gate()
     # v1.12 (#155, P2.1b): repair router-added copper faults on
     # already-connected nets -- after reroute_window, so it also
