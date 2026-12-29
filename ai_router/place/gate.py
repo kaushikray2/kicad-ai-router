@@ -23,6 +23,8 @@ the placement audit with the measured constraints, and a routing probe.
 A candidate's key is compared term by term, smaller is better:
   (placement faults, broken hard rules, connections the probe left open,
    constraints missed, wire length, vias)
+Of candidates equal in the first three, one with much more wire than the
+shortest is out before the missed constraints are counted: see best().
 """
 import collections
 import json
@@ -36,6 +38,7 @@ from . import cluster
 
 FAULT_KINDS = frozenset(('courtyards_overlap', 'pth_inside_courtyard', 'npth_inside_courtyard', 'copper_edge_clearance', 'clearance', 'shorting_items', 'solder_mask_bridge', 'hole_clearance', 'hole_to_hole', 'items_not_allowed'))
 _REF = re.compile(r'(?:Footprint| of) (\S+)')
+MORE_WIRE = 1.1                # a wish kept is not worth more than a tenth more wire
 
 
 def drc(board, out, cli=None, timeout_s=900, refill=True, parity=False):
@@ -249,7 +252,9 @@ def key(r):
 
 def best(results):
     """The index of the best candidate; the first of equals."""
-    return min(range(len(results)), key=lambda i: (results[i]['key'], i)) if results else None
+    if not results: return None
+    top = min(r['key'][:3] for r in results); same = [i for i, r in enumerate(results) if r['key'][:3] == top]; wire = min(results[i]['key'][4] for i in same)
+    return min((i for i in same if results[i]['key'][4] <= wire * MORE_WIRE), key=lambda i: (results[i]['key'], i))
 
 
 def by_kind(items):

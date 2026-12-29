@@ -61,6 +61,14 @@ and `POST /api/place` on a backend.
 - Each try after the first starts from another arrangement of the big
   chips (the placer's `--arrange`). More seeds alone always ended with
   the big chips in the same places.
+- The placer searches ten times as long per try (`flow.EFFORT`, less on
+  boards of more than 80 parts); it had stopped with 7 to 19 % more wire
+  than it reaches now. It moves the big chips once more at the end of a
+  try, and keeps the ways out of chips' signal pins clear (the placer's
+  `--exits`), across which it used to put decoupling capacitors.
+- Of tries that are equal on faults, broken rules and open connections,
+  one with more than a tenth more wire than the shortest cannot win on
+  fewer missed suggestions.
 - `precheck.py`, the parts check, runs before the placer. A part without a
   courtyard, of unknown size, with bad pads, with a name used twice, or
   that does not agree with its symbol is not placed. Missing and broken

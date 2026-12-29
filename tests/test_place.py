@@ -138,8 +138,13 @@ def test_the_audit_runs_only_where_there_are_rules(tmp_path, monkeypatch):
         p = tmp_path / 'b.kicad_pcb'; p.write_text(board(part), encoding='utf-8'); gate.judge(str(p), spec, str(tmp_path), {}, route=False); assert len(ran) == n
 
 
+def test_a_big_board_gets_the_same_number_of_moves_not_more():
+    assert flow.search(10) == flow.search(80) == 10 and flow.search(160) == 5 and flow.search(0) == 10
+
+
 def test_the_ranking_puts_faults_before_routing_before_wishes():
     assert gate.best([cand(faults=1), cand(hard=1), cand(open_=3), cand(open_=1, soft=9), cand(open_=1, soft=2)]) == 4
+    assert gate.best([cand(soft=1, length=192), cand(soft=3, length=108), cand(soft=2, length=122), cand(soft=9, length=100)]) == 1
     assert gate.best([cand(open_=None), cand(open_=50)]) == 1 and gate.best([cand(length=5), cand(length=4), cand(length=4)]) == 1 and gate.best([]) is None
 
 
@@ -183,6 +188,13 @@ def test_each_further_try_starts_from_another_arrangement_of_the_big_parts(place
     e.got.clear(); run(seeds=(1, 2), engine=e, scratch=False); assert e.got == [[], []]                                          # improving a placement keeps its big parts
     e.got.clear(); run(seeds=(2,), engine=e, both_sides=True); assert e.got[0][0] == '--flip' and e.got[0][-2:] == ['--arrange', '1']
     E.path = write_fake_exe(str(tmp_path / 'older-place'), '#!/usr/bin/env python3\nprint("--constraints")'); e.got.clear(); run(seeds=(2,), engine=e); assert e.got == [[]]
+
+
+def test_the_ways_out_of_the_pins_are_kept_open_where_the_placer_can(tmp_path):
+    body = '#!/usr/bin/env python3\nimport json, sys\nif "--help" in sys.argv: print("--constraints%s")\nelse:\n    a = sys.argv; open(a[a.index("-o") + 1], "w").close(); json.dump({"argv": a}, open(a[a.index("--json") + 1], "w"))\n'
+    for name, flag, want in (('new', ' --exits', True), ('old', '', False)):
+        got = solver.EnginePlacer(write_fake_exe(str(tmp_path / name), body % flag), effort=3.5).run('b', {}, str(tmp_path / (name + '.kicad_pcb')))['argv']
+        assert ('--exits' in got) == want and got[got.index('--effort') + 1] == '3.5' and (not want or got[got.index('--exits') + 1] == str(solver.EXITS))
 
 
 def test_both_sides_only_when_asked_and_never_for_what_faces_the_user(placed, tmp_path):

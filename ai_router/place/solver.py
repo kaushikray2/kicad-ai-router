@@ -30,6 +30,7 @@ from .. import naming
 SOFT_MOAT_MIN, SOFT_MOAT_MAX = 1.0, 4.5     # mm
 MOAT, OWN_GAP = 2.0, 2.0     # scale of the free space round a big chip; mm to the parts tied to it, which else lie across the pins beside their own
 BETA = 1                     # mm of wire one mm of crowding is worth
+EXITS = 2                    # mm of wire one mm of blocked way out of a chip's signal pin is worth: capacitors else stand across the pins beside their own
 
 
 class SolverError(RuntimeError):
@@ -127,7 +128,7 @@ class EnginePlacer:
         cf, rep = out + '.constraints.json', out + '.place.json'
         with open(cf, 'w', encoding='utf-8') as f: json.dump(constraints, f, indent=1)
         cmd = [self.path, board, '-o', out, '--mode', 'full', '--seed', str(seed), '--threads', str(self.threads), '--effort', str(self.effort), '--no-decap-affinity', '--component-rules', 'off', '--beta', str(BETA), '--constraints', cf, '--json', rep]
-        cmd += (['--scratch'] if scratch else []) + list(extra)
+        cmd += (['--exits', str(EXITS)] if supports(self.path, '--exits') else []) + (['--scratch'] if scratch else []) + list(extra)
         try: p = subprocess.run(cmd, capture_output=True, encoding='utf-8', errors='replace', timeout=self.timeout_s)
         except subprocess.TimeoutExpired: raise SolverError('the placer did not finish within %d s' % self.timeout_s)
         # 0 legal, 2 written but with conflicts; anything else wrote nothing useful

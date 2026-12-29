@@ -80,6 +80,7 @@ def edge_rooms(b, rules, taken):
 # short route ranks them only roughly, so four finalists, not two; ten tries
 # and four finalists come within 1 % of ten long routes in about half the time.
 TRIES, FINALS, QUICK_S = 10, 4, 45
+EFFORT, EFFORT_PARTS = 10.0, 80   # the placer's search per try (at 1 it stops with 7 to 19 % more wire on the boards measured), and up to how many parts
 
 
 def circuits(P):
@@ -143,6 +144,12 @@ def stay_on_side(spec, P):
     return sorted(r for r, f in P.parts.items() if r in side or f['cls'] in ('conn', 'switch') or r.upper().startswith('LED') or 'led' in re.split(r'[^a-z]+', (f['lib'] + ' ' + f['value']).lower()))
 
 
+def search(n):
+    """The effort for a board of n parts.  The time grows with its square,
+    so beyond EFFORT_PARTS the moves stay the same."""
+    return round(EFFORT * min(1.0, EFFORT_PARTS / max(n, 1)), 2)
+
+
 def arrangement(seed, kept):
     """Which arrangement of the big parts a try starts from (0 = the
     placer's own).  The first try of a round is the usual placement; more
@@ -151,7 +158,7 @@ def arrangement(seed, kept):
     rnd, i = divmod(seed - 1, 100); return 0 if not i else i + (0 if kept else 23 * rnd)
 
 
-def place(board_path, intent, cfg, work, seeds=range(1, TRIES + 1), keep=(), scratch=True, route=True, probe_s=300, threads=8, effort=1.0, engine=None, log=print, cancelled=lambda: False, both_sides=False, finals=FINALS, quick_s=QUICK_S, fix_parts=False, leave_out=()):
+def place(board_path, intent, cfg, work, seeds=range(1, TRIES + 1), keep=(), scratch=True, route=True, probe_s=300, threads=8, effort=None, engine=None, log=print, cancelled=lambda: False, both_sides=False, finals=FINALS, quick_s=QUICK_S, fix_parts=False, leave_out=()):
     """`keep`: references that stay where they are ("lock what I like").
     `scratch`: from nothing; False improves the placement it finds.
     `both_sides`: small parts may move to the other side of the board.
@@ -175,7 +182,7 @@ def place(board_path, intent, cfg, work, seeds=range(1, TRIES + 1), keep=(), scr
     side = [(s, e) for s, e in zip(naming.sidecar_paths(board_path), ('.kicad_pro', '.kicad_dru')) if s]
     for s, e in side: shutil.copyfile(s, os.path.join(work, 'input' + e))
     track, gap = solver.track_and_gap(board_path); cons = solver.constraint_file(spec, parts, track, gap)
-    engine = engine or solver.EnginePlacer(solver.placer_path(cfg), threads, effort)
+    engine = engine or solver.EnginePlacer(solver.placer_path(cfg), threads, effort or search(len(parts.parts)))
     log('placement: %d parts, %d ties, %d groups, %d parts stay' % (len(parts.parts), len(spec['ties']), len(spec['clusters']), len(spec['anchors'])))
     sides = solver.side_flags(engine, stay_on_side(spec, parts)) if both_sides else []; arrange = scratch and solver.can_arrange(engine)
     seeds = list(seeds); short = route and len(seeds) > finals; res = []; errors = []
