@@ -118,7 +118,7 @@ class SizeDialog(wx.Dialog):
 
     def __init__(self, parent, groups):
         super().__init__(parent, title='How big are these parts?', style=wx.DEFAULT_DIALOG_STYLE | wx.RESIZE_BORDER); self.rows = []; box = wx.BoxSizer(wx.VERTICAL)
-        t = wx.StaticText(self, label='The footprints of these parts do not show how big the body is. Enter its size from the datasheet, in mm, as the footprint lies in the footprint editor. The drawing shows the pads (brown), the origin (cross) and the body you enter (blue): check that it lies right. Leave a row empty to place the board without these parts.'); t.Wrap(620); box.Add(t, 0, wx.ALL, 10)
+        t = wx.StaticText(self, label='The footprints of these parts do not show how big the body is. Enter its size from the datasheet, in mm, as the footprint lies in the footprint editor. The drawing shows the pads (brown), the origin (cross) and the body you enter (blue): check that it lies right. A row you leave empty: those parts are not placed, and under parts that stay where they are others may come to lie.'); t.Wrap(620); box.Add(t, 0, wx.ALL, 10)
         area = wx.ScrolledWindow(self, style=wx.VSCROLL); area.SetScrollRate(0, 10); inner = wx.BoxSizer(wx.VERTICAL)
         for g in groups:
             row = wx.BoxSizer(wx.HORIZONTAL); pic = Outline(area, g['pads']); row.Add(pic, 0, wx.RIGHT, 10); col = wx.BoxSizer(wx.VERTICAL)
@@ -230,7 +230,7 @@ class PlaceDialog(wx.Dialog):
         def work():
             try:
                 self._say('Checking the parts\u2026'); bad = self.rev.check(self.cfg)
-                if bad and not self._decide(bad): raise Stopped()
+                if (bad or self.rev.unsized()) and not self._decide(bad): raise Stopped()
                 r, err = run(tries, scratch, both), None
             except Stopped: r, err = None, 'Stopped.'
             except Exception as e: r, err = None, str(e) or type(e).__name__
@@ -249,7 +249,9 @@ class PlaceDialog(wx.Dialog):
                     sizes = self.ask_sizes(groups)
                     if sizes is None: got.append(False); return
                     self.rev.sizes.update(sizes); left = self.rev.bad()
-                got.append(not left or self.ask_parts(left) and self.rev.settle())
+                on = not left or self.ask_parts(left) and self.rev.settle()
+                if on: self.rev.asked |= {q for g in groups for q in g['refs']}
+                got.append(on)
             finally: ready.set()
         wx.CallAfter(ask)
         while not ready.wait(.2):

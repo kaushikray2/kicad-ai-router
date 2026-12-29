@@ -125,7 +125,7 @@ class Review:
     """The loop: place, look, keep what is good, place the rest again."""
 
     def __init__(self, board_path, intent, work):
-        self.path, self.intent, self.work = board_path, intent, work; self.results = []; self.keep = set(); self.checked = None; self.fix = False; self.leave = []; self.sizes = {}
+        self.path, self.intent, self.work = board_path, intent, work; self.results = []; self.keep = set(); self.checked = None; self.fix = False; self.leave = []; self.sizes = {}; self.asked = set()
         with open(board_path, encoding='utf-8', newline='') as f: self.before = f.read()
         self.start = flow.positions(self.before)
 
@@ -148,9 +148,10 @@ class Review:
         return precheck.settle(rows, self.fix, self.leave) + ([r for r in rows if r['kind'] == 'missing_footprint'] if not self.fix and not self.leave else [])
 
     def unsized(self):
-        """The footprints whose size only the user can tell."""
+        """The footprints whose size only the user can tell, and has not been
+        asked for yet (`asked`)."""
         rows, _own = precheck.sized(self.checked, self.sizes); b = kicad_text.Board(self.before)
-        return precheck.unsized(b, rows, precheck.datasheets(self.path, b)) if any(r['kind'] == 'no_size' for r in rows) else []
+        return [g for g in precheck.unsized(b, rows, precheck.datasheets(self.path, b)) if not set(g['refs']) <= self.asked] if any(r['kind'] in precheck.UNSIZED for r in rows) else []
 
     def settle(self):
         """The user's yes: repair what can be repaired, place the rest without

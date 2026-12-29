@@ -146,6 +146,12 @@ def test_a_size_from_the_datasheet_makes_a_part_fit_to_place(run, tmp_path):
     with pytest.raises(precheck.NotReady, match='U9'): run(t, sizes={'U1': (10, 6)})
 
 
+def test_a_part_that_stays_needs_its_size_too(run, tmp_path, said):
+    t = board(MCU, drawn(hole=True).replace('"L:M" (layer', '"L:M" (locked yes) (layer')); r = rows(tmp_path, t); note = next(x for x in r if x['kind'] == 'fixed_no_size'); assert note['level'] == 'note' and note['refs'] == ['U9'] and stop(r) == []
+    assert [x['kind'] for x in rows(tmp_path, board(MCU, drawn(hole=True)), keep=['U9'])].count('fixed_no_size') == 1 and not any(x['kind'] == 'fixed_no_size' for x in rows(tmp_path, FULL.replace('"L:P" (layer', '"L:P" (locked yes) (layer')))
+    out = run(t, sizes={'U9': (10, 6)}); b = kicad_text.Board(open(out['placed'], encoding='utf-8').read()); u = b.by_ref()['U9']; assert precheck.shape(b, u)['courtyard'] == (-5.25, -3.25, 5.25, 3.25) and u['locked'] and (u['x'], u['y']) == (20, 20) and out['repaired'] == ['U9']
+
+
 def test_a_size_covers_only_an_unknown_size(run):
     t = board(MCU, drawn(hole=True), two('U9', '1u', 60, 50, 'A', 'B'))                        # its name is used twice: no size repairs that
     with pytest.raises(precheck.NotReady, match='U9'): run(t, sizes={'U9': (10, 6)}, fix_parts=True)
@@ -162,3 +168,4 @@ def test_the_user_is_asked_for_each_footprint_once(tmp_path, said):
     assert [(q['lib'], sorted(q['refs']), q['centre'], len(q['pads'])) for q in g] == [('L:Plug', ['J1'], (2.5, 0), 2), ('L:M', ['U8', 'U9'], (0, 0), 2)]
     r.sizes = {'U8': [9, 9, 0, 0], 'U9': [9, 9, 0, 0]}; bad = r.bad(); assert [(x['kind'], x['refs']) for x in bad] == [('no_size', ['J1'])] and bad[0]['text'].startswith('J1: no courtyard')
     assert r.settle() and r.leave == ['J1'] and r.check({}) == [] and r.unsized() and r.sizes, 'the answers hold for the next round'
+    r.asked = {'J1'}; assert r.unsized() == []

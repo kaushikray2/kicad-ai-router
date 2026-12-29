@@ -277,6 +277,8 @@ def check(path, text=None, cli=None, keep=(), schematic=True, engine=None, refer
     if mute: out.append(row('note', 'no_pin_names', mute, 'the pads carry no pin names from the symbol, so supply pins are told from net names only'))
     loose = [r for r, f in P.parts.items() if r in go and f['cls'] == 'conn' and not r.startswith('JP')]
     bare = [r for r, f in P.parts.items() if r in go and f['cls'] not in _PLAIN and not any(paper[r])]
+    stays = [name(f) for f in b.footprints if f['pads'] and f not in F and f['ref'] and not f['ref'].startswith('REF**') and not f['courtyard'] and not courtyard(b, f)]
+    if stays: out.append(row('note', 'fixed_no_size', stays, 'stay where they are, but their footprint does not show the size of the body, so other parts may be placed under them', 'enter the size of the body when you place'))
     if bare: out.append(row('note', 'no_datasheet', bare, 'no datasheet link and no part number, so nobody can look up whether the footprint is right'))
     if loose: out.append(row('note', 'loose_connector', loose, 'not locked, so free to move. Lock what your enclosure fixes'))
     order = {'board': 0, 'part': 1, 'note': 2}; return sorted(out, key=lambda r: (order[r['level']], r['fix']))
@@ -293,12 +295,15 @@ def unfit(rows):
     return sorted({q for r in rows if r['level'] == 'part' and not r['fix'] and r['kind'] != 'missing_footprint' for q in r['refs']})
 
 
+UNSIZED = ('no_size', 'fixed_no_size')
+
+
 def sized(rows, sizes):
     """(the rows without the parts whose size the user gave, the rows to
     repair with these sizes)."""
     rest, own = [], []
     for r in rows:
-        got = [q for q in r['refs'] if q in (sizes or {})] if r['kind'] == 'no_size' else []
+        got = [q for q in r['refs'] if q in (sizes or {})] if r['kind'] in UNSIZED else []
         if got: own.append(row('part', 'own_size', got, 'its courtyard is drawn from the size you entered', fix=True))
         left = [q for q in r['refs'] if q not in got]
         if left or not got: rest.append(dict(r, refs=left, text=some(left) + ': ' + r['text'].split(': ', 1)[1]) if got else r)
@@ -309,7 +314,7 @@ def unsized(b, rows, paper):
     """What to ask the user: the parts of unknown size, those with the same
     footprint together.  [{lib, refs, side, pads, centre, link, part}]"""
     out = collections.OrderedDict(); by = {name(f): f for f in b.footprints if f['pads']}
-    for q in (q for r in rows if r['kind'] == 'no_size' for q in r['refs']):
+    for q in (q for r in rows if r['kind'] in UNSIZED for q in r['refs']):
         f = by[q]; pads = shape(b, f)['pads']; k = (f['lib'], f['side'], centre(b, f), tuple(round(v, 1) for v in _box([p for z in pads for p in (z[:2], z[2:])])))
         g = out.setdefault(k, {'lib': f['lib'], 'refs': [], 'pads': pads, 'centre': k[2], 'side': f['side'], 'link': '', 'part': ''}); g['refs'].append(q); link, part = paper.get(q, ('', '')); g['link'] = g['link'] or link; g['part'] = g['part'] or part
     return list(out.values())
@@ -321,7 +326,7 @@ def repair(text, rows, sizes=None):
     see `courtyard`."""
     want = {q for r in rows if r['fix'] for q in r['refs']}; b = kicad_text.Board(text); edits = []; done = []
     for f in b.footprints:
-        if name(f) not in want or not f['pads'] or f['locked']: continue
+        if name(f) not in want or not f['pads'] or f['locked'] and name(f) not in (sizes or {}): continue
         q = courtyard(b, f, (sizes or {}).get(name(f)))
         if not q: continue
         a, z = f['span']; body = text[a:z]
