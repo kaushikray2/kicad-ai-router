@@ -39,8 +39,11 @@ compared with KiCad 10.0.9):
   same, and on ondras TraceMaker's search was the same to the last step.
 - `kicad-cli pcb export specctra` exists; importing a session does not. Its
   files differ from KiCad 10's and have not been given to Freerouting yet.
-- Not tried: `api-server`, which needs kicad-python; boards that use features
-  new in KiCad 11, which `downgrade` drops only with `--force`.
+- **`downgrade` refuses to lose anything** unless forced: a scaled footprint
+  and an ellipse each stopped it, with the reason.
+- **`api-server` works** with kicad-python 0.9.3: up in under a second, and a
+  refill takes 0.1 to 0.4 s (SK21, zl2brg, e3w2q). Several side by side: not
+  tried.
 
 ## Where we use it
 
@@ -100,15 +103,37 @@ api-server, which keeps the board open. Its speed is not known yet.
 **First, the bridge.** Only what runs in the user's KiCad has to work without
 `pcbnew` on the day KiCad 11 comes out. The backend can stay on KiCad 10:
 
-1. **The window as an IPC plugin.** KiCad 9 and 10 can run those too, so one
-   package can serve both.
-2. On KiCad 11 it makes a KiCad 10 copy with `kicad-cli pcb downgrade` and
-   sends that to the backend, whose worker, KiCad and TraceMaker are unchanged.
-   KiCad 11 opens the result as it opens any older board. A board that cannot
-   be converted without loss is refused, with KiCad's own list of what is in
-   the way.
+1. **The window as an IPC plugin: built** (`ipc/`). KiCad starts
+   `ipc/main.py`, which asks it for the open board and its `kicad-cli` and
+   shows the same window as on KiCad 10. `build_package.py` writes the package
+   to `pcm/ai-router-kicad11-<version>.zip`.
+2. **The conversion: built** (`ai_router/kicad11.py`). A board newer than
+   KiCad 10 is sent as a copy made with `kicad-cli pcb downgrade`; the user's
+   file is not touched, and KiCad 11 opens the result like any older board. A
+   board that would lose something is refused with KiCad's own reasons. The
+   backend refuses a KiCad 11 file sent to it directly.
 3. Routing on the user's own computer with only KiCad 11 there is not possible
    yet, and the window says so.
+
+Tried 2026-12-29 with KiCad 11.0.0-rc1 and the backend on KiCad 10.0.9: the
+Seborah board from KiCad 11 came back routed (52 open connections to 0, no new
+violations) with the same copper as its KiCad 10 original. The design intent
+wizard's fab limits and stackup were written into the KiCad 11 copies of all 22
+boards with the same DRC as on KiCad 10, bar one item each on harmalkar and
+zl2brg that KiCad 11 counts differently without the wizard too.
+
+**Before it can be released:**
+
+- Start it from KiCad 11's own toolbar on Windows, macOS and Linux. So far the
+  start-up file was run by hand against KiCad 11's server without a window,
+  and the window was built without `pcbnew` in KiCad 10's Python on Windows.
+- It needs a version number of its own. KiCad's package manager finds a version
+  by its number alone, so the KiCad 10 and KiCad 11 packages cannot both be
+  1.14.0. CI expects one version in the index, and needs a change as well.
+- On first use KiCad downloads the plugin's requirements from PyPI
+  (kicad-python, and wxPython on Windows and macOS if KiCad does not bring it).
+  On Linux wxPython has to be installed from the system's packages.
+- "Locate" in the report cannot move KiCad's view; it gives the coordinates.
 
 **Then, the port,** without the date pressing:
 
@@ -127,7 +152,6 @@ for every parallel repair.
 
 ## Not known yet
 
-- Refill speed and stability of the api-server, several side by side.
-- Which Python an IPC plugin runs with on each system, and how it gets
-  wxPython.
+- Stability of the api-server, several side by side.
+- Whether KiCad 11 brings wxPython on Windows and macOS.
 - What changes between rc1 and 11.0.

@@ -24,6 +24,15 @@ Entries below are in a single descending order, newest first (the pre-version da
 - **Board files of KiCad 11 are read correctly** by the parts that read the
   file themselves: KiCad 11 stores where a part stands in a new way. The
   router cannot read them yet.
+- **First version for KiCad 11** (not in the package index yet). The plugin
+  runs through KiCad's new API, and a board saved by KiCad 11 is sent to the
+  backend as a KiCad 10 copy that KiCad 11 makes itself. A board that would
+  lose something is refused with the reason. Runs need a backend: KiCad 11
+  cannot route on your own computer yet.
+- **The backend refuses a board newer than KiCad 10** and says how to convert
+  it.
+- **Runs with power markings send the netlist from Windows and macOS too:**
+  `kicad-cli` is now found in KiCad's own folder there.
 
 ## v1.13.0 -- 2026-12-27
 

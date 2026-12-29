@@ -41,6 +41,7 @@ try:
     from . import backend_client
     from . import naming
     from . import kicad_tools
+    from . import kicad11
     from . import ui_model
     from . import board_facts
     from . import board_index
@@ -56,6 +57,7 @@ except ImportError:
     import backend_client
     import naming
     import kicad_tools
+    import kicad11
     import ui_model
     import board_facts
     import board_index
@@ -558,10 +560,11 @@ class RouterDialog(wx.Dialog):
         self.memory_ctrl.SetValue(bool(cfg.get('engine_memory', False)))
         self._apply_finish_state()
         self._apply_det_state()
-        if cfg.get('use_backend'):
+        if cfg.get('use_backend') or not kicad_tools.has_pcbnew():
             self.run_backend_rb.SetValue(True)
         else:
             self.run_local_rb.SetValue(True)
+        self._apply_local_limit()
         self._on_where()
         self.backend_url_ctrl.SetValue(cfg.get('backend_url', 'http://127.0.0.1:8731'))
         self.backend_tok_ctrl.SetValue(cfg.get('backend_token', ''))
@@ -703,7 +706,8 @@ class RouterDialog(wx.Dialog):
             rb.Bind(wx.EVT_RADIOBUTTON, self._on_where)
             rrow.Add(rb, 0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 12)
         box.Add(rrow, 0, wx.LEFT | wx.TOP, 4)
-        box.Add(wx.StaticText(panel, label='Backend runs are queued on the server and watched from here. Local runs use this machine’s TraceMaker and endpoint.'), 0, wx.LEFT, 4)
+        box.Add(wx.StaticText(panel, label='Backend runs are queued on the server and watched from here. Local runs use this machine’s TraceMaker and endpoint.' if kicad_tools.has_pcbnew() else
+                              'Runs are queued on the backend and watched from here. This KiCad cannot route on this computer yet.'), 0, wx.LEFT, 4)
         # Backend fields
         self.backend_box = wx.BoxSizer(wx.VERTICAL)
         brow = wx.BoxSizer(wx.HORIZONTAL)
@@ -773,6 +777,10 @@ class RouterDialog(wx.Dialog):
                                   self.endpoint_ctrl, self.model_ctrl, self.key_ctrl,
                                   self.tm_ctrl, self.tm_browse_btn]
         return box
+
+    def _apply_local_limit(self):
+        # KiCad 11 has no pcbnew, which every local step needs.
+        if not kicad_tools.has_pcbnew(): self.run_local_rb.Enable(False)
 
     def _on_where(self, _evt=None):
         backend = self.run_backend_rb.GetValue()
@@ -1312,6 +1320,7 @@ class RouterDialog(wx.Dialog):
             self._apply_finish_state()
             self._apply_det_state()
             self._refresh_remove_btn()
+            self._apply_local_limit()
         if on:
             self.open_btn.Disable()
 
@@ -1466,6 +1475,7 @@ class RouterDialog(wx.Dialog):
         elif h.get('tracemaker_selected_sha256'):
             self.log('Engine archive sha256: %s' % h['tracemaker_selected_sha256'])
         overrides = ui_model.build_overrides(cfg)  # the five keys the dialog has always sent + max_tool_calls (#168, decision 12)
+        if kicad11.is_newer(board): self.log('The backend reads KiCad 10 boards: sending a converted copy, your file stays as it is.')
         jid = backend_client.submit(url, tok, board, overrides)
         self.log('Submitted job %s - routing runs on the backend; this window just watches.' % jid)
         self._set_status('RUNNING', 'Backend job %s · queued · elapsed 0:00' % jid)

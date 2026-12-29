@@ -1,0 +1,19 @@
+{
+  "$schema": "https://go.kicad.org/api/schemas/v1",
+  "identifier": "ca.siliconbrane.ai-router",
+  "name": "AI Router",
+  "description": "Routes the board on an AI Router backend and shows the result.",
+  "runtime": {"type": "python", "min_version": "3.10"},
+  "actions": [
+    {
+      "identifier": "open",
+      "name": "AI Router",
+      "description": "Open the AI Router window for this board",
+      "show-button": true,
+      "scopes": ["pcb"],
+      "entrypoint": "main.py",
+      "icons-light": ["ai_router/icon.png", "ai_router/icon64.png"],
+      "icons-dark": ["ai_router/icon.png", "ai_router/icon64.png"]
+    }
+  ]
+}

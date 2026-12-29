@@ -91,6 +91,14 @@ except ImportError:
     _spj = _ilu_j.spec_from_loader('air_job_policy', _ldj)
     _job_policy = _ilu_j.module_from_spec(_spj); _ldj.exec_module(_job_policy)
 
+# Phase 7: the newest board file KiCad 10 opens. A newer one is refused
+# at the door; TraceMaker would misread it without a word. Same as
+# ai_router/kicad11.py (tests/test_kicad11_bridge.py compares them).
+KICAD10_FILE = 20260206
+def _board_file_version(head):
+    m = re.match(rb'\s*\(kicad_pcb\s*\(version\s+"?(\d+)', head[:4096])
+    return int(m.group(1)) if m else 0
+
 _auth = None
 _auth_guard = threading.Lock()
 def auth_store():
@@ -1863,6 +1871,8 @@ class Handler(BaseHTTPRequestHandler):
                 except (ValueError, TypeError, binascii.Error):
                     self._send(400, {'error': 'board_b64/pro_b64/dru_b64/markings_b64/netlist_b64/intent_b64 must be valid base64'}); return
                 if not board: self._send(400, {'error': 'board_b64 required'}); return
+                if _board_file_version(board) > KICAD10_FILE:
+                    self._send(400, {'error': 'this board was saved by a newer KiCad than the backend\'s KiCad 10; in KiCad 11, convert it first: kicad-cli pcb downgrade --target 10.0'}); return
                 _ov = req.get('overrides') or {}
                 if not isinstance(_ov, dict):
                     self._send(400, {'error': 'overrides must be a JSON object'}); return

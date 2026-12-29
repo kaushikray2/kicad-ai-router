@@ -1600,6 +1600,11 @@ class ReportDialog(wx.Dialog):
         panned = False
         try:
             import pcbnew
+        except ImportError:   # KiCad 11: this window cannot reach the editor's view
+            self.note.SetLabel('This KiCad\u2019s view cannot be moved from here \u2014 coordinates (%.1f, %.1f) are in the row above; Copy (x, y) puts them on the clipboard.' % (x, y))
+            self.note.Wrap(620)
+            return
+        try:
             b = pcbnew.GetBoard()
             if b is not None:
                 open_name = b.GetFileName() or ''

@@ -1,0 +1,3 @@
+kicad-python>=0.9.3,<1
+# On Linux wxPython comes from the system: PyPI has no built package for it.
+wxPython>=4.2; sys_platform != "linux"

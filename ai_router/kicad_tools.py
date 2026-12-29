@@ -24,13 +24,23 @@ KiCad sys.executable can be pcbnew itself, not a Python. So look in the
 install this code is running in. On Linux everything is on PATH and
 the behaviour is unchanged.
 """
-import os, shutil, subprocess, sys
+import importlib.util, os, shutil, subprocess, sys
 
 _MAC_PYTHON = 'Contents/Frameworks/Python.framework/Versions/Current/bin/python3'
 
 
+RUNNING_CLI = None   # kicad-cli of the KiCad that started us, set by the KiCad 11 plugin
+
+
+def has_pcbnew():
+    """Can this Python load pcbnew? Not in KiCad 11, so no local runs there."""
+    if 'pcbnew' in sys.modules: return sys.modules['pcbnew'] is not None
+    return importlib.util.find_spec('pcbnew') is not None
+
+
 def _hints():
-    return [h for h in (sys.executable, sys.prefix, getattr(sys.modules.get('pcbnew'), '__file__', None)) if h]
+    # base_prefix: KiCad 11 runs a plugin in a virtual environment.
+    return [h for h in (RUNNING_CLI, sys.executable, sys.prefix, sys.base_prefix, getattr(sys.modules.get('pcbnew'), '__file__', None)) if h]
 
 
 def _windows_bin():
@@ -76,6 +86,7 @@ def kicad_cli(configured=None):
     macOS, the one in the running KiCad's install, else PATH."""
     name = configured or 'kicad-cli'
     if name != 'kicad-cli': return name
+    if RUNNING_CLI: return RUNNING_CLI
     if sys.platform == 'win32':
         b = _windows_bin()
         if b: return os.path.join(b, 'kicad-cli.exe')

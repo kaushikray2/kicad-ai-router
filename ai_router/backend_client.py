@@ -22,9 +22,13 @@ import base64, json, os, urllib.error, urllib.request
 try:
     from . import naming
     from . import markings
+    from . import kicad11
+    from . import kicad_tools
 except ImportError:
     import naming
     import markings
+    import kicad11
+    import kicad_tools
 
 def _req(url, path, token='', method='GET', payload=None, timeout=120):
     data = json.dumps(payload).encode() if payload is not None else None
@@ -51,7 +55,7 @@ def _netlist_bytes(board_path):
     sch = naming.project_sidecar_path(board_path, '.kicad_sch')
     if os.path.exists(sch):
         import shutil, subprocess, tempfile
-        exe = shutil.which('kicad-cli')
+        exe = shutil.which(kicad_tools.kicad_cli())
         if not exe:
             return None
         fd, tmp = tempfile.mkstemp(suffix='.net')
@@ -83,7 +87,7 @@ def _wants_netlist(board_path):
 def build_payload(board_path, overrides):
     # Factored out of submit() so the payload is unit-testable
     # without a server.
-    payload = {'board_b64': base64.b64encode(open(board_path, 'rb').read()).decode(),
+    payload = {'board_b64': base64.b64encode(kicad11.board_bytes(board_path)).decode(),
                'board_name': os.path.basename(board_path), 'overrides': overrides or {}}
     pro, dru = naming.sidecar_paths(board_path)  # (#182): project-stem resolution -- a renamed board submits its real netclasses / DRC rules
     if pro:

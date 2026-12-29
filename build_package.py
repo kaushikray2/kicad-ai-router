@@ -97,6 +97,22 @@ def _add(z, src, arc):
     info = zipfile.ZipInfo.from_file(src, arc); info.compress_type = zipfile.ZIP_DEFLATED
     z.writestr(info, data)
 
+def build_kicad11(out_dir):
+    """The package for KiCad 11 (Phase 7): the same ai_router folder, started
+    through KiCad's API by ipc/main.py. Not in the repository index yet: that
+    needs a version number of its own, because KiCad's package manager finds
+    a version by its number alone."""
+    meta = dict(METADATA, versions=[{'version': VERSION, 'status': 'testing', 'kicad_version': '11.0', 'runtime': 'ipc'}])
+    path = os.path.join(out_dir, 'ai-router-kicad11-%s.zip' % VERSION); src = os.path.join(HERE, 'ai_router')
+    with zipfile.ZipFile(path, 'w', zipfile.ZIP_DEFLATED) as z:
+        z.writestr('metadata.json', json.dumps(meta, indent=2))
+        for f in ('plugin.json', 'main.py', 'requirements.txt'): _add(z, os.path.join(HERE, 'ipc', f), 'plugins/' + f)
+        for f in sorted(os.listdir(src)):
+            if f.endswith(('.py', '.json')) or f in ('icon.png', 'icon64.png'): _add(z, os.path.join(src, f), 'plugins/ai_router/' + f)
+        z.write(os.path.join(src, 'icon64.png'), 'resources/icon.png')
+    return path
+
+
 def main():
     repo_dir = os.path.join(HERE, 'pcm-repo')
     os.makedirs(repo_dir, exist_ok=True)
@@ -160,6 +176,7 @@ def main():
                                'update_timestamp': ts,
                                'update_time_utc': datetime.datetime.fromtimestamp(ts, datetime.timezone.utc).strftime('%Y-%m-%d %H:%M:%S')}}
     with open(os.path.join(repo_dir, 'repository.json'), 'w', newline='\n') as f: json.dump(repository, f, indent=2)
+    if os.path.isdir(os.path.join(HERE, 'ipc')): print('KiCad 11 package (not in the index): %s' % build_kicad11(out_zip_dir))
     print('zip: %s (%d bytes, sha256 %s)' % (zip_path, len(blob), sha[:16]))
     print('repo index regenerated: pcm-repo/{packages.json, repository.json, %s}' % zip_name)
 
