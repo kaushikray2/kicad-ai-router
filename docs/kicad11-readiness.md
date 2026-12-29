@@ -122,11 +122,31 @@ wizard's fab limits and stackup were written into the KiCad 11 copies of all 22
 boards with the same DRC as on KiCad 10, bar one item each on harmalkar and
 zl2brg that KiCad 11 counts differently without the wizard too.
 
+Tried 2026-12-29 in KiCad 11.0.0-rc1 on Windows 11 (branch `phase7-kicad11`,
+backend 1.13.0 with KiCad 10.0.9):
+
+- "Install from File" in the package manager took the package. When the board
+  editor opened, KiCad made the plugin's Python 3.14 environment and fetched
+  kicad-python 0.9.3 and wxPython 4.4.0 in under a minute. The button then
+  appeared in the toolbar and under Tools > External Plugins.
+- The menu entry opened the window with the open board. The toolbar button was
+  seen but not pressed (the test tool cannot click it); KiCad lists one action
+  for both.
+- A run from the window, with the start-up file run by hand so that it could
+  use its own settings, took Seborah from 52 open connections to 0, with 36
+  violations before and after in KiCad 11's own DRC. The user's file did not
+  change, and the result opened in KiCad 11's editor.
+- **At its very first start KiCad ticks "Enable KiCad API" but does not start
+  the server.** Plugins get an empty `KICAD_API_SOCKET` and cannot connect. OK
+  in Preferences starts it, and so does the next start of KiCad. The plugin
+  now says this.
+- KiCad shows a warning triangle when a plugin prints something. wxPython
+  complained about 13 controls of our window placed beside their group box;
+  they are inside it now, and the triangle stays away.
+
 **Before it can be released:**
 
-- Start it from KiCad 11's own toolbar on Windows, macOS and Linux. So far the
-  start-up file was run by hand against KiCad 11's server without a window,
-  and the window was built without `pcbnew` in KiCad 10's Python on Windows.
+- Start it from KiCad 11's toolbar on macOS and Linux too.
 - It needs a version number of its own. KiCad's package manager finds a version
   by its number alone, so the KiCad 10 and KiCad 11 packages cannot both be
   1.14.0. CI expects one version in the index, and needs a change as well.

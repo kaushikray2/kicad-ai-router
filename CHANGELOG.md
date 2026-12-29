@@ -12,6 +12,9 @@ Entries below are in a single descending order, newest first (the pre-version da
 
 ## Unreleased
 
+- **The plugin window opens wide enough.** Its right edge was cut off by
+  15 pixels, and so were the word RUNNING and the name on the "Open result
+  board" button.
 - **Boards with teardrops saved by KiCad 9 are read whole.** KiCad 9 can
   leave out a bracket in a pad's teardrop settings. The design intent
   wizard then stopped reading there and said nothing: on KiCad's own demo
@@ -23,7 +26,7 @@ Entries below are in a single descending order, newest first (the pre-version da
   `docs/kicad11-readiness.md`.
 - **Board files of KiCad 11 are read correctly** by the parts that read the
   file themselves: KiCad 11 stores where a part stands in a new way. The
-  router cannot read them yet.
+  router release in use cannot read them yet.
 - **First version for KiCad 11** (not in the package index yet). The plugin
   runs through KiCad's new API, and a board saved by KiCad 11 is sent to the
   backend as a KiCad 10 copy that KiCad 11 makes itself. A board that would
