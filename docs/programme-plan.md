@@ -348,6 +348,8 @@ Both arms are scored by newscore.py from kicad-cli DRC --refill-zones on the fin
 Beside it, never instead of it: total open; our first choice with one AUTO only; what moving parts added; layouts passed over for a shut-in pin;
 the count with the board passed over taken as a miss; both new-board tests together.
 A run that breaks for a technical reason (container, disk) may be started again and is listed; a bad result is not repeated.
+Owner, 2026-12-30, before any score was read: 4 reads "no more placement faults than the hand layout has by the same check", on each of the 20 boards.
+The count with 0 faults is reported beside it.
 ```
 
 The 20 boards: `gmh5225_gbinterceptor__0`, `reljamar_singlePhaseInverter__0`, `shimo8810_spectrum-analyzer__0`, `dominicmason555_lightweatherv3__0`, `eric-wood_kicad_lib__0`, `pratapkaronde_ESP32Board__0`, `Kennystflr_Lightning-speaker__1`, `nfproc_SawareruSys__1`, `mymakercorner_Leyden_Jar__0`, `jkominek_piano-conversion__2`, `wdouglass_pocket-reform__11`, `cristi-zz_ha-pcb__0`, `capitaneanu_bitaxe__0`, `jrtaylor71_smart-thermostat__1`, `sunnyhaibin_raccoon__0`, `ematkkona_zdbrg__0`, `mechistanbul_mikoto__1`, `owntech-foundation_SPIN__0`, `Manawyrm_IrDA_RS232__0`, `m1geo_Pi5_PCIe__1`.
