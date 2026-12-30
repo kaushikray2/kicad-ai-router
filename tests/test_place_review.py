@@ -45,7 +45,11 @@ def test_of_the_fully_routed_tries_the_placement_faults_come_first(placed, monke
     _b, run = placed; monkeypatch.setattr(flow, 'nudge', lambda *a: {}); monkeypatch.setattr(flow, 'route_fully', full_route({1: 1, 2: 0}, {1: 0, 2: 12}))
     real = gate.judge; monkeypatch.setattr(gate, 'judge', lambda board, *a, **k: (lambda r: r.update(faults=[{'kind': 'x', 'refs': ['C2'], 'x': 0, 'y': 0, 'text': ''}] * (3 * ('seed2' in board)), key=gate.key(r)) or r)(real(board, *a, **k)))
     r = run(seeds=(1, 2), full=2); assert (r['seed'], r['full_open'], r['full_copper']) == (1, 1, 0) and 'copper' not in review.headline(r)
-    assert '12 copper faults' in review.headline(dict(r, full_copper=12))
+    assert '12 new copper faults' in review.headline(dict(r, copper_added=12))
+    # what is wrong inside a footprint was there before the routing
+    monkeypatch.setattr(gate, 'drc', lambda board, out, cli=None, **k: {'violations': [{'type': 'hole_clearance', 'severity': 'error', 'items': []}] * 8, 'unconnected_items': [{}] * ('probe' in out)})
+    monkeypatch.setattr(flow, 'route_fully', full_route({1: 0}, {1: 8})); r = run(seeds=(1,), full=1); assert (r['full_copper'], r['copper_added']) == (8, 0) and 'copper' not in review.headline(r)
+    monkeypatch.setattr(flow, 'route_fully', full_route({1: 0}, {1: 9})); assert '1 new copper fault after' in review.headline(run(seeds=(1,), full=1))
 
 
 def test_auto_gets_the_design_intent_for_the_tracks_too(placed, monkeypatch):
@@ -153,4 +157,4 @@ def test_the_record_of_a_backend_job_names_no_server_folder(tmp_path, monkeypatc
     j = tmp_path / 'job'; j.mkdir(); (j / 'input.kicad_pcb').write_text(FULL, encoding='utf-8'); exe = write_fake_exe(str(tmp_path / 'tracemaker-place'), PLACER); rec = {}
     monkeypatch.setattr(gate, 'drc', lambda board, out, cli=None, **k: {'violations': [], 'unconnected_items': [{}] * ('probe' in out)}); monkeypatch.setattr(gate, 'probe', lambda *a: {'vias': 0, 'length_mm': 1.0}); monkeypatch.setattr(flow, 'route_fully', full_route({1: 0}, {1: 2}))
     run_job.run_place({'placer_path': exe, 'deadline_epoch': time.time() + 9999}, str(j), {'tries': 1, 'full_min': 1}, lambda **k: rec.update(k)); r = json.loads((j / 'place.json').read_text(encoding='utf-8'))
-    assert r['routed'] == 'placed.kicad_pcb.routed' and rec['placement']['copper_faults'] == 2 and rec['deadline_hit'] is False and rec['nondeterministic'] is False
+    assert r['routed'] == 'placed.kicad_pcb.routed' and rec['placement']['copper_faults_added'] == 2 and rec['deadline_hit'] is False and rec['nondeterministic'] is False

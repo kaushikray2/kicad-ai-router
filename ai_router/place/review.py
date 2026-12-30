@@ -89,7 +89,7 @@ def rows(result):
 def headline(r):
     """The result in one line."""
     n = len(r['moved']); f = len(r['faults']); hard = sum(x['hard'] for x in r['findings']); soft = len(r['findings']) - hard; bits = ['%d part%s placed' % (n, '' if n == 1 else 's'), '%d placement fault%s' % (f, '' if f == 1 else 's') if f else 'no placement faults']
-    if r.get('full_copper'): bits.append('%d copper fault%s in KiCad\'s check' % (r['full_copper'], '' if r['full_copper'] == 1 else 's'))
+    if r.get('copper_added'): bits.append('%d new copper fault%s after routing' % (r['copper_added'], '' if r['copper_added'] == 1 else 's'))
     if r.get('deadline_hit'): bits.append('stopped at the time limit')
     if hard: bits.append('%d rule%s not met' % (hard, '' if hard == 1 else 's'))
     if r.get('full_open') is not None: bits.append('fully routed' if not r['full_open'] else 'routed, %d connection%s still open' % (r['full_open'], '' if r['full_open'] == 1 else 's'))

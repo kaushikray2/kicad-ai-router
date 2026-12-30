@@ -32,7 +32,7 @@ import math
 import os
 import re
 
-from .. import engine_run, kicad_text, kicad_tools, library_rules, placement_audit
+from .. import engine_run, kicad_text, kicad_tools, library_rules, pipeline, placement_audit
 from . import child, cluster
 
 FAULT_KINDS = frozenset(('courtyards_overlap', 'pth_inside_courtyard', 'npth_inside_courtyard', 'copper_edge_clearance', 'clearance', 'shorting_items', 'solder_mask_bridge', 'hole_clearance', 'hole_to_hole', 'items_not_allowed'))
@@ -295,7 +295,7 @@ def judge(board, spec, work, cfg, movable=None, route=True, time_s=600, threads=
     `lib`: the library rules of its footprints, from library()."""
     cli = (cfg or {}).get('kicad_cli'); r = {'board': board}
     with open(board, encoding='utf-8') as f: text = f.read()
-    b = kicad_text.Board(text); r['faults'] = off_board(b, movable) + bodies(b, movable) + faults(drc(board, os.path.join(work, 'placed.drc.json'), cli), movable, owners(b)); r['findings'] = findings(b, spec, movable) + shut_in(b, movable)
+    b = kicad_text.Board(text); j = drc(board, os.path.join(work, 'placed.drc.json'), cli); r['faults'] = off_board(b, movable) + bodies(b, movable) + faults(j, movable, owners(b)); r['own_copper'] = sum(v.get('type') in pipeline.COPPER_CLASSES for v in j.get('violations') or []); r['findings'] = findings(b, spec, movable) + shut_in(b, movable)
     if any(f['rules'] or f['keepouts'] for f in b.footprints) or any(v and (v.get('properties') or v.get('zones')) for v in (lib or {}).values()): r['findings'] += rule_findings(b, audit_facts(board, work), lib or {}, movable)
     r['open'], r['vias'], r['length_mm'] = None, None, None
     if route:
