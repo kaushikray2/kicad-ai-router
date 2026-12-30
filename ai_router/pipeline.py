@@ -4428,7 +4428,9 @@ class Pipeline:
                 r = ask('nudge_move', m, '--board', prev, '--out', outp)
                 if r.get('status') != 'moved' or not os.path.exists(outp): continue
                 self._sidecars(outp); self.current = outp; self.last_gate = None; g = self.tool_gate()
-                if g.get('unconnected_total') and not self.deadline_passed(): self.tool_engine_repair(focused=True); g = self._finish_open(self.tool_gate(), before)
+                try:
+                    if g.get('unconnected_total') and not self.deadline_passed(): self.tool_engine_repair(focused=True); g = self._finish_open(self.tool_gate(), before)
+                except DeadlinePassed: g = self.tool_gate()      # what is there counts; moves kept before stay
                 if g.get('unconnected_total') is not None and g['unconnected_total'] < before['unconnected_total'] and r.get('nets'):
                     # the old route may have left a loose end, which counts as a fault
                     kept = self.current; outp = self._out('trimmed')

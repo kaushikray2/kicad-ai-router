@@ -89,6 +89,8 @@ def rows(result):
 def headline(r):
     """The result in one line."""
     n = len(r['moved']); f = len(r['faults']); hard = sum(x['hard'] for x in r['findings']); soft = len(r['findings']) - hard; bits = ['%d part%s placed' % (n, '' if n == 1 else 's'), '%d placement fault%s' % (f, '' if f == 1 else 's') if f else 'no placement faults']
+    if r.get('full_copper'): bits.append('%d copper fault%s in KiCad\'s check' % (r['full_copper'], '' if r['full_copper'] == 1 else 's'))
+    if r.get('deadline_hit'): bits.append('stopped at the time limit')
     if hard: bits.append('%d rule%s not met' % (hard, '' if hard == 1 else 's'))
     if r.get('full_open') is not None: bits.append('fully routed' if not r['full_open'] else 'routed, %d connection%s still open' % (r['full_open'], '' if r['full_open'] == 1 else 's'))
     elif r['open'] is not None: bits.append('the test route completed' if not r['open'] else 'the test route left %d connection%s open' % (r['open'], '' if r['open'] == 1 else 's'))
@@ -171,8 +173,8 @@ class Review:
 
     def add(self, result):
         with open(result['placed'], encoding='utf-8', newline='') as f: text = f.read()
-        now = flow.positions(text); self.keep &= set(now)
-        self.results.append(dict(result, moved=flow.moved(self.start, now), text=text)); return self.last
+        now = flow.positions(text); self.keep &= set(now); drawn = set(self.last.get('repaired') or []) if self.last else set()      # courtyards of the round before are still there
+        self.results.append(dict(result, moved=flow.moved(self.start, now), text=text, repaired=sorted(drawn | set(result.get('repaired') or [])))); return self.last
 
     def back(self):
         """Drop the latest result."""

@@ -242,13 +242,13 @@ def check(path, text=None, cli=None, keep=(), schematic=True, engine=None, refer
     twice = collections.Counter(f['ref'] for f in b.footprints if f['ref'] and not f['ref'].startswith('REF**') and any(p['net'] for p in f['pads']))
     for r, n in twice.items():
         if n > 1 and r in go: add('duplicate_footprints', r, *KICAD['duplicate_footprints'])
-    had = False
+    had = False; own = gate.owners(b)
     try:
         found, had = _kicad(path, cli) if schematic else (_kicad(path, cli)[0], False); lost = []; other = []
         for v in found:
-            refs = [(gate._REF.findall(i.get('description') or '') or [None])[0] for i in v.get('items') or []]; k = v.get('type')
+            refs = [gate.part_of(i, own) for i in v.get('items') or []]; k = v.get('type')
             if v.get('excluded') or k == 'shorting_items' and (len(refs) < 2 or len(set(refs)) > 1): continue
-            if k == 'missing_footprint': lost.append((re.findall(r'footprint (\S+)', v.get('description') or '') or ['?'])[0])
+            if k == 'missing_footprint': lost.append((re.findall(r'footprint (\S+)', v.get('description') or '') or re.findall(r'\b[A-Za-z_]+\d+\b', v.get('description') or '') or ['?'])[0])
             elif k in KICAD:
                 for r in {r for r in refs if r in go}: add(k, r, *KICAD[k], fix=k == 'malformed_courtyard' and bool(courtyard(b, b.by_ref()[r])))
             elif k == 'extra_footprint':
@@ -329,10 +329,9 @@ def repair(text, rows, sizes=None):
         if name(f) not in want or not f['pads'] or f['locked'] and name(f) not in (sizes or {}): continue
         q = courtyard(b, f, (sizes or {}).get(name(f)))
         if not q: continue
-        a, z = f['span']; body = text[a:z]
-        for u, v in reversed([(u, v) for _k, u, v in kicad_text.children(text, a, z) if re.match(r'\(fp_(?!text)', text[u:v]) and re.search(r'\(layer "?[FB]\.(CrtYd|Courtyard)"?\)', text[u:v])]): body = body[:u - a] + body[v - a:]
-        lay = 'B.CrtYd' if f['side'] == 'bottom' else 'F.CrtYd'; end = body.rstrip().rfind(')')
-        draw = '(fp_poly (pts %s) (stroke (width 0.05) (type solid)) (fill no) (layer "%s"))' % (' '.join('(xy %.3f %.3f)' % p for p in q), lay)
+        a, z = f['span']; body = text[a:z]; sides = {'B' if f['side'] == 'bottom' else 'F'}
+        for u, v in reversed([(u, v) for _k, u, v in kicad_text.children(text, a, z) if re.match(r'\(fp_(?!text)', text[u:v]) and re.search(r'\(layer "?[FB]\.(CrtYd|Courtyard)"?\)', text[u:v])]): sides.add(re.search(r'\(layer "?([FB])', text[u:v]).group(1)); body = body[:u - a] + body[v - a:]
+        end = body.rstrip().rfind(')'); draw = ''.join('(fp_poly (pts %s) (stroke (width 0.05) (type solid)) (fill no) (layer "%s"))' % (' '.join('(xy %.3f %.3f)' % p for p in q), side + '.CrtYd') for side in sorted(sides))      # both sides, where it had both
         edits.append((a, z, body[:end] + draw + '\n' + body[end:])); done.append(name(f))
     return kicad_text.replace_spans(text, edits), sorted(set(done))
 
@@ -340,12 +339,18 @@ def repair(text, rows, sizes=None):
 _HEAD = re.compile(r'\((?:footprint|module)\s+(?:"(?:[^"\\]|\\.)*"|[^\s()]+)'); _LOCK = ' (locked yes)'
 
 
+def loose(text, refs):
+    """Those of the named parts that are not locked."""
+    return {name(f) for f in kicad_text.Board(text).footprints if name(f) in set(refs) and not f['locked']}
+
+
 def hold(text, refs, on=True):
     """Lock the named parts, which are not locked, or let them go again."""
     refs = set(refs); edits = []
     for f in kicad_text.Board(text).footprints:
         if name(f) not in refs or on == bool(f['locked']): continue
-        a = f['span'][0]; m = _HEAD.match(text, a).end()
-        if on: edits.append((m, m, _LOCK))
-        elif text.startswith(_LOCK, m): edits.append((m, m + len(_LOCK), ''))
+        a, z = f['span']; m = _HEAD.match(text, a).end()
+        if on: edits.append((m, m, _LOCK)); continue
+        for k, u, v in kicad_text.children(text, a, z):         # KiCad puts it on a line of its own when it saves
+            if k == 'locked': edits.append((len(text[:u].rstrip()), v, ''))
     return kicad_text.replace_spans(text, edits)

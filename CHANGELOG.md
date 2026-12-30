@@ -148,6 +148,17 @@ needed). Record: `docs/programme-plan.md`, Phase 3.
 - A pin in an area where no tracks are allowed, as around an antenna, is
   reported: nothing can connect it. The placer no longer puts one there
   (TraceMaker 0f35efb).
+- A review of the code before the merge led to these fixes: placement
+  faults are recognised in every language of KiCad (parts are found by
+  their id, not by the English text); full routing keeps the design
+  intent; of the fully routed tries the one with fewer placement faults
+  wins, and copper faults are shown; one step that runs into its time
+  limit no longer ends the whole run; a kept mounting hole and a part in
+  two areas no longer stop it; parts left out are not locked on the new
+  board; Stop ends the running program and the backend job; the backend's
+  time limit holds for placement jobs too; `tracemaker-place.exe` is
+  found beside `tracemaker.exe`; board outlines may have Bezier curves or
+  come from a footprint.
 - Backend: job kind `place` with the options `keep`, `scratch`,
   `both_sides`, `tries`, `full_min`, `seed`, `fix_parts`, `leave_out` and `sizes`; report at `GET /api/runs/<id>/place` and on the job page.
 

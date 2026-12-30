@@ -31,10 +31,9 @@ import json
 import math
 import os
 import re
-import subprocess
 
 from .. import engine_run, kicad_text, kicad_tools, library_rules, placement_audit
-from . import cluster
+from . import child, cluster
 
 FAULT_KINDS = frozenset(('courtyards_overlap', 'pth_inside_courtyard', 'npth_inside_courtyard', 'copper_edge_clearance', 'clearance', 'shorting_items', 'solder_mask_bridge', 'hole_clearance', 'hole_to_hole', 'items_not_allowed'))
 _REF = re.compile(r'(?:Footprint| of) (\S+)')
@@ -46,18 +45,29 @@ def drc(board, out, cli=None, timeout_s=900, refill=True, parity=False):
     """kicad-cli's report on a board; raises when there is none, so a
     check that did not run never reads as a clean one."""
     if os.path.exists(out): os.remove(out)
-    p = subprocess.run([kicad_tools.kicad_cli(cli), 'pcb', 'drc', '--format', 'json', '--severity-all'] + (['--refill-zones'] if refill else []) + (['--schematic-parity'] if parity else []) + ['-o', out, board], capture_output=True, encoding='utf-8', errors='replace', timeout=timeout_s)
+    p = child.run([kicad_tools.kicad_cli(cli), 'pcb', 'drc', '--format', 'json', '--severity-all'] + (['--refill-zones'] if refill else []) + (['--schematic-parity'] if parity else []) + ['-o', out, board], timeout_s)
     if not os.path.isfile(out): raise RuntimeError('KiCad could not check the placed board: %s' % (p.stderr or p.stdout or 'no report').strip()[-300:])
     with open(out, encoding='utf-8') as f: return json.load(f)
 
 
-def faults(report, movable=None):
+def owners(b):
+    """{uuid of a footprint or of anything in it: its reference}.  KiCad
+    writes the descriptions in the user's language; the ids stay."""
+    return {u: f['ref'] for f in b.footprints if f['ref'] for u in re.findall(r'\((?:uuid|tstamp) "?([0-9a-fA-F-]{36})', b.text[f['span'][0]:f['span'][1]])}
+
+
+def part_of(item, own=None):
+    """The part an item of KiCad's report belongs to, or None."""
+    return (own or {}).get(item.get('uuid')) or (_REF.findall(item.get('description') or '') or [None])[0]
+
+
+def faults(report, movable=None, own=None):
     """Errors between two parts, or a part and the board edge, that involve
-    a part the placer moved: [{kind, refs, x, y, text}]."""
+    a part the placer moved: [{kind, refs, x, y, text}].  `own`: owners()."""
     out = []
     for v in report.get('violations') or []:
         if v.get('type') not in FAULT_KINDS or v.get('severity') != 'error' or v.get('excluded'): continue
-        items = v.get('items') or []; refs = [(_REF.findall(i.get('description') or '') or [None])[0] for i in items]; named = [r for r in refs if r]
+        items = v.get('items') or []; refs = [part_of(i, own) for i in items]; named = [r for r in refs if r]
         if len(items) > 1 and len(named) == len(items) and len(set(named)) == 1: continue      # inside one footprint: a library matter
         if not named or (movable is not None and not set(named) & set(movable)): continue
         at = (items[0].get('pos') or {}) if items else {}
@@ -137,18 +147,34 @@ def _gap(a, b):
 def outline(b):
     """The board edge as short lines: [(x1, y1, x2, y2)]."""
     out = []
-    for kind in ('gr_line', 'gr_rect', 'gr_arc', 'gr_circle', 'gr_poly'):
-        for a, _z in b.spans(kind):
+    for kind in _EDGE:
+        for a, _z in b.spans('gr_' + kind):
             t = kicad_text.parse(b.text, a)[0]
-            if kicad_text._val(t, 'layer') != 'Edge.Cuts': continue
-            p = lambda k: tuple(kicad_text._pt(t, k)[:2])
-            if kind == 'gr_line': pts = [p('start'), p('end')]
-            elif kind == 'gr_rect': (x0, y0), (x1, y1) = p('start'), p('end'); pts = [(x0, y0), (x1, y0), (x1, y1), (x0, y1), (x0, y0)]
-            elif kind == 'gr_arc': pts = kicad_text.arc_points(p('start'), p('mid'), p('end'))
-            elif kind == 'gr_circle': c, e = p('center'), p('end'); r = math.dist(c, e); pts = [(c[0] + r * math.cos(i * math.pi / 18), c[1] + r * math.sin(i * math.pi / 18)) for i in range(37)]
-            else: pts = [(float(n[1]), float(n[2])) for n in (kicad_text.get(t, 'pts') or [])[1:] if isinstance(n, list) and n[0] == 'xy']; pts += pts[:1]
-            out += [(*u, *v) for u, v in zip(pts, pts[1:])]
+            if kicad_text._val(t, 'layer') == 'Edge.Cuts': q = _edge(kind, t); out += [(*u, *v) for u, v in zip(q, q[1:])]
+    for f in b.footprints:                        # an outline may come as a footprint
+        if 'Edge.Cuts' not in b.text[f['span'][0]:f['span'][1]]: continue
+        a = math.radians(f['rot'] or 0); c, s = math.cos(a), math.sin(a)
+        for t in kicad_text.parse(b.text, f['span'][0])[0]:
+            if not (isinstance(t, list) and t and str(t[0]).startswith('fp_') and t[0][3:] in _EDGE) or kicad_text._val(t, 'layer') != 'Edge.Cuts': continue
+            q = [(f['x'] + x * c + y * s, f['y'] - x * s + y * c) for x, y in _edge(t[0][3:], t)]; out += [(*u, *v) for u, v in zip(q, q[1:])]
     return out
+
+
+_EDGE = ('line', 'rect', 'arc', 'circle', 'poly', 'curve')
+
+
+def _edge(kind, t):
+    """The points of one drawing."""
+    p = lambda k: tuple(kicad_text._pt(t, k)[:2]); xy = lambda: [(float(n[1]), float(n[2])) for n in (kicad_text.get(t, 'pts') or [])[1:] if isinstance(n, list) and n[0] == 'xy']
+    if kind == 'line': return [p('start'), p('end')]
+    if kind == 'rect': (x0, y0), (x1, y1) = p('start'), p('end'); return [(x0, y0), (x1, y0), (x1, y1), (x0, y1), (x0, y0)]
+    if kind == 'arc': return kicad_text.arc_points(p('start'), p('mid'), p('end')) if kicad_text.get(t, 'mid') else []
+    if kind == 'circle': c, e = p('center'), p('end'); r = math.dist(c, e); return [(c[0] + r * math.cos(i * math.pi / 18), c[1] + r * math.sin(i * math.pi / 18)) for i in range(37)]
+    q = xy()
+    if kind == 'poly': return q + q[:1]
+    if len(q) != 4: return q
+    b = lambda u: ((1 - u) ** 3, 3 * u * (1 - u) ** 2, 3 * u * u * (1 - u), u ** 3)
+    return [tuple(sum(w * z[i] for w, z in zip(b(k / 16), q)) for i in (0, 1)) for k in range(17)]
 
 
 def pad_boxes(b):
@@ -229,7 +255,7 @@ def audit_facts(board, work):
     """What the placement audit needs to know, read by KiCad itself."""
     out = os.path.join(work, 'audit.json')
     if os.path.exists(out): os.remove(out)
-    p = subprocess.run([kicad_tools.python_exe(), os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'worker.py'), 'auditgeom', '--board', board, '--result', out], capture_output=True, encoding='utf-8', errors='replace', timeout=600, env=kicad_tools.child_env())
+    p = child.run([kicad_tools.python_exe(), os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'worker.py'), 'auditgeom', '--board', board, '--result', out], 600, env=kicad_tools.child_env())
     if not os.path.isfile(out): raise RuntimeError('the placement audit did not run: %s' % (p.stderr or p.stdout or 'no report').strip()[-300:])
     with open(out, encoding='utf-8') as f: return json.load(f)
 
@@ -258,7 +284,7 @@ def probe(board, out, cfg, time_s=600, threads=8):
     rep = out + '.json'
     for f in (out, rep):
         if os.path.exists(f): os.remove(f)
-    p = subprocess.run([exe, 'route', board, '-o', out, '--relax', '--json', rep] + engine_run.VARIANT_FLAGS + engine_run.route_flags(dict(cfg, engine_memory=False), cfg.get('work', 40000000), time_s, relax=True) + ['--threads', str(threads)], capture_output=True, encoding='utf-8', errors='replace', timeout=time_s * 2 + 600)
+    p = child.run([exe, 'route', board, '-o', out, '--relax', '--json', rep] + engine_run.VARIANT_FLAGS + engine_run.route_flags(dict(cfg, engine_memory=False), cfg.get('work', 40000000), time_s, relax=True) + ['--threads', str(threads)], time_s * 2 + 600)
     if not os.path.isfile(out): raise RuntimeError('the test route stopped with code %s: %s' % (p.returncode, (p.stderr or p.stdout or '').strip()[-300:]))
     with open(out, encoding='utf-8') as f: b = kicad_text.Board(f.read())
     return {'vias': len(b.vias), 'length_mm': round(sum(math.hypot(x2 - x1, y2 - y1) for segs in b.tracks().values() for _l, x1, y1, x2, y2, _w in segs), 1)}
@@ -269,7 +295,7 @@ def judge(board, spec, work, cfg, movable=None, route=True, time_s=600, threads=
     `lib`: the library rules of its footprints, from library()."""
     cli = (cfg or {}).get('kicad_cli'); r = {'board': board}
     with open(board, encoding='utf-8') as f: text = f.read()
-    b = kicad_text.Board(text); r['faults'] = off_board(b, movable) + bodies(b, movable) + faults(drc(board, os.path.join(work, 'placed.drc.json'), cli), movable); r['findings'] = findings(b, spec, movable) + shut_in(b, movable)
+    b = kicad_text.Board(text); r['faults'] = off_board(b, movable) + bodies(b, movable) + faults(drc(board, os.path.join(work, 'placed.drc.json'), cli), movable, owners(b)); r['findings'] = findings(b, spec, movable) + shut_in(b, movable)
     if any(f['rules'] or f['keepouts'] for f in b.footprints) or any(v and (v.get('properties') or v.get('zones')) for v in (lib or {}).values()): r['findings'] += rule_findings(b, audit_facts(board, work), lib or {}, movable)
     r['open'], r['vias'], r['length_mm'] = None, None, None
     if route:
@@ -299,6 +325,15 @@ def order(results):
     top = {i: (near(r),) + r['key'][1:3] + r['key'][:1] for i, r in enumerate(results)}; wire = {}
     for i, r in enumerate(results): wire[top[i]] = min(wire.get(top[i], r['key'][4]), r['key'][4])
     return sorted(top, key=lambda i: (top[i], results[i]['key'][4] > wire[top[i]] * MORE_WIRE, results[i]['key'], i))
+
+
+def routed(ways):
+    """The fully routed tries, best first: in the order of order(), with
+    what the whole router left open.  A pin that is shut in is one of those
+    connections and does not count twice; copper faults come last, as in
+    AUTO's own choice between runs."""
+    lo = min((len(r['faults']) for r in ways), default=0); n = lambda r: len(r['faults'])
+    return sorted(ways, key=lambda r: (0 if n(r) <= lo * MORE_FAULTS else n(r), sum(f['hard'] and f['kind'] != 'walled' for f in r['findings']), r['full_open'], n(r), float('inf') if r.get('full_copper') is None else r['full_copper']))
 
 
 def best(results):

@@ -149,6 +149,9 @@ class SizeDialog(wx.Dialog):
     def sizes(self): return {r: v for g, f, _p in self.rows for v in (self.size(f)[0],) if v for r in g['refs']}
 
 
+LOST = 20                      # status requests in a row that may fail, 3 s apart
+
+
 class PlaceDialog(wx.Dialog):
     def __init__(self, parent, board_path, cfg, engine=None):
         super().__init__(parent, title='Place parts (experimental) \u2014 %s' % os.path.basename(board_path), style=wx.DEFAULT_DIALOG_STYLE | wx.RESIZE_BORDER)
@@ -276,22 +279,38 @@ class PlaceDialog(wx.Dialog):
         d.SetYesNoLabels('Repair and place' if not out else 'Repair, and place without the others' if fix else 'Place without them', 'Stop, I will correct them'); yes = d.ShowModal() == wx.ID_YES; d.Destroy(); return yes
 
     def _local(self, tries, scratch, both=False, full=0):
-        return self.rev.run_here(self.cfg, tries, scratch, threads=max(1, min(16, os.cpu_count() or 1)), log=self._say, cancelled=self.stop.is_set, engine=self.engine, both_sides=both, full_min=full)
+        try: r = self.rev.run_here(self.cfg, tries, scratch, threads=max(1, min(16, os.cpu_count() or 1)), log=self._say, cancelled=self.stop.is_set, engine=self.engine, both_sides=both, full_min=full)
+        except Exception:
+            if self.stop.is_set(): raise Stopped()
+            raise
+        if self.stop.is_set(): raise Stopped()
+        return r
 
     def _remote(self, tries, scratch, both=False, full=0):
         url, tok = (self.cfg.get('backend_url') or 'http://127.0.0.1:8731').rstrip('/'), self.cfg.get('backend_token', ''); src, keep = self.rev.source()
-        jid = backend_client.submit_place(url, tok, src, dict({'keep': keep, 'scratch': scratch, 'tries': tries, 'seed': self.rev.seeds(tries)[0]}, **({'both_sides': True} if both else {}), **({'full_min': full} if full else {}), **({'fix_parts': True} if self.rev.fix else {}), **({'leave_out': self.rev.leave} if self.rev.leave else {}), **({'sizes': self.rev.sizes} if self.rev.sizes else {})), intent=self.rev.intent); self._say('Placing on the backend: job %s' % jid); seen = ''
-        while True:
-            if self.stop.wait(3): backend_client.cancel(url, tok, jid); raise Stopped()
-            j = backend_client.get_job(url, tok, jid); tail = j.get('log_tail') or ''
-            for l in [l for l in tail.splitlines() if l.startswith('[job] ') and l not in seen]: self._say(l[6:])
-            seen = tail
-            if j.get('status') == 'done': break
-            if j.get('status') in ('error', 'cancelled', 'interrupted'): raise RuntimeError('the backend job ended: %s' % (j.get('error') or j['status']))
+        jid = backend_client.submit_place(url, tok, src, dict({'keep': keep, 'scratch': scratch, 'tries': tries, 'seed': self.rev.seeds(tries)[0]}, **({'both_sides': True} if both else {}), **({'full_min': full} if full else {}), **({'fix_parts': True} if self.rev.fix else {}), **({'leave_out': self.rev.leave} if self.rev.leave else {}), **({'sizes': self.rev.sizes} if self.rev.sizes else {})), intent=self.rev.intent)
+        try: self._say('Placing on the backend: job %s' % jid); self._follow(url, tok, jid)
+        except Stopped: backend_client.cancel(url, tok, jid); raise
         r = backend_client.get_place(url, tok, jid); d = self.rev.round_dir(); os.makedirs(d, exist_ok=True); r['placed'] = backend_client.download_result(url, tok, jid, os.path.join(d, 'placed.kicad_pcb'))
         for s, ext in zip(R.naming.sidecar_paths(self.rev.path), ('.kicad_pro', '.kicad_dru')):
             if s: R.shutil.copyfile(s, os.path.join(d, 'placed' + ext))
         return r
+
+    def _follow(self, url, tok, jid):
+        """Shows the job's messages until it has ended."""
+        seen = []; lost = 0
+        while True:
+            if self.stop.wait(3): raise Stopped()
+            try: j = backend_client.get_job(url, tok, jid); lost = 0
+            except Exception as e:                    # one missed answer is no reason to give up hours of work
+                lost += 1
+                if lost >= LOST: raise RuntimeError('the backend does not answer any more (%s). Job %s may still be running there; its page shows the result' % (e, jid))
+                continue
+            now = [l[6:] for l in (j.get('log_tail') or '').splitlines() if l.startswith('[job] ')]; k = next((k for k in range(min(len(seen), len(now)), 0, -1) if seen[-k:] == now[:k]), 0)      # the tail moves on
+            seen = now
+            for l in now[k:]: self._say(l)
+            if j.get('status') == 'done': return
+            if j.get('status') in ('error', 'cancelled', 'interrupted'): raise RuntimeError('the backend job ended: %s' % (j.get('error') or j['status']))
 
     def _done(self, r, err):
         if not self: return
@@ -299,7 +318,7 @@ class PlaceDialog(wx.Dialog):
         if err: self._add(err); self.head.SetLabel(err.splitlines()[0][:300]); self._buttons(); return
         self.rev.add(r); self.refresh()
 
-    def cancel(self): self.stop.set(); self.halt.Disable(); self._add('Stopping\u2026')
+    def cancel(self): self.stop.set(); self.halt.Disable(); self._add('Stopping\u2026 A full route ends at its next step.' if self.full.GetValue() else 'Stopping\u2026')
 
     def back(self): self.rev.back(); self.refresh()
 

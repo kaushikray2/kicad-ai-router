@@ -19,6 +19,7 @@
 """The solver adapter: (board, constraints, seed, budget) -> placed board
 and report.  The default solver is the engine's placer, tracemaker-place;
 another one only has to offer the same run()."""
+import collections
 import json
 import math
 import os
@@ -26,6 +27,7 @@ import re
 import subprocess
 
 from .. import naming
+from . import child
 
 SOFT_MOAT_MIN, SOFT_MOAT_MAX = 1.0, 4.5     # mm
 MOAT, OWN_GAP = 2.0, 2.0     # scale of the free space round a big chip; mm to the parts tied to it, which else lie across the pins beside their own
@@ -81,10 +83,25 @@ def constraint_file(spec, P, track=0.2, gap=0.2, moat=MOAT, own_gap=OWN_GAP):
             near = sorted(x for x in own.get(r, ()) if x != r and x in known)
             dist.append({'a': [r], 'b': '*', 'except': near, 'mm': round(mm * moat, 2), 'soft': True})
             if near: dist.append({'a': [r], 'b': near, 'mm': own_gap, 'soft': True})
-    out = {'version': 1, 'ties': ties, 'distances': dist,
-           'rooms': [{'refs': [r for r in m['refs'] if r in known], 'rect': m['rect']} for m in spec['rooms'] if any(r in known for r in m['refs'])],
-           'fixed': [a['ref'] for a in spec['anchors'] if a['ref'] in known]}
+    once = collections.Counter(f['ref'] for f in P.b.footprints)      # a hole without a net may have to stay too
+    out = {'version': 1, 'ties': ties, 'distances': dist, 'rooms': one_room([dict(m, refs=[r for r in m['refs'] if r in known]) for m in spec['rooms']], {a['ref'] for a in spec['anchors']} | {r for r, f in known.items() if f['locked']}),
+           'fixed': [a['ref'] for a in spec['anchors'] if a['ref'] in known or once[a['ref']] == 1]}
     return out
+
+
+def one_room(rooms, stay=()):
+    """[{refs, rect}] with every part in one room: the placer takes no
+    more.  A part in several gets what they share; those that `stay` need
+    none."""
+    got = collections.OrderedDict(); out = collections.OrderedDict()
+    for m in rooms:
+        for r in dict.fromkeys(m['refs']): got.setdefault(r, []).append(m)
+    for r, ms in got.items():
+        q = tuple(f(m['rect'][i] for m in ms) for i, f in enumerate((max, max, min, min)))
+        if len(ms) > 1 and r in stay: continue
+        if len(ms) > 1 and (q[0] >= q[2] or q[1] >= q[3]): raise ValueError('%s is to be in areas that do not overlap: %s. Change one of them in the design intent' % (r, ' and '.join(m.get('name') or 'an area' for m in ms)))
+        out.setdefault((tuple(m.get('name') for m in ms), q), []).append(r)
+    return [{'refs': refs, 'rect': list(q)} for (_n, q), refs in out.items()]
 
 
 def placer_path(cfg):
@@ -92,7 +109,7 @@ def placer_path(cfg):
     p = (cfg or {}).get('placer_path') or ''
     if p: return p
     t = (cfg or {}).get('tracemaker_path') or ''
-    return os.path.join(os.path.dirname(t), 'tracemaker-place') if t else ''
+    return os.path.join(os.path.dirname(t), 'tracemaker-place' + ('.exe' if t.lower().endswith('.exe') else '')) if t else ''
 
 
 _help = {}
@@ -129,7 +146,7 @@ class EnginePlacer:
         with open(cf, 'w', encoding='utf-8') as f: json.dump(constraints, f, indent=1)
         cmd = [self.path, board, '-o', out, '--mode', 'full', '--seed', str(seed), '--threads', str(self.threads), '--effort', str(self.effort), '--no-decap-affinity', '--component-rules', 'off', '--beta', str(BETA), '--constraints', cf, '--json', rep]
         cmd += (['--exits', str(EXITS)] if supports(self.path, '--exits') else []) + (['--scratch'] if scratch else []) + list(extra)
-        try: p = subprocess.run(cmd, capture_output=True, encoding='utf-8', errors='replace', timeout=self.timeout_s)
+        try: p = child.run(cmd, self.timeout_s)
         except subprocess.TimeoutExpired: raise SolverError('the placer did not finish within %d s' % self.timeout_s)
         # 0 legal, 2 written but with conflicts; anything else wrote nothing useful
         if p.returncode not in (0, 2) or not os.path.isfile(out): raise SolverError((p.stderr or p.stdout or '').strip()[-400:] or 'the placer stopped with code %s' % p.returncode)
