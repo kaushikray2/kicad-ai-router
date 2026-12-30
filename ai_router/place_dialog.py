@@ -159,8 +159,9 @@ class PlaceDialog(wx.Dialog):
         self.how = wx.Choice(self, choices=['New placement of all parts', 'Improve the placement there is']); self.how.SetSelection(0)
         self.tries = wx.SpinCtrl(self, min=1, max=24, initial=R.flow.TRIES, size=(60, -1)); self.tries.SetToolTip('Every try is placed and routed for a short time; the best few are routed longer, and the best one is shown. More tries take longer.')
         self.sides = wx.CheckBox(self, label='Use both sides'); self.sides.SetToolTip('Small parts may move to the other side of the board, for boards that are too full. Connectors, switches and lights stay on their side. Assembly on two sides costs more.')
+        self.full = wx.SpinCtrl(self, min=0, max=1440, initial=0, size=(64, -1)); self.full.SetToolTip('0: off. Where the test routes leave connections open, the best few tries are routed fully, until one is complete or this many minutes have passed; small parts beside the last open connections may move a little. The new board then has its tracks. Boards that complete take a few minutes each, others more than an hour.')
         self.go = wx.Button(self, label='Place parts'); self.halt = wx.Button(self, label='Cancel'); self.halt.Disable()
-        for w, g in ((self.how, 0), (wx.StaticText(self, label='Tries'), 12), (self.tries, 4), (self.sides, 12), (self.go, 12), (self.halt, 6)): top.Add(w, 0, wx.LEFT | wx.ALIGN_CENTER_VERTICAL, g)
+        for w, g in ((self.how, 0), (wx.StaticText(self, label='Tries'), 12), (self.tries, 4), (self.sides, 12), (wx.StaticText(self, label='Full routing, minutes'), 12), (self.full, 4), (self.go, 12), (self.halt, 6)): top.Add(w, 0, wx.LEFT | wx.ALIGN_CENTER_VERTICAL, g)
         box.Add(top, 0, wx.ALL, 8); self.head = wx.StaticText(self, label='Parts you locked in KiCad, and those named as fixed in the design intent, stay where they are. Your board is not changed.', style=wx.ST_NO_AUTORESIZE); box.Add(self.head, 0, wx.EXPAND | wx.LEFT | wx.RIGHT, 8)
         mid = wx.BoxSizer(wx.HORIZONTAL); left = wx.BoxSizer(wx.VERTICAL); self.pic = Picture(self, self.click_part); left.Add(self.pic, 1, wx.EXPAND)
         self.crowd = wx.CheckBox(self, label='Show where tracks will be crowded'); self.crowd.SetValue(True); left.Add(self.crowd, 0, wx.TOP, 4); mid.Add(left, 3, wx.EXPAND)
@@ -193,7 +194,7 @@ class PlaceDialog(wx.Dialog):
     def _buttons(self):
         r = bool(self.rev.last); on = not self.running
         self.go.SetLabel('Place the rest again' if r and self.rev.keep else 'Place again' if r else 'Place parts'); self.go.Enable(on); self.halt.Enable(self.running)
-        for b, k in ((self.how, True), (self.tries, True), (self.sides, True), (self.all_b, r), (self.none_b, bool(self.rev.keep)), (self.back_b, len(self.rev.results) > 1), (self.see_b, r), (self.save_b, r)): b.Enable(on and k)
+        for b, k in ((self.how, True), (self.tries, True), (self.sides, True), (self.full, True), (self.all_b, r), (self.none_b, bool(self.rev.keep)), (self.back_b, len(self.rev.results) > 1), (self.see_b, r), (self.save_b, r)): b.Enable(on and k)
         self.Layout()
 
     def _crowd(self): self.pic.show_crowd = self.crowd.GetValue(); self.pic.Refresh()
@@ -225,13 +226,13 @@ class PlaceDialog(wx.Dialog):
 
     def start(self):
         if self.running: return
-        self.running = True; self.stop.clear(); self._buttons(); tries, scratch, both = self.tries.GetValue(), self.how.GetSelection() == 0, self.sides.GetValue()
+        self.running = True; self.stop.clear(); self._buttons(); tries, scratch, both, full = self.tries.GetValue(), self.how.GetSelection() == 0, self.sides.GetValue(), self.full.GetValue()
         run = self._remote if self.cfg.get('use_backend') and not self.engine else self._local
         def work():
             try:
                 self._say('Checking the parts\u2026'); bad = self.rev.check(self.cfg)
                 if (bad or self.rev.unsized()) and not self._decide(bad): raise Stopped()
-                r, err = run(tries, scratch, both), None
+                r, err = run(tries, scratch, both, full), None
             except Stopped: r, err = None, 'Stopped.'
             except Exception as e: r, err = None, str(e) or type(e).__name__
             wx.CallAfter(self._done, r, err)
@@ -274,12 +275,12 @@ class PlaceDialog(wx.Dialog):
         d = wx.MessageDialog(self, '\n\n'.join(text) + '\n\nYour own board is not changed.', 'The parts are not ready', wx.YES_NO | wx.ICON_WARNING)
         d.SetYesNoLabels('Repair and place' if not out else 'Repair, and place without the others' if fix else 'Place without them', 'Stop, I will correct them'); yes = d.ShowModal() == wx.ID_YES; d.Destroy(); return yes
 
-    def _local(self, tries, scratch, both=False):
-        return self.rev.run_here(self.cfg, tries, scratch, threads=max(1, min(16, os.cpu_count() or 1)), log=self._say, cancelled=self.stop.is_set, engine=self.engine, both_sides=both)
+    def _local(self, tries, scratch, both=False, full=0):
+        return self.rev.run_here(self.cfg, tries, scratch, threads=max(1, min(16, os.cpu_count() or 1)), log=self._say, cancelled=self.stop.is_set, engine=self.engine, both_sides=both, full_min=full)
 
-    def _remote(self, tries, scratch, both=False):
+    def _remote(self, tries, scratch, both=False, full=0):
         url, tok = (self.cfg.get('backend_url') or 'http://127.0.0.1:8731').rstrip('/'), self.cfg.get('backend_token', ''); src, keep = self.rev.source()
-        jid = backend_client.submit_place(url, tok, src, dict({'keep': keep, 'scratch': scratch, 'tries': tries, 'seed': self.rev.seeds(tries)[0]}, **({'both_sides': True} if both else {}), **({'fix_parts': True} if self.rev.fix else {}), **({'leave_out': self.rev.leave} if self.rev.leave else {}), **({'sizes': self.rev.sizes} if self.rev.sizes else {})), intent=self.rev.intent); self._say('Placing on the backend: job %s' % jid); seen = ''
+        jid = backend_client.submit_place(url, tok, src, dict({'keep': keep, 'scratch': scratch, 'tries': tries, 'seed': self.rev.seeds(tries)[0]}, **({'both_sides': True} if both else {}), **({'full_min': full} if full else {}), **({'fix_parts': True} if self.rev.fix else {}), **({'leave_out': self.rev.leave} if self.rev.leave else {}), **({'sizes': self.rev.sizes} if self.rev.sizes else {})), intent=self.rev.intent); self._say('Placing on the backend: job %s' % jid); seen = ''
         while True:
             if self.stop.wait(3): backend_client.cancel(url, tok, jid); raise Stopped()
             j = backend_client.get_job(url, tok, jid); tail = j.get('log_tail') or ''
@@ -312,7 +313,7 @@ class PlaceDialog(wx.Dialog):
 
     def ask_save(self):
         r = self.rev.last; n = len(r['faults']); warn = '\n\nIt still has %d placement fault%s.' % (n, '' if n == 1 else 's') if n else ''
-        gone = '\n\nThe tracks and vias that were on the board are not on the new one: the parts they joined have moved.' if any(x['removed_copper'] for x in self.rev.results) else ''
+        gone = '\n\nThe tracks and vias that were on the board are not on the new one: the parts they joined have moved.' if self.rev.results[0]['removed_copper'] else ''
         return wx.MessageBox('Save this placement as %s?\n\nYour own board stays as it is.%s%s' % (os.path.basename(R.placed_path(self.rev.path)), gone, warn), 'Place parts', wx.YES_NO | wx.ICON_QUESTION, self) == wx.YES
 
     def save(self):

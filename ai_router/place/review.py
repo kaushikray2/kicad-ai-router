@@ -89,7 +89,8 @@ def headline(r):
     """The result in one line."""
     n = len(r['moved']); f = len(r['faults']); hard = sum(x['hard'] for x in r['findings']); soft = len(r['findings']) - hard; bits = ['%d part%s placed' % (n, '' if n == 1 else 's'), '%d placement fault%s' % (f, '' if f == 1 else 's') if f else 'no placement faults']
     if hard: bits.append('%d rule%s not met' % (hard, '' if hard == 1 else 's'))
-    if r['open'] is not None: bits.append('the test route completed' if not r['open'] else 'the test route left %d connection%s open' % (r['open'], '' if r['open'] == 1 else 's'))
+    if r.get('full_open') is not None: bits.append('fully routed' if not r['full_open'] else 'routed, %d connection%s still open' % (r['full_open'], '' if r['full_open'] == 1 else 's'))
+    elif r['open'] is not None: bits.append('the test route completed' if not r['open'] else 'the test route left %d connection%s open' % (r['open'], '' if r['open'] == 1 else 's'))
     if soft: bits.append('%d suggestion%s not met' % (soft, '' if soft == 1 else 's'))
     return ' \u00b7 '.join(bits)
 
@@ -161,9 +162,9 @@ class Review:
 
     def round_dir(self): return os.path.join(self.work, 'round%d' % (len(self.results) + 1))
 
-    def run_here(self, cfg, tries, scratch, threads=8, log=print, cancelled=lambda: False, engine=None, both_sides=False):
+    def run_here(self, cfg, tries, scratch, threads=8, log=print, cancelled=lambda: False, engine=None, both_sides=False, full_min=0):
         src, keep = self.source()
-        return flow.place(src, self.intent, cfg, self.round_dir(), seeds=self.seeds(tries), keep=keep, scratch=scratch, threads=threads, engine=engine, log=log, cancelled=cancelled, both_sides=both_sides, fix_parts=self.fix, leave_out=self.leave, sizes=self.sizes)
+        return flow.place(src, self.intent, cfg, self.round_dir(), seeds=self.seeds(tries), keep=keep, scratch=scratch, threads=threads, engine=engine, log=log, cancelled=cancelled, both_sides=both_sides, full=flow.FINALS if full_min else 0, full_s=60 * full_min, fix_parts=self.fix, leave_out=self.leave, sizes=self.sizes)
 
     def seeds(self, tries): n = 100 * len(self.results); return range(n + 1, n + tries + 1)      # a new round tries something new
 

@@ -67,6 +67,7 @@ def check_overrides(overrides, routing):
 # What POST /api/place takes in "options" (Phase 3): the references that
 # stay, a new placement or a better one from where the parts are, how
 # many tries, the number of the first (a new number, a new placement),
+# for how many minutes the best tries are routed fully (0: not at all),
 # whether small parts may go to the other side, and what becomes of parts
 # that fail the parts check: repaired where that can be done, left out by
 # name, given the size of their body, or, without any, no placement.
@@ -78,7 +79,7 @@ def _is_size(v):
 def check_place_options(o):
     """(http status, field, message) for the first problem, or None."""
     for k in o:
-        if k not in ('keep', 'scratch', 'tries', 'seed', 'both_sides', 'fix_parts', 'leave_out', 'sizes'): return (400, 'options.' + k[:64], 'option %r is not allowed; allowed: both_sides, fix_parts, keep, leave_out, scratch, seed, sizes, tries' % k[:64])
+        if k not in ('keep', 'scratch', 'tries', 'seed', 'both_sides', 'fix_parts', 'leave_out', 'sizes', 'full_min'): return (400, 'options.' + k[:64], 'option %r is not allowed; allowed: both_sides, fix_parts, full_min, keep, leave_out, scratch, seed, sizes, tries' % k[:64])
     for k in ('keep', 'leave_out'):
         v = o.get(k, [])
         if not isinstance(v, list) or len(v) > 20000 or not all(isinstance(r, str) and 0 < len(r) <= 100 for r in v):
@@ -92,6 +93,8 @@ def check_place_options(o):
     n = o.get('tries', 1)
     if isinstance(n, bool) or not isinstance(n, int) or not PLACE_TRIES[0] <= n <= PLACE_TRIES[1]:
         return (400, 'options.tries', 'options.tries must be a whole number from %d to %d' % PLACE_TRIES)
+    m = o.get('full_min', 0)
+    if isinstance(m, bool) or not isinstance(m, int) or not 0 <= m <= 1440: return (400, 'options.full_min', 'options.full_min must be a whole number of minutes from 0 (off) to 1440')
     s = o.get('seed', 1)
     if isinstance(s, bool) or not isinstance(s, int) or not 1 <= s <= 1000000: return (400, 'options.seed', 'options.seed must be a whole number from 1 to 1000000')
     return None

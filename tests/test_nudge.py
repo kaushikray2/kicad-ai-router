@@ -16,10 +16,10 @@ MOVES = [{'ref': 'C1', 'dx': 0.4, 'dy': 0.0, 'rot': 0, 'net': 'GND'}, {'ref': 'C
 class Pipe:
     """The parts of a Pipeline that tool_nudge uses, over a made-up router:
     `left` says how many connections stay open once a part has moved."""
-    tool_nudge = pipeline.Pipeline.tool_nudge
+    tool_nudge = pipeline.Pipeline.tool_nudge; _finish_open = pipeline.Pipeline._finish_open
 
     def __init__(self, tmp_path, left, start=1, faults=None, late=99):
-        self.workdir = str(tmp_path); self.current = 'start'; self.last_gate = None; self.left = left; self.start = start; self.faults = faults or {}; self.late = late; self.moved = []; self.routed = []; self.n = 0; self.notes = []
+        self.workdir = str(tmp_path); self.current = 'start'; self.last_gate = None; self.left = left; self.start = start; self.faults = faults or {}; self.late = late; self.moved = []; self.routed = []; self.n = 0; self.notes = []; self.split = []; self.easy = (); self.legs = []
 
     def deadline_passed(self): return self.n >= self.late
     def _out(self, tag): self.n += 1; return os.path.join(self.workdir, '%s-%d.kicad_pcb' % (tag, self.n))
@@ -36,7 +36,11 @@ class Pipe:
 
     def tool_gate(self, *a):
         ref = getattr(self, 'names', {}).get(self.current); open_ = self.start if ref is None else self.left[ref] + (0 if self.current in self.routed else 1)
-        self.last_gate = {'unconnected_total': open_, 'copper_violations': self.faults.get(ref, 0), 'split_signal_nets': [], 'split_pour_nets': [], 'splits': {}, 'net_splits': {}, 'board': self.current}; return self.last_gate
+        self.last_gate = {'unconnected_total': open_, 'copper_violations': self.faults.get(ref, 0), 'split_signal_nets': [], 'split_pour_nets': [], 'split_nets': self.split, 'pour_nets': ['GND'], 'pour_items': 1, 'splits': {}, 'net_splits': {}, 'board': self.current}; return self.last_gate
+
+    def tool_finish_leg(self, net): self.legs.append(net); self.left[self.names[self.current]] -= net in self.easy
+
+    def tool_stitch(self): self.legs.append('stitch')
 
     def tool_engine_repair(self, focused=False): assert focused; self.routed.append(self.current)
 
@@ -51,6 +55,13 @@ def test_a_move_stands_only_when_fewer_connections_are_open(tmp_path, monkeypatc
     p = Pipe(tmp_path, {'C1': 0}, start=0); assert p.tool_nudge({'C1'})['tried'] == 0
     p = Pipe(tmp_path, {'C1': 1, 'C2': 0}, late=1); r = p.tool_nudge({'C1'}); assert r['tried'] == 1 and p.current == 'start'                             # out of time: the board as it was
     p = Pipe(tmp_path, {'C1': 1, 'C2': 0}); assert p.tool_nudge({'C1'}, tries=1)['tried'] == 1
+
+
+def test_what_the_engine_leaves_beside_a_moved_part_goes_to_the_finishers(tmp_path, monkeypatch):
+    monkeypatch.setattr(pipeline, '_keep_step', lambda after, before: True)
+    p = Pipe(tmp_path, {'C1': 1}); p.split = ['GND', 'SIG']; p.easy = ('SIG',); r = p.tool_nudge({'C1'}, tries=1); assert r['open'] == 0 and p.legs == ['SIG', 'GND']      # signals first; nothing left for the stitching
+    p = Pipe(tmp_path, {'C1': 1}); p.split = ['GND']; p.tool_nudge({'C1'}, tries=1); assert p.legs == ['GND', 'stitch'] and p.current == 'start'
+    p = Pipe(tmp_path, {'C1': 3}); p.split = ['SIG']; p.tool_nudge({'C1'}, tries=1); assert p.legs == []                                                                    # worse than before: not worth the time
 
 
 def test_the_flow_moves_parts_only_on_a_nearly_finished_board(tmp_path, monkeypatch):

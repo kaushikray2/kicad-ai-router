@@ -187,10 +187,10 @@ def test_the_best_few_are_routed_fully_until_one_is_complete(placed, monkeypatch
     def full(board, cfg, until, log, movable):
         asked.append(x(board))
         if done[asked[-1]] is None: raise RuntimeError('no engine')
-        return {'full_open': done[asked[-1]], 'full_copper': 0, 'routed': board}
+        t = open(board, encoding='utf-8').read(); o = board + '.routed'; open(o, 'w', encoding='utf-8').write(t.rstrip()[:-1] + '(segment (start 1 1) (end 2 1) (width 0.2) (layer "F.Cu") (net 1)))'); return {'full_open': done[asked[-1]], 'full_copper': 0, 'routed': o}
     monkeypatch.setattr(flow, 'route_fully', full); tries = (1, 2, 3, 4)
-    r = run(seeds=tries); assert not asked and r['seed'] == 2 and r['full_open'] is None                                        # only when asked for
-    r = run(seeds=tries, full=4); assert asked == [22, 21, 23] and (r['seed'], r['full_open']) == (3, 0) and r['routed']         # the best first, and no more after the first complete one
+    r = run(seeds=tries); assert not asked and r['seed'] == 2 and r['full_open'] is None and 'test route' in review.headline(r) and not kicad_text.Board(open(r['placed'], encoding='utf-8').read()).tracks()                                        # only when asked for
+    r = run(seeds=tries, full=4); assert asked == [22, 21, 23] and (r['seed'], r['full_open']) == (3, 0) and kicad_text.Board(open(r['placed'], encoding='utf-8').read()).tracks() and 'fully routed' in review.headline(r)         # the best first, and no more after the first complete one
     assert [c.get('full_open') for c in r['candidates']] == [1, 2, 0, None]
     asked.clear(); r = run(seeds=tries, full=2); assert asked == [22, 21] and (r['seed'], r['full_open']) == (1, 1)               # none complete: the one with the fewest open
     done[22] = None; asked.clear(); r = run(seeds=tries, full=2); assert r['seed'] == 1 and 'no engine' in ' '.join(r['errors'])  # one that fails costs nothing

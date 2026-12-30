@@ -4394,6 +4394,17 @@ class Pipeline:
             r = self._worker('nudge_move', '--spec', spec, '--board', out, '--out', out)
             if r.get('status') != 'moved': raise PipelineError('%s could not be moved: %s' % (m['ref'], r.get('detail') or r.get('status')))
 
+    def _finish_open(self, g, before):
+        # What the engine left open next to a moved part, unless the move
+        # made things worse: the signals one by one, then the ground.
+        if not 0 < (g.get('unconnected_total') or 0) <= before['unconnected_total']: return g
+        pour = set(g.get('pour_nets') or [])
+        for net in sorted(g.get('split_nets') or [], key=lambda n: (n in pour, n)):
+            if self.deadline_passed(): return g
+            self.tool_finish_leg(net); g = self.tool_gate()
+        if g.get('unconnected_total') and g.get('pour_items') and not self.deadline_passed(): self.tool_stitch(); g = self.tool_gate()
+        return g
+
     def tool_nudge(self, movable, tries=NUDGE_TRIES, budget_s=NUDGE_S):
         # The last few connections of an automatic placement: a small
         # part beside the open end is moved or turned a little (nudge.py),
@@ -4415,7 +4426,7 @@ class Pipeline:
                 n += 1; prev = self.current; outp = self._out('nudged')
                 if ask('nudge_move', m, '--board', prev, '--out', outp).get('status') != 'moved' or not os.path.exists(outp): continue
                 self._sidecars(outp); self.current = outp; self.last_gate = None; g = self.tool_gate()
-                if g.get('unconnected_total') and not self.deadline_passed(): self.tool_engine_repair(focused=True); g = self.tool_gate()
+                if g.get('unconnected_total') and not self.deadline_passed(): self.tool_engine_repair(focused=True); g = self._finish_open(self.tool_gate(), before)
                 better = g.get('unconnected_total') is not None and g['unconnected_total'] < before['unconnected_total'] and _keep_step(g, before)
                 self._record('nudge', dict(m, status='accepted' if better else 'reverted', key_before=_accept_key(before), key_after=_accept_key(g)))
                 self.log('nudge %s by %g, %g mm, %d degrees: %s, open connections %s -> %s' % (m['ref'], m['dx'], m['dy'], m['rot'], 'kept' if better else 'undone', before.get('unconnected_total'), g.get('unconnected_total')))

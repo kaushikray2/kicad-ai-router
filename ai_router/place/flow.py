@@ -190,7 +190,8 @@ def place(board_path, intent, cfg, work, seeds=range(1, TRIES + 1), keep=(), scr
     `both_sides`: small parts may move to the other side of the board.
     `full`: when the winner's test route leaves connections open, so many of
     the best are routed by AUTO itself, within `full_s` seconds in all (0: no
-    limit), up to the first that comes out complete.
+    limit), up to the first that comes out complete; the result then has its
+    tracks.
     Parts that fail the parts check are not placed: `fix_parts` repairs
     those that can be, on the new board; those in `leave_out` stay where
     they are; `sizes` gives the body of parts whose footprint does not show
@@ -254,7 +255,7 @@ def place(board_path, intent, cfg, work, seeds=range(1, TRIES + 1), keep=(), scr
             r['full_s'] = round(time.time() - t1); ways.append(r); log('try %d: %s connections open after the full route' % (r['seed'], r['full_open']))
             if r['full_open'] == 0: break
         if ways: w = min(ways, key=lambda r: r['full_open'])
-    with open(w['board'], encoding='utf-8', newline='') as f: placed = precheck.hold(f.read(), leave_out, on=False)
+    with open(w.get('routed') or w['board'], encoding='utf-8', newline='') as f: placed = precheck.hold(f.read(), leave_out, on=False)
     final = os.path.join(work, 'placed.kicad_pcb'); _write(final, placed)
     for s, e in side: shutil.copyfile(s, os.path.join(work, 'placed' + e))
     out = {'version': 1, 'placed': final, 'seed': w['seed'], 'legal': w['legal'], 'faults': w['faults'], 'findings': w['findings'], 'open': w['open'], 'full_open': w.get('full_open'), 'routed': w.get('routed'), 'nudged': w.get('nudged') or [], 'vias': w['vias'], 'length_mm': w['length_mm'],

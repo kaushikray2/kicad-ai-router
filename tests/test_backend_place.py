@@ -36,7 +36,7 @@ def test_a_placement_job_is_queued_as_its_own_kind(srv):
     assert not post({'board_b64': b64('board-p1'), 'intent_b64': b64('{}')}, path='/api/runs')[1]['duplicate'], 'a route of the same board is another job'
 
 
-@pytest.mark.parametrize('o,field', [({'mode': 'llm'}, 'options.mode'), ({'keep': 'U1'}, 'options.keep'), ({'sizes': [1]}, 'options.sizes'), ({'sizes': {'U1': [1]}}, 'options.sizes'), ({'sizes': {'U1': [0, 5]}}, 'options.sizes'), ({'sizes': {'U1': [5, '5']}}, 'options.sizes'), ({'sizes': {'U1': [5, 5, 0, 2000]}}, 'options.sizes'), ({'keep': [1]}, 'options.keep'), ({'scratch': 1}, 'options.scratch'), ({'tries': 0}, 'options.tries'), ({'tries': 25}, 'options.tries'), ({'both_sides': 1}, 'options.both_sides'), ({'tries': True}, 'options.tries'), ({'seed': 0}, 'options.seed'), ({'seed': '1'}, 'options.seed')])
+@pytest.mark.parametrize('o,field', [({'mode': 'llm'}, 'options.mode'), ({'full_min': -1}, 'options.full_min'), ({'full_min': True}, 'options.full_min'), ({'full_min': 1441}, 'options.full_min'), ({'keep': 'U1'}, 'options.keep'), ({'sizes': [1]}, 'options.sizes'), ({'sizes': {'U1': [1]}}, 'options.sizes'), ({'sizes': {'U1': [0, 5]}}, 'options.sizes'), ({'sizes': {'U1': [5, '5']}}, 'options.sizes'), ({'sizes': {'U1': [5, 5, 0, 2000]}}, 'options.sizes'), ({'keep': [1]}, 'options.keep'), ({'scratch': 1}, 'options.scratch'), ({'tries': 0}, 'options.tries'), ({'tries': 25}, 'options.tries'), ({'both_sides': 1}, 'options.both_sides'), ({'tries': True}, 'options.tries'), ({'seed': 0}, 'options.seed'), ({'seed': '1'}, 'options.seed')])
 def test_options_outside_the_list_are_refused(srv, o, field):
     code, d = post({'board_b64': b64('x'), 'options': o}); assert code == 400 and d['field'] == field
 
@@ -64,6 +64,10 @@ def test_the_runner_places_and_leaves_the_usual_files(tmp_path, monkeypatch):
     r = json.loads((j / 'place.json').read_text(encoding='utf-8')); assert {a['ref'] for a in r['spec']['anchors']} == {'U1', 'R1'} and r['placed'] == 'result.kicad_pcb' and r['headline'] and isinstance(r['rows'], list)
     assert (j / 'result.kicad_pcb').is_file() and (j / 'result.kicad_pro').is_file()
     run_job.run_place({'placer_path': exe}, str(j), {'tries': 2, 'seed': 11}, rec.update); assert rec['placement']['seed'] in (11, 12)
+    got = {}; from ai_router.place import flow; monkeypatch.setattr(flow, 'place', lambda *a, **k: got.update(k) or (_ for _ in ()).throw(KeyError('seen')))
+    for o, want in (({}, (0, 0)), ({'full_min': 90}, (flow.FINALS, 5400))):
+        with pytest.raises(KeyError): run_job.run_place({}, str(j), o, rec.update)
+        assert (got['full'], got['full_s']) == want
     with pytest.raises(RuntimeError, match='options.tries'): run_job.run_place({}, str(j), {'tries': 99}, rec.update)
 
 

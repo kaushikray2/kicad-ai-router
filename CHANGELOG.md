@@ -128,8 +128,18 @@ on two boards. Record: `docs/programme-plan.md`, Phase 3.
 - "Use both sides" (off by default): small parts may change side. The
   review suggests it when parts do not fit, or only just fit and the test
   route left connections open.
+- Where every try has placement faults, up to a quarter more of them no
+  longer outweighs an open connection when the best try is picked.
+- "Full routing, minutes" (off by default): where the test routes leave
+  connections open, the best tries are routed by AUTO itself until one is
+  complete, and the new board has its tracks. On a board with four or fewer
+  connections left, small parts beside them are moved a little (`nudge.py`),
+  and a move is kept only when it connects more without a new fault.
+- A pin in an area where no tracks are allowed, as around an antenna, is
+  reported: nothing can connect it. The placer no longer puts one there
+  (TraceMaker 0f35efb).
 - Backend: job kind `place` with the options `keep`, `scratch`,
-  `both_sides`, `tries`, `seed`, `fix_parts`, `leave_out` and `sizes`; report at `GET /api/runs/<id>/place` and on the job page.
+  `both_sides`, `tries`, `full_min`, `seed`, `fix_parts`, `leave_out` and `sizes`; report at `GET /api/runs/<id>/place` and on the job page.
 
 ## v1.13.0 -- 2026-12-27
 

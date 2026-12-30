@@ -201,7 +201,7 @@ def run_place(cfg, jd, options, write_status):
         with open(ip, encoding='utf-8') as f: intent = intent_file.validate(json.load(f))
     first = options.get('seed', 1)
     r = flow.place(os.path.join(jd, 'input.kicad_pcb'), intent, cfg, os.path.join(jd, 'place'), seeds=range(first, first + options.get('tries', flow.TRIES)), keep=options.get('keep') or (),
-                   scratch=options.get('scratch', True), both_sides=options.get('both_sides', False), fix_parts=options.get('fix_parts', False), leave_out=options.get('leave_out') or (), sizes=options.get('sizes') or {}, threads=max(1, min(16, os.cpu_count() or 1)), log=lambda m: print('[job] ' + str(m), flush=True))
+                   scratch=options.get('scratch', True), both_sides=options.get('both_sides', False), fix_parts=options.get('fix_parts', False), leave_out=options.get('leave_out') or (), sizes=options.get('sizes') or {}, full=flow.FINALS if options.get('full_min') else 0, full_s=60 * options.get('full_min', 0), threads=max(1, min(16, os.cpu_count() or 1)), log=lambda m: print('[job] ' + str(m), flush=True))
     _atomic_copy(r['placed'], os.path.join(jd, 'result.kicad_pcb')); r['placed'] = 'result.kicad_pcb'; r.update(headline=review.headline(r), rows=review.rows(r))
     for ext in ('.kicad_pro', '.kicad_dru'):
         s = os.path.join(jd, 'input' + ext)
@@ -209,7 +209,7 @@ def run_place(cfg, jd, options, write_status):
     tmp = os.path.join(jd, 'place.json.tmp')
     with open(tmp, 'w', encoding='utf-8') as f: json.dump(r, f, indent=1)
     os.replace(tmp, os.path.join(jd, 'place.json'))
-    write_status(status='done', placement={'faults': len(r['faults']), 'missed': len(r['findings']), 'open_after_test_route': r['open'], 'moved': len(r['moved']), 'seed': r['seed'], 'tries': len(r['candidates']), 'seconds': r['seconds']})
+    write_status(status='done', placement={'faults': len(r['faults']), 'missed': len(r['findings']), 'open_after_test_route': r['open'], 'open_after_full_route': r.get('full_open'), 'moved': len(r['moved']), 'seed': r['seed'], 'tries': len(r['candidates']), 'seconds': r['seconds']})
 
 def main():
     ap = argparse.ArgumentParser()
