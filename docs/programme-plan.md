@@ -311,6 +311,20 @@ The boards that were not completed (open connections in the final board):
 2. **All 59 faults of `MS71_RTK1010Board__0` are parts inside the courtyard of one module, `XA1`,** which covers most of the board. The hand layout has 20 faults by the same check. The board was completed.
 3. These 20 boards are now used up for a verdict.
 
+**After the verdict, and not part of it (2026-12-30):** moving parts, run by itself on our five unfinished boards (up to 40 minutes each, limit raised from 4 to 6 open connections for the last two; ML350 `nudge/new-<board>.log`, plugin cd1976a).
+
+| Board | Open before, after | Move kept | Time |
+|---|---|---|---|
+| `ezod` | 2, 0 (copper findings 4, 1; no placement fault) | C12 by 1.3 mm | 352 s |
+| `walclu` | 3, 2 | R3 by 1.3 mm | 2,410 s |
+| `xtreme8000` | 6, 5 | C8 by 0.4 mm | 2,519 s |
+| `mengxyz` | 2, 2 (17 tried) | none | 1,906 s |
+| `LStranc` | 5, 5 (5 tried) | none | 2,894 s |
+
+With it `ezod` would have been the 16th complete board: still one short of 17.
+
+What is left open there is mostly at the pins of one fine-pitch chip per board. On `mengxyz` the router proved that pin U1.7 has no way out as placed: its neighbour pins and the parts C2 and R1 shut it in. No step of the placement flow looks for that; `gate.shut_in` only knows areas without tracks. `LStranc` stays open at the same five pins of U4 with the hand layout, where the board breaks its own clearance rule already (22 findings in both arms), so probably no placement completes it.
+
 If 1 to 4 do not reach 15 of 22, stop and report which boards miss and why; another placement method is then the owner's decision.
 
 **Left to do:** an engine release whose placer takes `--constraints` (TraceMaker branch `t3-close-gaps`), then merge. Until then a backend answers 409 to `/api/place`.
