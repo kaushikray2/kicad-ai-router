@@ -184,15 +184,16 @@ def test_the_best_few_are_routed_fully_until_one_is_complete(placed, monkeypatch
     _b, run = placed; asked = []; open_ = {21: 3, 22: 2, 23: 4, 24: 9}; done = {22: 2, 21: 1, 23: 0, 24: 0}; x = lambda p: int(kicad_text.Board(open(p, encoding='utf-8').read()).by_ref()['C2']['x']); at = []
     def probe(board, *a): at.append(x(board)); return {'vias': 1, 'length_mm': 1.0}
     monkeypatch.setattr(gate, 'probe', probe); monkeypatch.setattr(gate, 'drc', lambda board, out, cli=None, **k: {'violations': [], 'unconnected_items': [{}] * (open_[at[-1]] if 'probe' in out else 0)})
-    def full(board, cfg, until, log, movable):
+    def full(board, cfg, until, log):
         asked.append(x(board))
         if done[asked[-1]] is None: raise RuntimeError('no engine')
         t = open(board, encoding='utf-8').read(); o = board + '.routed'; open(o, 'w', encoding='utf-8').write(t.rstrip()[:-1] + '(segment (start 1 1) (end 2 1) (width 0.2) (layer "F.Cu") (net 1)))'); return {'full_open': done[asked[-1]], 'full_copper': 0, 'routed': o}
+    monkeypatch.setattr(flow, 'nudge', lambda r, *a: nudged.append((r['seed'], r['full_open'])) or {}); nudged = []
     monkeypatch.setattr(flow, 'route_fully', full); tries = (1, 2, 3, 4)
     r = run(seeds=tries); assert not asked and r['seed'] == 2 and r['full_open'] is None and 'test route' in review.headline(r) and not kicad_text.Board(open(r['placed'], encoding='utf-8').read()).tracks()                                        # only when asked for
     r = run(seeds=tries, full=4); assert asked == [22, 21, 23] and (r['seed'], r['full_open']) == (3, 0) and kicad_text.Board(open(r['placed'], encoding='utf-8').read()).tracks() and 'fully routed' in review.headline(r)         # the best first, and no more after the first complete one
-    assert [c.get('full_open') for c in r['candidates']] == [1, 2, 0, None]
-    asked.clear(); r = run(seeds=tries, full=2); assert asked == [22, 21] and (r['seed'], r['full_open']) == (1, 1)               # none complete: the one with the fewest open
+    assert [c.get('full_open') for c in r['candidates']] == [1, 2, 0, None] and not nudged
+    asked.clear(); r = run(seeds=tries, full=2); assert asked == [22, 21] and (r['seed'], r['full_open']) == (1, 1) and nudged == [(1, 1)]               # none complete: the one with the fewest open
     done[22] = None; asked.clear(); r = run(seeds=tries, full=2); assert r['seed'] == 1 and 'no engine' in ' '.join(r['errors'])  # one that fails costs nothing
     open_[22] = 0; asked.clear(); r = run(seeds=tries, full=4); assert not asked and r['seed'] == 2                              # the test route was complete: nothing to find out
 
@@ -201,8 +202,8 @@ def test_a_full_route_is_auto_itself_on_a_copy(tmp_path, monkeypatch):
     from ai_router import orchestrator, pipeline
     b = tmp_path / 'placed.kicad_pcb'; b.write_text(FULL, encoding='utf-8'); (tmp_path / 'placed.kicad_pro').write_text('{}'); got = {}
     monkeypatch.setattr(pipeline, 'Pipeline', lambda cfg, board, log: got.update(cfg=cfg, board=board) or 'pipe')
-    monkeypatch.setattr(orchestrator, 'run_auto', lambda cfg, pipe, log: {'final_board': 'f', 'gate': {'unconnected_total': 1, 'copper_violations': 7}})
-    assert flow.route_fully(str(b), {'mode': 'llm', 'route_open_only': True}, 99.) == {'full_open': 1, 'full_copper': 7, 'routed': 'f'}
+    monkeypatch.setattr(orchestrator, 'run_auto', lambda cfg, pipe, log: {'final_board': 'f', 'no_tracks_on': 'In1.Cu', 'gate': {'unconnected_total': 1, 'copper_violations': 7}})
+    assert flow.route_fully(str(b), {'mode': 'llm', 'route_open_only': True}, 99.) == {'full_open': 1, 'full_copper': 7, 'routed': 'f', 'law': 'In1.Cu'}
     assert got['cfg'] == {'mode': 'auto', 'strip_existing': True, 'route_open_only': False, 'deadline_epoch': 99.} and got['board'] != str(b) and os.path.isfile(got['board'][:-3] + 'pro') and b.read_text(encoding='utf-8') == FULL
     monkeypatch.setattr(orchestrator, 'run_auto', lambda *a: {'final_board': 'f', 'gate': {}})
     with pytest.raises(RuntimeError): flow.route_fully(str(b), {})

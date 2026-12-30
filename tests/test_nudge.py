@@ -6,7 +6,7 @@ import os, sys, types
 import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from ai_router import kicad_text, orchestrator, pipeline
+from ai_router import kicad_text, pipeline
 from ai_router.place import flow, gate, review
 from place_samples import FULL
 
@@ -41,6 +41,7 @@ class Pipe:
     def tool_finish_leg(self, net): self.legs.append(net); self.left[self.names[self.current]] -= net in self.easy
 
     def tool_stitch(self): self.legs.append('stitch')
+    def tool_heal(self): self.legs.append('heal')
 
     def tool_engine_repair(self, focused=False): assert focused; self.routed.append(self.current)
 
@@ -60,22 +61,22 @@ def test_a_move_stands_only_when_fewer_connections_are_open(tmp_path, monkeypatc
 def test_what_the_engine_leaves_beside_a_moved_part_goes_to_the_finishers(tmp_path, monkeypatch):
     monkeypatch.setattr(pipeline, '_keep_step', lambda after, before: True)
     p = Pipe(tmp_path, {'C1': 1}); p.split = ['GND', 'SIG']; p.easy = ('SIG',); r = p.tool_nudge({'C1'}, tries=1); assert r['open'] == 0 and p.legs == ['SIG', 'GND']      # signals first; nothing left for the stitching
-    p = Pipe(tmp_path, {'C1': 1}); p.split = ['GND']; p.tool_nudge({'C1'}, tries=1); assert p.legs == ['GND', 'stitch'] and p.current == 'start'
+    p = Pipe(tmp_path, {'C1': 1}); p.split = ['GND']; p.tool_nudge({'C1'}, tries=1); assert p.legs == ['GND', 'stitch', 'heal'] and p.current == 'start'
     p = Pipe(tmp_path, {'C1': 3}); p.split = ['SIG']; p.tool_nudge({'C1'}, tries=1); assert p.legs == []                                                                    # worse than before: not worth the time
 
 
 def test_the_flow_moves_parts_only_on_a_nearly_finished_board(tmp_path, monkeypatch):
-    b = tmp_path / 'placed.kicad_pcb'; b.write_text(FULL, encoding='utf-8'); (tmp_path / 'placed.kicad_pro').write_text('{}'); open_ = [2]; made = []; asked = []
+    b = tmp_path / 'placed.kicad_pcb'; b.write_text(FULL, encoding='utf-8'); (tmp_path / 'placed.kicad_pro').write_text('{}'); made = []; asked = []; got = {'moves': MOVES[1:2], 'open': 0, 'copper': 3, 'routed': 'g'}
     class P:
         def __init__(self, cfg, board, log): made.append(cfg)
-        def nudge_final(self, final, movable): asked.append((final, movable)); return {'moves': MOVES[1:2], 'open': 0, 'copper': 3, 'routed': 'g'}
+        def nudge_final(self, final, movable): asked.append((final, movable)); return got
         def move_parts(self, board, out, moves): assert board == str(b) and moves == MOVES[1:2]; open(out, 'w').close()
     monkeypatch.setattr(pipeline, 'Pipeline', P); monkeypatch.setattr(flow.time, 'sleep', lambda s: None)
-    monkeypatch.setattr(orchestrator, 'run_auto', lambda cfg, pipe, log: {'final_board': 'f', 'no_tracks_on': 'In1.Cu,In2.Cu', 'gate': {'unconnected_total': open_[0], 'copper_violations': 7}})
-    r = flow.route_fully(str(b), {}, movable=['C2']); assert (r['full_open'], r['full_copper'], r['routed'], r['nudged']) == (0, 3, 'g', MOVES[1:2]) and asked == [('f', ['C2'])]
-    assert r['board'] != str(b) and os.path.isfile(r['board'][:-3] + 'pro') and made[-1]['no_tracks_on'] == 'In1.Cu,In2.Cu'                                # the layers the winning variant kept free stay free
-    for n, mv in ((0, ['C2']), (pipeline.NUDGE_OPEN + 1, ['C2']), (2, [])):
-        open_[0] = n; r = flow.route_fully(str(b), {}, movable=mv); assert len(asked) == 1 and 'board' not in r and r['routed'] == 'f'
+    r = {'board': str(b), 'movable': ['C2'], 'full_open': 2, 'routed': 'f', 'law': 'In1.Cu,In2.Cu'}; n = flow.nudge(r, {}, 99.)
+    assert (n['full_open'], n['full_copper'], n['routed'], n['nudged']) == (0, 3, 'g', MOVES[1:2]) and asked == [('f', ['C2'])]
+    assert n['board'] != str(b) and os.path.isfile(n['board'][:-3] + 'pro') and made[-1]['no_tracks_on'] == 'In1.Cu,In2.Cu' and made[-1]['deadline_epoch'] == 99.      # the layers the routed board kept free stay free
+    for k, v in (('full_open', 0), ('full_open', pipeline.NUDGE_OPEN + 1), ('movable', [])): assert flow.nudge(dict(r, **{k: v}), {}) == {} and len(asked) == 1
+    got['open'] = 2; assert flow.nudge(r, {}) == {}
 
 
 def _area(layers='"F.Cu" "B.Cu"', tracks='not_allowed', pour='not_allowed', box=(0, 0, 100, 100)):

@@ -4402,7 +4402,8 @@ class Pipeline:
         for net in sorted(g.get('split_nets') or [], key=lambda n: (n in pour, n)):
             if self.deadline_passed(): return g
             self.tool_finish_leg(net); g = self.tool_gate()
-        if g.get('unconnected_total') and g.get('pour_items') and not self.deadline_passed(): self.tool_stitch(); g = self.tool_gate()
+        for step in (self.tool_stitch, self.tool_heal):
+            if g.get('unconnected_total') and g.get('pour_items') and not self.deadline_passed(): step(); g = self.tool_gate()
         return g
 
     def tool_nudge(self, movable, tries=NUDGE_TRIES, budget_s=NUDGE_S):

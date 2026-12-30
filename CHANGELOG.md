@@ -132,8 +132,9 @@ on two boards. Record: `docs/programme-plan.md`, Phase 3.
   longer outweighs an open connection when the best try is picked.
 - "Full routing, minutes" (off by default): where the test routes leave
   connections open, the best tries are routed by AUTO itself until one is
-  complete, and the new board has its tracks. On a board with four or fewer
-  connections left, small parts beside them are moved a little (`nudge.py`),
+  complete, and the new board has its tracks. If none is and
+  the best has four or fewer connections left, small parts beside them are
+  moved a little (`nudge.py`),
   and a move is kept only when it connects more without a new fault.
 - A pin in an area where no tracks are allowed, as around an antenna, is
   reported: nothing can connect it. The placer no longer puts one there

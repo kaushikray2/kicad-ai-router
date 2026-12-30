@@ -158,30 +158,41 @@ def arrangement(seed, kept):
     rnd, i = divmod(seed - 1, 100); return 0 if not i else i + (0 if kept else 23 * rnd)
 
 
-def route_fully(board, cfg, until=None, log=print, movable=()):
-    """AUTO on a copy of a placed board: {full_open, full_copper, routed}.
-    `until`: when to stop and count the best so far (epoch seconds).
-    Where only a few connections stay open, small ones of the `movable` parts
-    beside them are moved a little; then also `board`, the placement with
-    those moves, and `nudged`, what they were."""
+def _full_board(board): return os.path.join(os.path.dirname(board), 'full', 'board.kicad_pcb')
+
+
+def route_fully(board, cfg, until=None, log=print):
+    """AUTO on a copy of a placed board: {full_open, full_copper, routed, law}.
+    `until`: when to stop and count the best so far (epoch seconds)."""
     from .. import orchestrator
-    d = os.path.join(os.path.dirname(board), 'full'); os.makedirs(d, exist_ok=True); b = os.path.join(d, 'board.kicad_pcb'); shutil.copyfile(board, b)
-    for e in ('.kicad_pro', '.kicad_dru'):
-        s = os.path.splitext(board)[0] + e
-        if os.path.isfile(s): shutil.copyfile(s, os.path.splitext(b)[0] + e)
+    b = _full_board(board); os.makedirs(os.path.dirname(b), exist_ok=True); shutil.copyfile(board, b); _sidecars(board, b)
     c = dict(cfg or {}, mode='auto', strip_existing=True, route_open_only=False)
     if until: c['deadline_epoch'] = until
     r = orchestrator.run_auto(c, pipeline.Pipeline(c, b, log), log); g = r.get('gate') or {}
     if g.get('unconnected_total') is None: raise RuntimeError('the full route came to no result')
-    out = {'full_open': g['unconnected_total'], 'full_copper': g.get('copper_violations'), 'routed': r['final_board']}
-    if not movable or not 0 < out['full_open'] <= pipeline.NUDGE_OPEN: return out
+    return {'full_open': g['unconnected_total'], 'full_copper': g.get('copper_violations'), 'routed': r['final_board'], 'law': r.get('no_tracks_on')}
+
+
+def nudge(r, cfg, until=None, log=print):
+    """Small movable parts beside the last open connections of a routed try
+    are moved a little (Pipeline.tool_nudge).  What route_fully() found, for
+    the better board, with `board`, the placement with those moves, and
+    `nudged`, what they were; {} when nothing helped."""
+    if not r['movable'] or not 0 < r['full_open'] <= pipeline.NUDGE_OPEN: return {}
+    c = dict(cfg or {}, mode='auto', strip_existing=True, route_open_only=False)
+    if until: c['deadline_epoch'] = until
+    if r.get('law'): c['no_tracks_on'] = r['law']  # the layers the routed board kept free
     time.sleep(1.1)                               # a working folder of its own
-    p = pipeline.Pipeline(dict(c, no_tracks_on=r.get('no_tracks_on') or c.get('no_tracks_on')), b, log); done = p.nudge_final(r['final_board'], movable)
-    if done['moves']:
-        out.update(full_open=done['open'], full_copper=done['copper'], routed=done['routed'], nudged=done['moves'], board=os.path.join(os.path.dirname(board), 'nudged.kicad_pcb')); p.move_parts(board, out['board'], done['moves'])
-        for e in ('.kicad_pro', '.kicad_dru'):
-            if os.path.isfile(os.path.splitext(board)[0] + e): shutil.copyfile(os.path.splitext(board)[0] + e, os.path.splitext(out['board'])[0] + e)
-    return out
+    p = pipeline.Pipeline(c, _full_board(r['board']), log); n = p.nudge_final(r['routed'], r['movable'])
+    if not n['moves'] or n['open'] is None or n['open'] >= r['full_open']: return {}
+    b = os.path.join(os.path.dirname(r['board']), 'nudged.kicad_pcb'); p.move_parts(r['board'], b, n['moves']); _sidecars(r['board'], b)
+    return {'full_open': n['open'], 'full_copper': n['copper'], 'routed': n['routed'], 'nudged': n['moves'], 'board': b}
+
+
+def _sidecars(src, dst):
+    for e in ('.kicad_pro', '.kicad_dru'):
+        s = os.path.splitext(src)[0] + e
+        if os.path.isfile(s): shutil.copyfile(s, os.path.splitext(dst)[0] + e)
 
 
 def place(board_path, intent, cfg, work, seeds=range(1, TRIES + 1), keep=(), scratch=True, route=True, probe_s=300, threads=8, effort=None, engine=None, log=print, cancelled=lambda: False, both_sides=False, finals=FINALS, quick_s=QUICK_S, full=0, full_s=0, fix_parts=False, leave_out=(), sizes=None):
@@ -247,14 +258,16 @@ def place(board_path, intent, cfg, work, seeds=range(1, TRIES + 1), keep=(), scr
         for r in ranked[:full]:
             if cancelled() or (until and time.time() >= until): break
             t1 = time.time(); log('try %d: routing it fully' % r['seed'])
-            try:
-                n = route_fully(r['board'], cfg, until, log, r['movable'])
-                if n.get('nudged'): n.update({k: v for k, v in gate.judge(n['board'], spec, os.path.dirname(n['board']), cfg, movable=set(r['movable']) or None, route=False, lib=lib).items() if k in ('faults', 'findings')})
-                r.update(n)
+            try: r.update(route_fully(r['board'], cfg, until, log))
             except (RuntimeError, OSError, ValueError, pipeline.PipelineError) as e: errors.append('try %d, full route: %s' % (r['seed'], e)); log(errors[-1]); continue
             r['full_s'] = round(time.time() - t1); ways.append(r); log('try %d: %s connections open after the full route' % (r['seed'], r['full_open']))
             if r['full_open'] == 0: break
         if ways: w = min(ways, key=lambda r: r['full_open'])
+        if ways and w['full_open'] and not cancelled() and not (until and time.time() >= until):
+            try:
+                n = nudge(w, cfg, until, log)
+                if n: n.update({k: v for k, v in gate.judge(n['board'], spec, os.path.dirname(n['board']), cfg, movable=set(w['movable']) or None, route=False, lib=lib).items() if k in ('faults', 'findings')}); w.update(n)
+            except (RuntimeError, OSError, ValueError, pipeline.PipelineError) as e: errors.append('try %d, moving parts: %s' % (w['seed'], e)); log(errors[-1])
     with open(w.get('routed') or w['board'], encoding='utf-8', newline='') as f: placed = precheck.hold(f.read(), leave_out, on=False)
     final = os.path.join(work, 'placed.kicad_pcb'); _write(final, placed)
     for s, e in side: shutil.copyfile(s, os.path.join(work, 'placed' + e))
