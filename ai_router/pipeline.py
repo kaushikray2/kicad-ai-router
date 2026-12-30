@@ -4425,9 +4425,17 @@ class Pipeline:
                 if n >= tries or time.time() - t0 > budget_s: break
                 if self.deadline_passed(): break
                 n += 1; prev = self.current; outp = self._out('nudged')
-                if ask('nudge_move', m, '--board', prev, '--out', outp).get('status') != 'moved' or not os.path.exists(outp): continue
+                r = ask('nudge_move', m, '--board', prev, '--out', outp)
+                if r.get('status') != 'moved' or not os.path.exists(outp): continue
                 self._sidecars(outp); self.current = outp; self.last_gate = None; g = self.tool_gate()
                 if g.get('unconnected_total') and not self.deadline_passed(): self.tool_engine_repair(focused=True); g = self._finish_open(self.tool_gate(), before)
+                if g.get('unconnected_total') is not None and g['unconnected_total'] < before['unconnected_total'] and r.get('nets'):
+                    # the old route may have left a loose end, which counts as a fault
+                    kept = self.current; outp = self._out('trimmed')
+                    if ask('nudge_trim', {'nets': r['nets']}, '--board', kept, '--out', outp).get('trimmed') and os.path.exists(outp):
+                        self._sidecars(outp); self.current = outp; after = self.tool_gate()
+                        if _keep_step(after, g): g = after
+                        else: self.current = kept; self.last_gate = g
                 better = g.get('unconnected_total') is not None and g['unconnected_total'] < before['unconnected_total'] and _keep_step(g, before)
                 self._record('nudge', dict(m, status='accepted' if better else 'reverted', key_before=_accept_key(before), key_after=_accept_key(g)))
                 self.log('nudge %s by %g, %g mm, %d degrees: %s, open connections %s -> %s' % (m['ref'], m['dx'], m['dy'], m['rot'], 'kept' if better else 'undone', before.get('unconnected_total'), g.get('unconnected_total')))

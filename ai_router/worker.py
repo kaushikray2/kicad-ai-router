@@ -6993,10 +6993,10 @@ def main():
     elif a.cmd == 'design_fingerprint': res = cmd_design_fingerprint(a.board)
     elif a.cmd == 'prune': res = cmd_prune(a.board, a.out)
     elif a.cmd == 'refill': res = cmd_refill(a.board, a.out or a.board)
-    elif a.cmd in ('nudge_plan', 'nudge_move'):
+    elif a.cmd in ('nudge_plan', 'nudge_move', 'nudge_trim'):
         import nudge
         with open(a.spec, encoding='utf-8') as _f: _q = json.load(_f)
-        res = nudge.plan(a.board, set(_q['movable'])) if a.cmd == 'nudge_plan' else nudge.move(a.board, a.out, _q['ref'], _q['dx'], _q['dy'], _q['rot'])
+        res = nudge.plan(a.board, set(_q['movable'])) if a.cmd == 'nudge_plan' else nudge.trim(a.board, a.out, _q['nets']) if a.cmd == 'nudge_trim' else nudge.move(a.board, a.out, _q['ref'], _q['dx'], _q['dy'], _q['rot'])
     else: res = {'status': 'error', 'detail': 'unknown cmd'}
     if a.result:
         with open(a.result, 'w') as f: json.dump(res, f)

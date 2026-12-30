@@ -217,6 +217,47 @@ def move(path, out, ref, dx, dy, rot):
     _shift(fp, dx, dy, rot); hit = _foreign(b, list(fp.Pads()), _clearance(b))
     if hit is None: return {'status': 'locked'}
     for t in hit: drop[t.m_Uuid.AsString()] = t
+    nets = sorted({p.GetNetname() for p in fp.Pads()} | {t.GetNetname() for t in drop.values()})
     for t in drop.values(): b.Delete(t)
     pcbnew.ZONE_FILLER(b).Fill(b.Zones()); pcbnew.SaveBoard(out, b)
-    return {'status': 'moved', 'removed': len(drop)}
+    return {'status': 'moved', 'removed': len(drop), 'nets': nets}
+
+
+def crossing(p, q):
+    """Where two lines from end to end cross, or None (also when parallel)."""
+    ax, ay, bx, by = p[2] - p[0], p[3] - p[1], q[2] - q[0], q[3] - q[1]; d = ax * by - ay * bx
+    if not d: return None
+    u = ((q[0] - p[0]) * by - (q[1] - p[1]) * bx) / d; v = ((q[0] - p[0]) * ay - (q[1] - p[1]) * ax) / d
+    return (int(round(p[0] + u * ax)), int(round(p[1] + u * ay))) if 0 <= u <= 1 and 0 <= v <= 1 else None
+
+
+def _cut_back(b, t):
+    """Shortens a loose track to where it crosses another of its net."""
+    if t.Type() != pcbnew.PCB_TRACE_T: return False
+    s, e = t.GetStart(), t.GetEnd(); on = []
+    others = [q for q in b.GetTracks() if q.GetNetCode() == t.GetNetCode() and q.m_Uuid.AsString() != t.m_Uuid.AsString() and q.IsOnLayer(t.GetLayer())]
+    held = lambda p: any(q.HitTest(p) for q in others) or any(q.GetNetCode() == t.GetNetCode() and q.IsOnLayer(t.GetLayer()) and q.HitTest(p) for q in b.GetPads())
+    if held(s) == held(e): return False
+    free, end = (e, s) if held(s) else (s, e)
+    for q in others:
+        x = crossing((s.x, s.y, e.x, e.y), (q.GetStart().x, q.GetStart().y, q.GetEnd().x, q.GetEnd().y)) if q.Type() == pcbnew.PCB_TRACE_T else None
+        if x and x != (end.x, end.y): on.append((math.dist(x, (free.x, free.y)), *x))
+    if not on: return False
+    x = pcbnew.VECTOR2I(*min(on)[1:]); (t.SetEnd if free == e else t.SetStart)(x); return True
+
+
+def trim(path, out, nets):
+    """Takes out the loose ends of old routes: tracks and vias of these nets
+    that lead nowhere by KiCad's own test, as long as there are any and no
+    pad loses its way."""
+    b = pcbnew.LoadBoard(path); nets = set(nets); n = 0; pcbnew.ZONE_FILLER(b).Fill(b.Zones()); had = len(open_ends(b))
+    while True:
+        con = b.GetConnectivity(); con.Build(b)
+        loose = [t for t in b.GetTracks() if t.GetNetname() in nets and not t.IsLocked() and con.TestTrackEndpointDangling(t, True)]
+        if not loose: break
+        for t in loose:
+            if not _cut_back(b, t): b.Delete(t)
+        pcbnew.ZONE_FILLER(b).Fill(b.Zones())
+        if len(open_ends(b)) > had: break
+        n += len(loose); pcbnew.SaveBoard(out, b)
+    return {'status': 'ok', 'trimmed': n}

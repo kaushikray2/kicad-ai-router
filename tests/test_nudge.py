@@ -19,7 +19,7 @@ class Pipe:
     tool_nudge = pipeline.Pipeline.tool_nudge; _finish_open = pipeline.Pipeline._finish_open
 
     def __init__(self, tmp_path, left, start=1, faults=None, late=99):
-        self.workdir = str(tmp_path); self.current = 'start'; self.last_gate = None; self.left = left; self.start = start; self.faults = faults or {}; self.late = late; self.moved = []; self.routed = []; self.n = 0; self.notes = []; self.split = []; self.easy = (); self.legs = []
+        self.workdir = str(tmp_path); self.current = 'start'; self.last_gate = None; self.left = left; self.start = start; self.faults = faults or {}; self.late = late; self.moved = []; self.routed = []; self.n = 0; self.notes = []; self.split = []; self.easy = (); self.legs = []; self.nets = []
 
     def deadline_passed(self): return self.n >= self.late
     def _out(self, tag): self.n += 1; return os.path.join(self.workdir, '%s-%d.kicad_pcb' % (tag, self.n))
@@ -30,9 +30,12 @@ class Pipe:
     def _worker(self, cmd, *a):
         a = dict(zip(a[::2], a[1::2]))
         if cmd == 'nudge_plan': return {'moves': [m for m in MOVES if m['ref'] not in self.current]}
-        m = __import__('json').load(open(a['--spec'])); self.moved.append(m['ref'])
+        m = __import__('json').load(open(a['--spec']))
+        if cmd == 'nudge_trim':
+            assert m['nets'] == ['SIG']; self.names[a['--out']] = 'trimmed'; self.left['trimmed'] = self.left[self.names[a['--board']]] - 1; open(a['--out'], 'w').close(); return {'trimmed': 1}
+        self.moved.append(m['ref'])
         if self.left.get(m['ref']) == 'locked': return {'status': 'locked'}
-        self.names = getattr(self, 'names', {}); self.names[a['--out']] = m['ref']; open(a['--out'], 'w').close(); return {'status': 'moved'}
+        self.names = getattr(self, 'names', {}); self.names[a['--out']] = m['ref']; open(a['--out'], 'w').close(); return {'status': 'moved', 'nets': self.nets}
 
     def tool_gate(self, *a):
         ref = getattr(self, 'names', {}).get(self.current); open_ = self.start if ref is None else self.left[ref] + (0 if self.current in self.routed else 1)
@@ -63,6 +66,12 @@ def test_what_the_engine_leaves_beside_a_moved_part_goes_to_the_finishers(tmp_pa
     p = Pipe(tmp_path, {'C1': 1}); p.split = ['GND', 'SIG']; p.easy = ('SIG',); r = p.tool_nudge({'C1'}, tries=1); assert r['open'] == 0 and p.legs == ['SIG', 'GND']      # signals first; nothing left for the stitching
     p = Pipe(tmp_path, {'C1': 1}); p.split = ['GND']; p.tool_nudge({'C1'}, tries=1); assert p.legs == ['GND', 'stitch', 'heal'] and p.current == 'start'
     p = Pipe(tmp_path, {'C1': 3}); p.split = ['SIG']; p.tool_nudge({'C1'}, tries=1); assert p.legs == []                                                                    # worse than before: not worth the time
+
+
+def test_a_loose_end_of_the_old_route_does_not_cost_the_connection(tmp_path, monkeypatch):
+    monkeypatch.setattr(pipeline, '_keep_step', lambda after, before: after['copper_violations'] <= before['copper_violations'])
+    p = Pipe(tmp_path, {'C1': 0}, faults={'C1': 1}); p.nets = ['SIG']; r = p.tool_nudge({'C1'}, tries=1); assert r['moves'] and p.names[p.current] == 'trimmed'
+    p = Pipe(tmp_path, {'C1': 0}, faults={'trimmed': 2}); p.nets = ['SIG']; r = p.tool_nudge({'C1'}, tries=1); assert r['moves'] and p.names[p.current] == 'C1'      # trimming that adds faults is undone
 
 
 def test_the_flow_moves_parts_only_on_a_nearly_finished_board(tmp_path, monkeypatch):
