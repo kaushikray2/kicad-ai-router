@@ -102,7 +102,12 @@ on two boards. Record: `docs/programme-plan.md`, Phase 3.
 - For parts whose footprint does not show the size of the body the window
   asks for width and height from the datasheet, once per footprint, and
   draws them over the pads. The courtyard is drawn from that on the new
-  board (`sizes` in the API).
+  board (`sizes` in the API). With sizes given, the two development boards
+  that had parts left out end with 0 (homerow) and 9 (RWeick) open
+  connections after AUTO, before 84 and 15, by hand 0 and 13. homerow keeps
+  23 placement faults; its hand layout has 96 by the same check.
+- Locked parts of unknown size are named and asked for too, so that nothing
+  is placed under them without a word.
 - Parts lying on each other are a fault (`bodies_overlap`) also where KiCad
   says nothing because a footprint has no courtyard, such as two modules
   on two rows of pins.

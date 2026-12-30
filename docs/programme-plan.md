@@ -234,6 +234,14 @@ Commit this table into `docs/pivot-inventory.md`. Every implemented feature is m
 - **Without those four boards (18 boards):** complete 11 against 13, one short; complete with no fault added 9 against 10, pass; open 27 against 16.
 - **Complete by hand, not by us:** `homerow`, `e3w2q`, `juniper` (1 open), `ThePurple` (2), `znuh` (1). By us, not by hand: `harmalkar`.
 
+**With part sizes given (2026-12-30, beside the verdict, not part of it):** the two boards whose parts were left out, placed again with the size a user can now enter (plugin before 3523dd1, same placer and engine; ML350 `phase3-place`, arms `size` and `keys`). The sizes are our assumptions: 15.6 mm square for the keys (a Cherry MX housing), 6.3 mm square for C6, because the boards name no part. Placement faults of the hand layouts are counted by the same check with the same sizes.
+
+| Board | Open after AUTO: before, now, human | Placement faults: now, human |
+|---|---|---|
+| `homerow`, nothing locked | 84, 0, 0 | 23, 96 |
+| `homerow`, keys locked where the designer has them (c3d5ae4) | 84, 0, 0 | 61, 96 |
+| `RWeick`, C6 placed too | 15, 9, 13 | 0, 7 |
+
 **Left to do:** an engine release whose placer takes `--constraints` (TraceMaker branch `t3-close-gaps`), then merge. Until then a backend answers 409 to `/api/place`.
 
 **Goal:** "Place" from a schematic-updated board, then a human review loop.
