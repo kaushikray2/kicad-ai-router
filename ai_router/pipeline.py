@@ -565,6 +565,7 @@ ENGINE_REPAIR_S = 300
 FOCUSED_WORK = 3000000   # tool_engine_repair(focused=True), for each open connection: 10M closed no more on 33 boards and often ran out of time
 CLOSE_SLACK_UM = 100     # tool_close_gaps: how far a way may miss the rules to copper that can be moved
 CLOSE_S = 600            # its safety net; the engine bounds the step by work, about a minute
+NUDGE_OPEN, NUDGE_TRIES, NUDGE_S = 4, 24, 2400    # tool_nudge: from how few open connections on, moves tried, seconds in all
 CLOSE_ALONE_CAP = 6      # nets tried one by one when all together were refused
 
 def _keep_step(after, before):
@@ -4375,6 +4376,53 @@ class Pipeline:
         self._record(step, r)
         self.log('%s: %s, open connections %s -> %s' % (step, r['status'], before.get('unconnected_total'), after.get('unconnected_total')))
         return r
+
+    def nudge_final(self, final, movable):
+        # tool_nudge on the board a run delivered: {moves, open, copper,
+        # routed}.
+        self.tool_gate(); start = self._out('nudge-start'); shutil.copyfile(final, start); self._sidecars(start)
+        self.current = start; self.last_gate = None; r = self.tool_nudge(movable)
+        if not r['moves']: return {'moves': [], 'open': r['open'], 'copper': None, 'routed': final}
+        out = self.finalize(); g = self.tool_gate(out)
+        return {'moves': r['moves'], 'open': g.get('unconnected_total'), 'copper': g.get('copper_violations'), 'routed': out}
+
+    def move_parts(self, board, out, moves):
+        # The same moves on another copy of the board.
+        shutil.copyfile(board, out); spec = os.path.join(self.workdir, 'nudge.json')
+        for m in moves:
+            with open(spec, 'w', encoding='utf-8') as f: json.dump(m, f)
+            r = self._worker('nudge_move', '--spec', spec, '--board', out, '--out', out)
+            if r.get('status') != 'moved': raise PipelineError('%s could not be moved: %s' % (m['ref'], r.get('detail') or r.get('status')))
+
+    def tool_nudge(self, movable, tries=NUDGE_TRIES, budget_s=NUDGE_S):
+        # The last few connections of an automatic placement: a small
+        # part beside the open end is moved or turned a little (nudge.py),
+        # the engine routes what that opened, and the pair stands only
+        # with fewer connections open and no worse by the acceptance
+        # key.  Never part of a
+        # normal run: the parts are only ours to move while the board is
+        # being placed (place/flow.py).
+        t0 = time.time(); before = self.tool_gate(); done = []; n = 0
+        spec = os.path.join(self.workdir, 'nudge.json')
+        def ask(cmd, q, *a):
+            with open(spec, 'w', encoding='utf-8') as f: json.dump(q, f)
+            return self._worker(cmd, '--spec', spec, *a)
+        while before.get('unconnected_total') and before['unconnected_total'] <= NUDGE_OPEN and n < tries:
+            plan = ask('nudge_plan', {'movable': sorted(movable)}, '--board', self.current); better = False
+            for m in plan.get('moves') or []:
+                if n >= tries or time.time() - t0 > budget_s: break
+                if self.deadline_passed(): break
+                n += 1; prev = self.current; outp = self._out('nudged')
+                if ask('nudge_move', m, '--board', prev, '--out', outp).get('status') != 'moved' or not os.path.exists(outp): continue
+                self._sidecars(outp); self.current = outp; self.last_gate = None; g = self.tool_gate()
+                if g.get('unconnected_total') and not self.deadline_passed(): self.tool_engine_repair(focused=True); g = self.tool_gate()
+                better = g.get('unconnected_total') is not None and g['unconnected_total'] < before['unconnected_total'] and _keep_step(g, before)
+                self._record('nudge', dict(m, status='accepted' if better else 'reverted', key_before=_accept_key(before), key_after=_accept_key(g)))
+                self.log('nudge %s by %g, %g mm, %d degrees: %s, open connections %s -> %s' % (m['ref'], m['dx'], m['dy'], m['rot'], 'kept' if better else 'undone', before.get('unconnected_total'), g.get('unconnected_total')))
+                if better: before = g; done.append({k: m[k] for k in ('ref', 'dx', 'dy', 'rot')}); break
+                self.current = prev; self.last_gate = before
+            if not better: break
+        return {'status': 'accepted' if done else 'nothing_found', 'moves': done, 'tried': n, 'open': before.get('unconnected_total'), 'seconds': round(time.time() - t0)}
 
     def tool_close_gaps(self):
         # The engine's `close` (TraceMaker docs/05-routing.md section

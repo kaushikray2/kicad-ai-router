@@ -145,6 +145,9 @@ def test_a_big_board_gets_the_same_number_of_moves_not_more():
 def test_the_ranking_puts_faults_before_routing_before_wishes():
     assert gate.best([cand(faults=1), cand(hard=1), cand(open_=3), cand(open_=1, soft=9), cand(open_=1, soft=2)]) == 4
     assert gate.best([cand(soft=1, length=192), cand(soft=3, length=108), cand(soft=2, length=122), cand(soft=9, length=100)]) == 1
+    fit = [cand(faults=157, open_=25), cand(faults=178), cand(faults=183), cand(faults=230)]
+    assert gate.order(fit) == [1, 2, 0, 3], 'where nothing fits, a few more overlaps do not outweigh a connection; many do'
+    assert gate.best([cand(faults=0, open_=9), cand(faults=1)]) == 0 and gate.best([cand(faults=4, open_=9), cand(faults=5), cand(faults=6)]) == 1, 'a placement without faults still comes first'
     assert gate.best([cand(open_=None), cand(open_=50)]) == 1 and gate.best([cand(length=5), cand(length=4), cand(length=4)]) == 1 and gate.best([]) is None
 
 
@@ -175,6 +178,34 @@ def test_many_tries_get_a_short_route_and_the_best_few_a_long_one(placed, monkey
     assert (r['seed'], r['open']) == (2, 1) and [c.get('short_open') for c in r['candidates']] == [None, 3, 2, None]
     left[(24, 45)] = 0; asked.clear(); assert run(seeds=(1, 2, 3, 4), finals=2, quick_s=45)['seed'] == 4 and len(asked) == 4      # complete: no longer route needed
     asked.clear(); run(seeds=(1, 2), finals=2); assert {t for _x, t in asked} == {300}                                           # few tries: the long route at once
+
+
+def test_the_best_few_are_routed_fully_until_one_is_complete(placed, monkeypatch):
+    _b, run = placed; asked = []; open_ = {21: 3, 22: 2, 23: 4, 24: 9}; done = {22: 2, 21: 1, 23: 0, 24: 0}; x = lambda p: int(kicad_text.Board(open(p, encoding='utf-8').read()).by_ref()['C2']['x']); at = []
+    def probe(board, *a): at.append(x(board)); return {'vias': 1, 'length_mm': 1.0}
+    monkeypatch.setattr(gate, 'probe', probe); monkeypatch.setattr(gate, 'drc', lambda board, out, cli=None, **k: {'violations': [], 'unconnected_items': [{}] * (open_[at[-1]] if 'probe' in out else 0)})
+    def full(board, cfg, until, log, movable):
+        asked.append(x(board))
+        if done[asked[-1]] is None: raise RuntimeError('no engine')
+        return {'full_open': done[asked[-1]], 'full_copper': 0, 'routed': board}
+    monkeypatch.setattr(flow, 'route_fully', full); tries = (1, 2, 3, 4)
+    r = run(seeds=tries); assert not asked and r['seed'] == 2 and r['full_open'] is None                                        # only when asked for
+    r = run(seeds=tries, full=4); assert asked == [22, 21, 23] and (r['seed'], r['full_open']) == (3, 0) and r['routed']         # the best first, and no more after the first complete one
+    assert [c.get('full_open') for c in r['candidates']] == [1, 2, 0, None]
+    asked.clear(); r = run(seeds=tries, full=2); assert asked == [22, 21] and (r['seed'], r['full_open']) == (1, 1)               # none complete: the one with the fewest open
+    done[22] = None; asked.clear(); r = run(seeds=tries, full=2); assert r['seed'] == 1 and 'no engine' in ' '.join(r['errors'])  # one that fails costs nothing
+    open_[22] = 0; asked.clear(); r = run(seeds=tries, full=4); assert not asked and r['seed'] == 2                              # the test route was complete: nothing to find out
+
+
+def test_a_full_route_is_auto_itself_on_a_copy(tmp_path, monkeypatch):
+    from ai_router import orchestrator, pipeline
+    b = tmp_path / 'placed.kicad_pcb'; b.write_text(FULL, encoding='utf-8'); (tmp_path / 'placed.kicad_pro').write_text('{}'); got = {}
+    monkeypatch.setattr(pipeline, 'Pipeline', lambda cfg, board, log: got.update(cfg=cfg, board=board) or 'pipe')
+    monkeypatch.setattr(orchestrator, 'run_auto', lambda cfg, pipe, log: {'final_board': 'f', 'gate': {'unconnected_total': 1, 'copper_violations': 7}})
+    assert flow.route_fully(str(b), {'mode': 'llm', 'route_open_only': True}, 99.) == {'full_open': 1, 'full_copper': 7, 'routed': 'f'}
+    assert got['cfg'] == {'mode': 'auto', 'strip_existing': True, 'route_open_only': False, 'deadline_epoch': 99.} and got['board'] != str(b) and os.path.isfile(got['board'][:-3] + 'pro') and b.read_text(encoding='utf-8') == FULL
+    monkeypatch.setattr(orchestrator, 'run_auto', lambda *a: {'final_board': 'f', 'gate': {}})
+    with pytest.raises(RuntimeError): flow.route_fully(str(b), {})
 
 
 def test_each_further_try_starts_from_another_arrangement_of_the_big_parts(placed, tmp_path):

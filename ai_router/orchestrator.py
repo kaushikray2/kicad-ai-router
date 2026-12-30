@@ -741,7 +741,7 @@ def _run_auto_once(cfg, pipe, log):
     final = pipe.finalize()
     gate = pipe.tool_gate(final)  # v1.8.2 (#18): the reported gate measures the delivered file
     log('AUTO done: %s' % json.dumps({k: gate.get(k) for k in ('unconnected_total', 'pour_items', 'split_nets', 'violations_total')}))
-    result = {'final_board': final, 'gate': gate, 'route': _route_info(pipe), 'native_kernel': getattr(pipe, 'native_kernel', None), 'engine_memory': getattr(pipe, 'engine_memory', None), 'deadline_hit': bool(getattr(pipe, 'deadline_hit', False)), 'nondeterministic': bool(getattr(pipe, 'nondeterministic', False)) or bool(getattr(pipe, 'deadline_hit', False)), 'engine_flags_ignored': list(getattr(pipe, '_engine_flags_ignored', []) or [])}  # Step 2 hold round: ticked opt-in flags the configured engine does not support, omitted from its command line (see Pipeline._note_engine_flags_ignored)
+    result = {'final_board': final, 'gate': gate, 'no_tracks_on': cfg.get('no_tracks_on'), 'route': _route_info(pipe), 'native_kernel': getattr(pipe, 'native_kernel', None), 'engine_memory': getattr(pipe, 'engine_memory', None), 'deadline_hit': bool(getattr(pipe, 'deadline_hit', False)), 'nondeterministic': bool(getattr(pipe, 'nondeterministic', False)) or bool(getattr(pipe, 'deadline_hit', False)), 'engine_flags_ignored': list(getattr(pipe, '_engine_flags_ignored', []) or [])}  # Step 2 hold round: ticked opt-in flags the configured engine does not support, omitted from its command line (see Pipeline._note_engine_flags_ignored)
     try:
         rep = pipe.engineered_report(final)  # #67 Step 1
         if rep is not None:

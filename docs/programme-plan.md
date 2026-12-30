@@ -242,6 +242,16 @@ Commit this table into `docs/pivot-inventory.md`. Every implemented feature is m
 | `homerow`, keys locked where the designer has them (c3d5ae4) | 84, 0, 0 | 61, 96 |
 | `RWeick`, C6 placed too | 15, 9, 13 | 0, 7 |
 
+**Round 3 (owner's yes, 2026-12-29): IN PROGRESS** on branch `phase3-round3`. No new solver. Target unchanged: 15 of 22 complete. Where the five boards were lost that complete by hand: `homerow` (parts of unknown size, solved by asking), `e3w2q` (the wrong try was picked), `znuh` and `juniper` (one piece of ground each), `ThePurple` (fine tracks at the main chip).
+
+1. **Picking rule.** Where every try has placement faults, up to a quarter more of them no longer outweighs an open connection (`gate.order`). Of 65 recorded runs it changes two, both `e3w2q`, from 24 and 25 open in the test route to 0.
+2. **Full routes for the best tries** (`flow.place(full=)`): where the winner's test route leaves connections open, AUTO itself routes the best few, up to the first complete one.
+3. **The last pieces of ground,** and
+4. **Moving a small part where the router got stuck** (`nudge.py`, `Pipeline.tool_nudge`): on a finished board with a few open connections, one part beside the open end is moved or turned a little, the engine routes what that opened, and the pair is kept only when it is better by the unchanged acceptance key.
+5. **One measurement on boards never used before,** both arms with the same plugin. These 22 have been tuned on.
+
+If 1 to 4 do not reach 15 of 22, stop and report which boards miss and why; another placement method is then the owner's decision.
+
 **Left to do:** an engine release whose placer takes `--constraints` (TraceMaker branch `t3-close-gaps`), then merge. Until then a backend answers 409 to `/api/place`.
 
 **Goal:** "Place" from a schematic-updated board, then a human review loop.

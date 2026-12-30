@@ -39,6 +39,7 @@ from . import cluster
 FAULT_KINDS = frozenset(('courtyards_overlap', 'pth_inside_courtyard', 'npth_inside_courtyard', 'copper_edge_clearance', 'clearance', 'shorting_items', 'solder_mask_bridge', 'hole_clearance', 'hole_to_hole', 'items_not_allowed'))
 _REF = re.compile(r'(?:Footprint| of) (\S+)')
 MORE_WIRE = 1.1                # a wish kept is not worth more than a tenth more wire
+MORE_FAULTS = 1.25
 
 
 def drc(board, out, cli=None, timeout_s=900, refill=True, parity=False):
@@ -181,6 +182,28 @@ def findings(board, spec, movable=None):
     return out
 
 
+def shut_in(b, movable=None):
+    """Pins in an area where no track may run, as around an antenna: they
+    can never be connected.  A net with a copper area reaches its pins there
+    without a track, where copper areas are allowed."""
+    areas, poured = [], set(); K = kicad_text; n = collections.Counter(p['net'] for f in b.footprints for p in f['pads']); out = []; user = dict(b.copper)
+    for a, _z in b.spans('zone'):
+        t = K.parse(b.text, a)[0]; k = K.get(t, 'keepout')
+        if not k: poured.add(K._val(t, 'net_name') or b._net(t)); continue
+        k = {q[0]: q[1] for q in k[1:] if isinstance(q, list) and len(q) > 1}
+        if k.get('tracks') != 'not_allowed': continue
+        lay = (K.get(t, 'layers') or K.get(t, 'layer') or [])[1:]; pts = [(float(q[1]), float(q[2])) for q in (K.get(K.get(t, 'polygon') or [], 'pts') or [])[1:] if isinstance(q, list) and q[0] == 'xy']
+        if len(pts) > 2: areas.append((pts, {c for c in user if {c, user[c], '*.Cu'} & set(lay) or 'F&B.Cu' in lay and c in ('F.Cu', 'B.Cu')}, k.get('copperpour') != 'not_allowed'))
+    for f in b.footprints if areas else ():
+        if movable is not None and f['ref'] not in movable: continue
+        for p in f['pads']:
+            if not p['net'] or n[p['net']] < 2: continue
+            on = set(user) if '*.Cu' in p['layers'] else {c for c in user if {c, user[c]} & set(p['layers']) or 'F&B.Cu' in p['layers'] and c in ('F.Cu', 'B.Cu')}
+            if on and any(on <= l and not (pour and p['net'] in poured) and K._in_poly(p['x'], p['y'], q, 0) for q, l, pour in areas):
+                out.append({'kind': 'no_tracks', 'refs': [f['ref']], 'mm': None, 'limit': None, 'hard': True, 'x': p['x'], 'y': p['y'], 'why': 'pin %s' % p['num']}); break
+    return out
+
+
 def library(board_path, b):
     """The rules of the footprints a board uses: ({fpid: library rules or
     None}, {ref: AIRule fields}).  The board's own fields win, as in the audit."""
@@ -232,7 +255,7 @@ def judge(board, spec, work, cfg, movable=None, route=True, time_s=600, threads=
     `lib`: the library rules of its footprints, from library()."""
     cli = (cfg or {}).get('kicad_cli'); r = {'board': board}
     with open(board, encoding='utf-8') as f: text = f.read()
-    b = kicad_text.Board(text); r['faults'] = off_board(b, movable) + bodies(b, movable) + faults(drc(board, os.path.join(work, 'placed.drc.json'), cli), movable); r['findings'] = findings(b, spec, movable)
+    b = kicad_text.Board(text); r['faults'] = off_board(b, movable) + bodies(b, movable) + faults(drc(board, os.path.join(work, 'placed.drc.json'), cli), movable); r['findings'] = findings(b, spec, movable) + shut_in(b, movable)
     if any(f['rules'] or f['keepouts'] for f in b.footprints) or any(v and (v.get('properties') or v.get('zones')) for v in (lib or {}).values()): r['findings'] += rule_findings(b, audit_facts(board, work), lib or {}, movable)
     r['open'], r['vias'], r['length_mm'] = None, None, None
     if route:
@@ -250,11 +273,21 @@ def key(r):
     return (len(r['faults']), hard, big if r['open'] is None else r['open'], len(r['findings']) - hard, big if r['length_mm'] is None else r['length_mm'], big if r['vias'] is None else r['vias'])
 
 
+def order(results):
+    """The indices of the candidates, best first; the first of equals first.
+    Where every candidate has faults, the parts do not fit and somebody has
+    to look at them anyway: up to a quarter more of them does not outweigh
+    a connection."""
+    if not results: return []
+    lo = min(r['key'][0] for r in results); near = lambda r: 0 if r['key'][0] <= lo * MORE_FAULTS else r['key'][0]
+    top = {i: (near(r),) + r['key'][1:3] + r['key'][:1] for i, r in enumerate(results)}; wire = {}
+    for i, r in enumerate(results): wire[top[i]] = min(wire.get(top[i], r['key'][4]), r['key'][4])
+    return sorted(top, key=lambda i: (top[i], results[i]['key'][4] > wire[top[i]] * MORE_WIRE, results[i]['key'], i))
+
+
 def best(results):
     """The index of the best candidate; the first of equals."""
-    if not results: return None
-    top = min(r['key'][:3] for r in results); same = [i for i, r in enumerate(results) if r['key'][:3] == top]; wire = min(results[i]['key'][4] for i in same)
-    return min((i for i in same if results[i]['key'][4] <= wire * MORE_WIRE), key=lambda i: (results[i]['key'], i))
+    return (order(results) or [None])[0]
 
 
 def by_kind(items):

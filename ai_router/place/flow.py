@@ -28,7 +28,7 @@ import re
 import shutil
 import time
 
-from .. import kicad_text, naming
+from .. import kicad_text, naming, pipeline
 from . import cluster, gate, precheck, solver
 
 
@@ -158,10 +158,39 @@ def arrangement(seed, kept):
     rnd, i = divmod(seed - 1, 100); return 0 if not i else i + (0 if kept else 23 * rnd)
 
 
-def place(board_path, intent, cfg, work, seeds=range(1, TRIES + 1), keep=(), scratch=True, route=True, probe_s=300, threads=8, effort=None, engine=None, log=print, cancelled=lambda: False, both_sides=False, finals=FINALS, quick_s=QUICK_S, fix_parts=False, leave_out=(), sizes=None):
+def route_fully(board, cfg, until=None, log=print, movable=()):
+    """AUTO on a copy of a placed board: {full_open, full_copper, routed}.
+    `until`: when to stop and count the best so far (epoch seconds).
+    Where only a few connections stay open, small ones of the `movable` parts
+    beside them are moved a little; then also `board`, the placement with
+    those moves, and `nudged`, what they were."""
+    from .. import orchestrator
+    d = os.path.join(os.path.dirname(board), 'full'); os.makedirs(d, exist_ok=True); b = os.path.join(d, 'board.kicad_pcb'); shutil.copyfile(board, b)
+    for e in ('.kicad_pro', '.kicad_dru'):
+        s = os.path.splitext(board)[0] + e
+        if os.path.isfile(s): shutil.copyfile(s, os.path.splitext(b)[0] + e)
+    c = dict(cfg or {}, mode='auto', strip_existing=True, route_open_only=False)
+    if until: c['deadline_epoch'] = until
+    r = orchestrator.run_auto(c, pipeline.Pipeline(c, b, log), log); g = r.get('gate') or {}
+    if g.get('unconnected_total') is None: raise RuntimeError('the full route came to no result')
+    out = {'full_open': g['unconnected_total'], 'full_copper': g.get('copper_violations'), 'routed': r['final_board']}
+    if not movable or not 0 < out['full_open'] <= pipeline.NUDGE_OPEN: return out
+    time.sleep(1.1)                               # a working folder of its own
+    p = pipeline.Pipeline(dict(c, no_tracks_on=r.get('no_tracks_on') or c.get('no_tracks_on')), b, log); done = p.nudge_final(r['final_board'], movable)
+    if done['moves']:
+        out.update(full_open=done['open'], full_copper=done['copper'], routed=done['routed'], nudged=done['moves'], board=os.path.join(os.path.dirname(board), 'nudged.kicad_pcb')); p.move_parts(board, out['board'], done['moves'])
+        for e in ('.kicad_pro', '.kicad_dru'):
+            if os.path.isfile(os.path.splitext(board)[0] + e): shutil.copyfile(os.path.splitext(board)[0] + e, os.path.splitext(out['board'])[0] + e)
+    return out
+
+
+def place(board_path, intent, cfg, work, seeds=range(1, TRIES + 1), keep=(), scratch=True, route=True, probe_s=300, threads=8, effort=None, engine=None, log=print, cancelled=lambda: False, both_sides=False, finals=FINALS, quick_s=QUICK_S, full=0, full_s=0, fix_parts=False, leave_out=(), sizes=None):
     """`keep`: references that stay where they are ("lock what I like").
     `scratch`: from nothing; False improves the placement it finds.
     `both_sides`: small parts may move to the other side of the board.
+    `full`: when the winner's test route leaves connections open, so many of
+    the best are routed by AUTO itself, within `full_s` seconds in all (0: no
+    limit), up to the first that comes out complete.
     Parts that fail the parts check are not placed: `fix_parts` repairs
     those that can be, on the new board; those in `leave_out` stay where
     they are; `sizes` gives the body of parts whose footprint does not show
@@ -202,19 +231,33 @@ def place(board_path, intent, cfg, work, seeds=range(1, TRIES + 1), keep=(), scr
             errors.append('try %d: %s' % (s, e)); log(errors[-1]); continue
         r.update(seed=s, legal=rep['legal'], movable=sorted(mv), arrangement=(rep.get('arrange') or {}).get('index', 0), packed=bool((rep.get('legalise') or {}).get('packed'))); res.append(r); said(s, r)
     if not res: raise RuntimeError('no placement came out. ' + '; '.join(errors))
-    w = res[gate.best(res)]
+    ranked = [res[i] for i in gate.order(res)]; w = ranked[0]
     if short and w['open']:                       # nothing complete yet: the best few get the time the winner deserves
         last = []
-        for r in sorted(res, key=lambda r: r['key'])[:finals]:
+        for r in ranked[:finals]:
             if cancelled(): break
             try: n = judged(r['board'], os.path.dirname(r['board']), set(r['movable']), probe_s)
             except (RuntimeError, OSError, ValueError) as e: errors.append('try %d again: %s' % (r['seed'], e)); log(errors[-1]); continue
             n['short_open'] = r['open']; r.update(n); last.append(r); said(r['seed'], r, 'long ')
-        if last: w = last[gate.best(last)]
+        ranked = [last[i] for i in gate.order(last)] + [r for r in ranked if not any(r is q for q in last)]; w = ranked[0]
+    ways = []                                     # the test route has no finishing steps: where it leaves connections open, only the real thing tells
+    if full and route and w['open']:
+        until = time.time() + full_s if full_s else None
+        for r in ranked[:full]:
+            if cancelled() or (until and time.time() >= until): break
+            t1 = time.time(); log('try %d: routing it fully' % r['seed'])
+            try:
+                n = route_fully(r['board'], cfg, until, log, r['movable'])
+                if n.get('nudged'): n.update({k: v for k, v in gate.judge(n['board'], spec, os.path.dirname(n['board']), cfg, movable=set(r['movable']) or None, route=False, lib=lib).items() if k in ('faults', 'findings')})
+                r.update(n)
+            except (RuntimeError, OSError, ValueError, pipeline.PipelineError) as e: errors.append('try %d, full route: %s' % (r['seed'], e)); log(errors[-1]); continue
+            r['full_s'] = round(time.time() - t1); ways.append(r); log('try %d: %s connections open after the full route' % (r['seed'], r['full_open']))
+            if r['full_open'] == 0: break
+        if ways: w = min(ways, key=lambda r: r['full_open'])
     with open(w['board'], encoding='utf-8', newline='') as f: placed = precheck.hold(f.read(), leave_out, on=False)
     final = os.path.join(work, 'placed.kicad_pcb'); _write(final, placed)
     for s, e in side: shutil.copyfile(s, os.path.join(work, 'placed' + e))
-    out = {'version': 1, 'placed': final, 'seed': w['seed'], 'legal': w['legal'], 'faults': w['faults'], 'findings': w['findings'], 'open': w['open'], 'vias': w['vias'], 'length_mm': w['length_mm'],
+    out = {'version': 1, 'placed': final, 'seed': w['seed'], 'legal': w['legal'], 'faults': w['faults'], 'findings': w['findings'], 'open': w['open'], 'full_open': w.get('full_open'), 'routed': w.get('routed'), 'nudged': w.get('nudged') or [], 'vias': w['vias'], 'length_mm': w['length_mm'],
            'moved': moved(positions(bare), positions(placed)), 'spec': spec, 'connectors': [r for r in w['movable'] if (parts.parts.get(r) or {}).get('cls') == 'conn' and not r.startswith('JP')], 'removed_copper': gone, 'both_sides': bool(both_sides), 'packed': w['packed'], 'repaired': fixed, 'left_out': leave_out, 'part_notes': [r for r in checked if r['level'] == 'note'], 'errors': errors, 'seconds': round(time.time() - t0, 1),
-           'candidates': [{k: r[k] for k in ('seed', 'arrangement', 'legal', 'open', 'vias', 'length_mm', 'short_open') if k in r} | {'faults': len(r['faults']), 'missed': len(r['findings'])} for r in res]}
+           'candidates': [{k: r[k] for k in ('seed', 'arrangement', 'legal', 'open', 'vias', 'length_mm', 'short_open', 'full_open', 'full_copper', 'full_s') if k in r} | {'faults': len(r['faults']), 'missed': len(r['findings'])} for r in res]}
     _write(os.path.join(work, 'result.json'), json.dumps(out, indent=1)); return out
