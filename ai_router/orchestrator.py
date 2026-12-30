@@ -708,6 +708,13 @@ def _run_auto_once(cfg, pipe, log):
         try: pipe.tool_close_gaps()
         except Exception as e: log('close_gaps failed: %s' % e)
         gate = pipe.tool_gate()
+    # Last, the engine again with all of its budget on what is left.
+    # It does not replace the steps above: from the same boards they
+    # close more than it does, but not the same connections.
+    if _er and cfg.get('engine_finish', True) and gate.get('unconnected_total'):
+        try: pipe.tool_engine_repair(focused=True)
+        except Exception as e: log('engine_finish failed: %s' % e)
+        gate = pipe.tool_gate()
     # v1.12 (#155, P2.1b): repair router-added copper faults on
     # already-connected nets -- after reroute_window, so it also
     # cleans up the trades that stage accepted. Gate-verified

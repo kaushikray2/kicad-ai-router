@@ -61,7 +61,7 @@ document.addEventListener('alpine:init', () => {
     pwForm: {current: '', next: ''}, pwError: '',
     form: {endpoint: '', model: '', apiKey: '', clearKey: false, keySet: false,
            mode: 'auto', maxPasses: 4, work: 40000000, ban: '', cost: '',
-           strip: false, det: false, roo: false, frw: false, pn: false, mem: false, allowLlm: false},
+           strip: false, det: false, roo: false, pn: false, mem: false, allowLlm: false},
     advKeys: ADV_KEYS, advForm: {}, advLoaded: {}, saveMsg: '', saveOk: true,
     tm: {installed: [], pinned_sha256: '', url: ''}, tmMsg: '', tmOk: true,
     selftest: [], stMsg: '', stOk: true,
@@ -240,7 +240,6 @@ document.addEventListener('alpine:init', () => {
       this.form.strip = !!rt.strip_existing;
       this.form.det = !!rt.deterministic;
       this.form.roo = !!rt.route_open_only;
-      this.form.frw = !!rt.finish_rip_walls;
       this.form.pn = !!rt.pair_negotiate;
       this.form.mem = !!rt.engine_memory;
       this.form.allowLlm = rt.allow_llm_jobs === true;
@@ -273,7 +272,6 @@ document.addEventListener('alpine:init', () => {
           strip_existing: this.form.strip,
           deterministic: this.form.det,
           route_open_only: this.form.roo,
-          finish_rip_walls: this.form.frw,
           pair_negotiate: this.form.pn,
           engine_memory: this.form.mem
         };

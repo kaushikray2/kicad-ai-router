@@ -19,9 +19,10 @@
 
 """Phase 1 item 3, Step 2 (wiring): the engine's exit_reason lands
 in the run record and the ledger for every engine pass, variant
-and race leg, and the two opt-in engine flags --finish-rip-walls
-and --pair-negotiate are config settings (plugin + backend) that
-reach the engine command line only when switched on.
+and race leg, and the opt-in engine flag --pair-negotiate is a
+config setting (plugin + backend) that reaches the engine command
+line only when switched on. (--finish-rip-walls was a second one
+until Phase 4: without the engine's --finish it did nothing.)
 
 exit_reason: the phase-4-end engine emits it in route.json
 ('complete', 'open_connections', 'unconnected_after_refill', ...);
@@ -64,7 +65,7 @@ route_flags now gates each ticked flag on a capability probe of
 the binary itself (engine_run.engine_flag_support: one
 `route --help` per binary, cached by path + sha256). A ticked
 flag the probe positively reports as unsupported is omitted,
-logged once ('engine does not support --finish-rip-walls;
+logged once ('engine does not support --pair-negotiate;
 setting ignored') and recorded as engine_flags_ignored in the
 ledger and the run record; an unprobeable engine keeps the
 historical append. The gate cases below drive that end to end
@@ -96,12 +97,11 @@ def test_flags_absent_by_default():
     assert '--finish-rip-walls' not in flags and '--pair-negotiate' not in flags, flags
 
 
-def test_finish_rip_walls_flag_follows_setting():
-    flags = er.route_flags({'finish_rip_walls': True}, 40000000)
-    assert '--finish-rip-walls' in flags, flags
-    assert '--pair-negotiate' not in flags, flags
-    flags = er.route_flags({'finish_rip_walls': False}, 40000000)
-    assert '--finish-rip-walls' not in flags, flags
+def test_rip_walls_is_never_sent():
+    # Without the engine's --finish it does nothing (Phase 4), so a
+    # saved setting or an old plugin's job that carries it changes nothing.
+    for relax in (False, True):
+        assert er.route_flags({'finish_rip_walls': True}, 40000000, 1800, relax=relax) == er.route_flags({}, 40000000, 1800, relax=relax)
 
 
 def test_pair_negotiate_flag_follows_setting():
@@ -112,12 +112,8 @@ def test_pair_negotiate_flag_follows_setting():
     assert '--pair-negotiate' not in flags, flags
 
 
-def test_both_flags_together_and_on_variant_line():
-    cfg = {'finish_rip_walls': True, 'pair_negotiate': True}
-    flags = er.route_flags(cfg, 40000000)
-    assert '--finish-rip-walls' in flags and '--pair-negotiate' in flags, flags
-    flags = er.route_flags(cfg, 40000000, 1800, relax=True)  # the variant call shape
-    assert '--finish-rip-walls' in flags and '--pair-negotiate' in flags, flags
+def test_flag_on_variant_line():
+    assert '--pair-negotiate' in er.route_flags({'pair_negotiate': True}, 40000000, 1800, relax=True)  # the variant call shape
 
 
 def test_defaults_are_off():
@@ -395,28 +391,28 @@ def test_route_flags_gate_on_probe():
     tm_no, _r1, d_no = _gate_engine('usage: tracemaker route [options]\n')
     with _stub_cwd(d_no):
         ig = []
-        flags = er.route_flags({'tracemaker_path': tm_no, 'finish_rip_walls': True, 'pair_negotiate': True}, 40000000, ignored_out=ig)
-        assert '--finish-rip-walls' not in flags and '--pair-negotiate' not in flags, flags
-        assert ig == ['--finish-rip-walls', '--pair-negotiate'], ig
+        flags = er.route_flags({'tracemaker_path': tm_no, 'pair_negotiate': True}, 40000000, ignored_out=ig)
+        assert '--pair-negotiate' not in flags, flags
+        assert ig == ['--pair-negotiate'], ig
         assert er.engine_flag_support(tm_no) == frozenset()
-    tm_yes, _r2, d_yes = _gate_engine('usage: tracemaker route [options]\n  --finish-rip-walls  rip walls\n  --pair-negotiate  pair negotiation\n')
+    tm_yes, _r2, d_yes = _gate_engine('usage: tracemaker route [options]\n  --pair-negotiate  pair negotiation\n')
     with _stub_cwd(d_yes):
         ig = []
-        flags = er.route_flags({'tracemaker_path': tm_yes, 'finish_rip_walls': True, 'pair_negotiate': True}, 40000000, ignored_out=ig)
-        assert '--finish-rip-walls' in flags and '--pair-negotiate' in flags, flags
+        flags = er.route_flags({'tracemaker_path': tm_yes, 'pair_negotiate': True}, 40000000, ignored_out=ig)
+        assert '--pair-negotiate' in flags, flags
         assert ig == [], ig
-        assert er.engine_flag_support(tm_yes) == frozenset({'--finish-rip-walls', '--pair-negotiate'})
+        assert er.engine_flag_support(tm_yes) == frozenset({'--pair-negotiate'})
 
 
 def test_probe_cache_one_help_call_per_binary():
     tm, rec, d = _gate_engine('usage: tracemaker route [options]\n')
-    cfg = {'tracemaker_path': tm, 'finish_rip_walls': True, 'pair_negotiate': True}
+    cfg = {'tracemaker_path': tm, 'pair_negotiate': True}
     with _stub_cwd(d):
         for _ in range(3):
             ig = []
             flags = er.route_flags(cfg, 40000000, ignored_out=ig)
-            assert '--finish-rip-walls' not in flags and '--pair-negotiate' not in flags, flags
-            assert ig == ['--finish-rip-walls', '--pair-negotiate'], ig
+            assert '--pair-negotiate' not in flags, flags
+            assert ig == ['--pair-negotiate'], ig
         assert er.engine_flag_support(tm) == frozenset()
     helps = [a for a in _recorded(rec) if '--help' in a]
     assert len(helps) == 1, helps
@@ -435,7 +431,7 @@ def _auto_shell(tm):
     pipe.cfg = {'tracemaker_path': tm, 'work': 40000000,
                 'engine_portfolio': '', 'max_passes': 1,
                 'first_nets_policy': 'none', 'fix_violations': False,
-                'finish_rip_walls': True, 'pair_negotiate': True}
+                'pair_negotiate': True}
     pipe.tool_gate = lambda board=None: dict(AUTO_GATE)
     pipe.tool_board_summary = lambda: {'nets': [], 'pour_nets': []}
     pipe.tool_scorecard = lambda: {}
@@ -447,29 +443,28 @@ def _auto_shell(tm):
 
 
 def test_gate_unsupported_engine_end_to_end():
-    # The shipped image's situation: both flags ticked, the
-    # engine (phase-2-end shape) has neither. The run must still
-    # deliver, with the flags off its command line and the
+    # The shipped image's situation: the flag ticked, the
+    # engine (phase-2-end shape) does not have it. The run must still
+    # deliver, with the flag off its command line and the
     # omission logged + recorded, never a failed leg.
     tm, rec, d = _gate_engine('usage: tracemaker route [options]\n')
     pipe = _auto_shell(tm)
     with _stub_cwd(d):
         res = orc._run_auto_once(pipe.cfg, pipe, lambda m: None)
-    assert res['engine_flags_ignored'] == ['--finish-rip-walls', '--pair-negotiate'], res
-    assert pipe._engine_flags_ignored == ['--finish-rip-walls', '--pair-negotiate']
+    assert res['engine_flags_ignored'] == ['--pair-negotiate'], res
+    assert pipe._engine_flags_ignored == ['--pair-negotiate']
     recs = [e for e in pipe.ledger if e['step'] == 'engine_flags_ignored']
-    assert recs and recs[-1]['data']['engine_flags_ignored'] == ['--finish-rip-walls', '--pair-negotiate'], pipe.ledger
-    assert 'engine does not support --finish-rip-walls; setting ignored' in pipe.logs, pipe.logs
+    assert recs and recs[-1]['data']['engine_flags_ignored'] == ['--pair-negotiate'], pipe.ledger
     assert 'engine does not support --pair-negotiate; setting ignored' in pipe.logs, pipe.logs
     routes = [a for a in _recorded(rec) if '--help' not in a]
     assert routes, 'the engine never routed'
     for a in routes:
         assert '--work' in a, a
-        assert '--finish-rip-walls' not in a and '--pair-negotiate' not in a, a
+        assert '--pair-negotiate' not in a, a
 
 
 def test_gate_supported_engine_end_to_end():
-    tm, rec, d = _gate_engine('usage: tracemaker route [options]\n  --finish-rip-walls  rip walls\n  --pair-negotiate  pair negotiation\n')
+    tm, rec, d = _gate_engine('usage: tracemaker route [options]\n  --pair-negotiate  pair negotiation\n')
     pipe = _auto_shell(tm)
     with _stub_cwd(d):
         res = orc._run_auto_once(pipe.cfg, pipe, lambda m: None)
@@ -477,16 +472,16 @@ def test_gate_supported_engine_end_to_end():
     assert not [e for e in pipe.ledger if e['step'] == 'engine_flags_ignored'], pipe.ledger
     assert not [m for m in pipe.logs if 'setting ignored' in m], pipe.logs
     routes = [a for a in _recorded(rec) if '--help' not in a]
-    assert routes and all('--finish-rip-walls' in a and '--pair-negotiate' in a for a in routes), routes
+    assert routes and all('--pair-negotiate' in a for a in routes), routes
 
 
 
 
 if __name__ == '__main__':
     test_flags_absent_by_default()
-    test_finish_rip_walls_flag_follows_setting()
+    test_rip_walls_is_never_sent()
     test_pair_negotiate_flag_follows_setting()
-    test_both_flags_together_and_on_variant_line()
+    test_flag_on_variant_line()
     test_defaults_are_off()
     test_pass_exit_reason_recorded()
     test_pass_exit_reason_absent_records_none()

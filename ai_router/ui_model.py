@@ -232,7 +232,7 @@ def valid_http_url(u):
 OVERRIDE_KEYS = ('mode', 'max_passes', 'no_tracks_on', 'layer_cost',
                  'strip_existing', 'max_tool_calls',
                  'deterministic', 'route_open_only',
-                 'finish_rip_walls', 'pair_negotiate', 'engine_memory',
+                 'pair_negotiate', 'engine_memory',
                  'engineered_nets')
 
 

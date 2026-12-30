@@ -89,6 +89,7 @@ When full-board passes leave split nets or isolated pour islands, deterministic 
 - **Engine repair windows (`engine_repair`):** The engine lifts the copper around each connection that is still open and routes it again, all or nothing. Runs first; skipped when the board's existing copper is kept.
 - **Closing the last gaps (`close_gaps`):** The engine searches each remaining connection on a very fine lattice and may move other tracks aside by up to 0.1 mm. Needs an engine with the `close` command, which the pinned release does not have yet; skipped otherwise.
 - **Local and board-scale finishing (`finish_leg`, `long_finish`):** 3D grid A* finishing (respecting configured bans and layer costs), single- and cut-set victim displacement with re-bridging, and large-window hard-A* paths for distant fragments. (`ilp_repair` no longer runs in `AUTO` mode: re-measured on 61 net instances, it closed none that the other finishers had not. It remains available to `LLM` mode.)
+- **Focused finishing (`engine_finish`):** Last of all, the engine spends its whole budget on what is still open, with several variants for each connection. It closes connections the other steps miss and the other way round.
 - **Pour stitching and plane healing (`stitch`, `heal`, `prune`):** Via stitching and short track bridges for floating pour pads, additive bridges (with island via-hunting) for split power/ground planes, dead-copper pruning, and a post-prune pour pass.
 - **Windowed engine re-route (`reroute_window`, opt-in):** Locks copper outside a stuck connection's corridor (preserving user-locked tracks by UUID), lets TraceMaker `--reroute` rip and re-route the window, and accepts the trade under a configurable key (`connectivity` or `faults`).
 
@@ -471,7 +472,7 @@ with lockout after repeated failures, an audit log at
 
 A job may override only these settings: `mode`, `max_passes`,
 `no_tracks_on`, `layer_cost`, `strip_existing`, `max_tool_calls`,
-`deterministic`, `route_open_only`, `finish_rip_walls`,
+`deterministic`, `route_open_only`,
 `pair_negotiate`, `engine_memory`, `engineered_nets` and `time_limit_s`. `POST /api/runs` refuses any
 other key with a 400 that names it; everything else comes from the
 backend's own settings. A placement job (`POST /api/place`) takes only

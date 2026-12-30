@@ -133,6 +133,17 @@ def test_the_users_own_copper_is_never_offered_to_it(tmp_path, monkeypatch, cfg)
     assert p.tool_engine_repair()['status'] == 'skipped_existing_copper' and e.cmd is None and p.current == 'before'
 
 
+def test_the_focused_finish_is_its_own_step(tmp_path, monkeypatch):
+    p = Stub(tmp_path, {'before': gate(4, 64)}); e = _engine(monkeypatch, p, gate(4, 64)); p.tool_engine_repair(); assert '--route-open-only' not in e.cmd
+    e.cmd = None; assert p.tool_engine_repair(focused=True)['status'] == 'reverted'          # the same board, but another question
+    assert e.cmd.count('--route-open-only') == 1 and int(e.cmd[e.cmd.index('--work') + 1]) <= pipeline.FOCUSED_WORK
+    e.cmd = None; assert p.tool_engine_repair(focused=True)['status'] == 'same_board' and e.cmd is None
+    assert [t for t, _r in p.records] == ['engine_repair', 'engine_finish']
+    p = Stub(tmp_path, {'before': gate(4, 64)}); _engine(monkeypatch, p, gate(3, 64)); assert p.tool_engine_repair(focused=True)['status'] == 'accepted' and p.last_gate['unconnected_total'] == 3
+    p = Stub(tmp_path, {'before': gate(4, 64)}); _engine(monkeypatch, p, gate(3, 65)); assert p.tool_engine_repair(focused=True)['status'] == 'reverted' and p.current == 'before'
+    p = Stub(tmp_path, {'before': gate(4, 64)}, cfg={'strip_existing': False}); e = _engine(monkeypatch, p, gate(0, 64)); assert p.tool_engine_repair(focused=True)['status'] == 'skipped_existing_copper' and e.cmd is None
+
+
 def test_it_does_not_repeat_itself_on_the_same_board(tmp_path, monkeypatch):
     p = Stub(tmp_path, {'before': gate(4, 64)}); e = _engine(monkeypatch, p, gate(4, 64)); assert p.tool_engine_repair()['status'] == 'reverted'
     e.cmd = None; assert p.tool_engine_repair()['status'] == 'same_board' and e.cmd is None

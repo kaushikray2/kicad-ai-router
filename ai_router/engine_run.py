@@ -67,8 +67,9 @@ except Exception:
 # (absolute path, sha256 of the binary) -- a replaced binary at
 # the same path re-probes. The sha is memoised by (path, mtime,
 # size) so repeat calls do not re-hash a ~200 MB binary.
-_OPT_IN_FLAGS = (('finish_rip_walls', '--finish-rip-walls'),
-                 ('pair_negotiate', '--pair-negotiate'))
+# --finish-rip-walls was the second one until Phase 4: it does nothing
+# without the engine's --finish, which was never sent.
+_OPT_IN_FLAGS = (('pair_negotiate', '--pair-negotiate'),)
 _flag_probe_cache = {}   # (abspath, sha256) -> frozenset of supported flags, or None
 _flag_sha_memo = {}      # (abspath, mtime_ns, size) -> sha256 hexdigest
 

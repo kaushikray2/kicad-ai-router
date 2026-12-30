@@ -419,7 +419,7 @@ def tm_exe(version):
 _TM_FLAG_CACHE = {}  # exe path -> (mtime_ns, size, support dict | None)
 def tm_flag_support(cfg):
     # Phase 1 item 3 Step 2 (hold round): does the SELECTED engine
-    # support the opt-in flags (--finish-rip-walls /
+    # support the opt-in flags (now only
     # --pair-negotiate)? Probed from the binary's own `route
     # --help` -- both engine generations report version 0.12.1, so
     # the version string cannot tell them apart, and the
@@ -446,8 +446,7 @@ def tm_flag_support(cfg):
         p = subprocess.run([exe, 'route', '--help'], capture_output=True, text=True, timeout=30)
         out = (p.stdout or '') + (p.stderr or '')
         if out:
-            support = {'finish_rip_walls': '--finish-rip-walls' in out,
-                       'pair_negotiate': '--pair-negotiate' in out}
+            support = {'pair_negotiate': '--pair-negotiate' in out}
     except Exception:
         support = None
     _TM_FLAG_CACHE[exe] = (key[0], key[1], support)
@@ -1486,7 +1485,7 @@ class Handler(BaseHTTPRequestHandler):
                                  'tracemaker_selected': cfg.get('tracemaker', {}).get('selected_version', ''),
                                  'tracemaker_selected_sha256': tm_selected_sha256(cfg),
                                  'tracemaker_provenance': tm_provenance(cfg),
-                                 'engine_flag_support': tm_flag_support(cfg),  # Step 2 hold round: {finish_rip_walls, pair_negotiate} booleans for the selected engine, or None when unprobeable
+                                 'engine_flag_support': tm_flag_support(cfg),  # Step 2 hold round: {pair_negotiate} boolean for the selected engine, or None when unprobeable
                                  'engine_pin_missing': tm_pinned_install_missing(cfg),  # PR #364 hold round: True when a pinned engine build is configured but not installed (a missed upgrade); False when the pin is installed, and False when no pin is configured (no pinned install to be missing)
                                  'queue_depth': _job_queue.qsize(),
                                  'jobs_running': sum(1 for r in _jobs_snapshot() if r.get('status') == 'running')})

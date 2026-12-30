@@ -33,9 +33,12 @@ applies the same list again to the record it reads from disk."""
 OVERRIDE_KEYS = ('mode', 'max_passes', 'no_tracks_on', 'layer_cost',
                  'strip_existing', 'max_tool_calls',
                  'deterministic', 'route_open_only',
-                 'finish_rip_walls', 'pair_negotiate', 'engine_memory',
+                 'pair_negotiate', 'engine_memory',
                  'engineered_nets',
                  'time_limit_s')
+# Settings that do nothing any more.  Plugins up to 1.13.0 send
+# finish_rip_walls with every job: taken without a word, then dropped.
+RETIRED_KEYS = ('finish_rip_walls',)
 MODES = ('auto', 'llm')
 LLM_REFUSED = ("LLM mode is not allowed on this backend -- use AUTO, or ask an admin "
                "to turn on 'Allow LLM jobs' (routing.allow_llm_jobs)")
@@ -52,7 +55,7 @@ def check_overrides(overrides, routing):
     The mode checked is the one the job would run with, so a job that
     names no mode is held to the saved default."""
     for k in overrides:
-        if k not in OVERRIDE_KEYS:
+        if k not in OVERRIDE_KEYS and k not in RETIRED_KEYS:
             name = k if len(k) <= 64 else k[:64] + '...'
             return (400, 'overrides.' + name, 'override %r is not allowed; allowed keys: %s' % (name, ', '.join(OVERRIDE_KEYS)))
     if 'mode' in overrides and not mode_ok(overrides['mode']):

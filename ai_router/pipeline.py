@@ -562,6 +562,7 @@ FIX_FIRST_S = 300
 # The engine's repair windows on the finished board (tool_engine_repair).
 ENGINE_REPAIR_WORK = 10000000
 ENGINE_REPAIR_S = 300
+FOCUSED_WORK = 10000000  # per connection; see tool_engine_repair(focused=True)
 CLOSE_SLACK_UM = 100     # tool_close_gaps: how far a way may miss the rules to copper that can be moved
 CLOSE_S = 600            # its safety net; the engine bounds the step by work, about a minute
 CLOSE_ALONE_CAP = 6      # nets tried one by one when all together were refused
@@ -4304,7 +4305,7 @@ class Pipeline:
         self.log('reroute_window %s: %s (key %s -> %s)' % (net, st, kb, ka))
         return {'status': st, 'net': net, 'gate': after}
 
-    def tool_engine_repair(self):
+    def tool_engine_repair(self, focused=False):
         # The engine's own repair windows (TraceMaker docs/05-routing.md
         # section 75) on the finished board: every track is fixed copper
         # except near a connection that is still open, where the
@@ -4312,11 +4313,17 @@ class Pipeline:
         # passes start from a bare board, where the engine leaves this
         # off, so AUTO never had it.  Only on a board whose copper is
         # ours: it may lift any unlocked track.
-        self._check_deadline('engine_repair')  # #61
+        # focused: the engine's --route-open-only, the last step of
+        # AUTO.  All of the budget goes to the open connections, each
+        # with several variants of the window, so it finds some that
+        # the plain repair does not (docs/programme-plan.md, Phase 4).
+        step = 'engine_finish' if focused else 'engine_repair'
+        self._check_deadline(step)  # #61
         if self.cfg.get('route_open_only') or not self.cfg.get('strip_existing', True):
-            self._record('engine_repair', {'status': 'skipped_existing_copper'})
+            self._record(step, {'status': 'skipped_existing_copper'})
             return {'status': 'skipped_existing_copper'}
-        if getattr(self, '_repaired_board', None) == self.current:
+        done = '_focused_board' if focused else '_repaired_board'
+        if getattr(self, done, None) == self.current:
             return {'status': 'same_board'}                          # the engine had this very board: the same answer again
         before = self.last_gate if self.last_gate is not None else self.tool_gate()
         kb = _accept_key(before)
@@ -4329,9 +4336,11 @@ class Pipeline:
         if banned: cmdline += ['--no-tracks-on', ','.join(banned)]
         _cost = self._layer_cost_spec(self.current)
         if _cost: cmdline += ['--layer-cost', _cost]
-        work = min(ENGINE_REPAIR_WORK, int(self.cfg.get('work') or ENGINE_REPAIR_WORK))
+        cap = FOCUSED_WORK if focused else ENGINE_REPAIR_WORK
+        work = min(cap, int(self.cfg.get('work') or cap))
         _rem = self._deadline_remaining(); _ign = []
         cmdline += engine_run.route_flags(self.cfg, work, ENGINE_REPAIR_S if _rem is None else max(1, min(ENGINE_REPAIR_S, int(_rem))), ignored_out=_ign)
+        if focused: cmdline.append('--route-open-only')
         self._note_engine_flags_ignored(_ign)
         _oom_base = oom_probe.oom_kill_count(); _t0 = time.time(); rj = {}
         try:
@@ -4339,9 +4348,9 @@ class Pipeline:
                 rc = subprocess.run(cmdline, stdout=lf, stderr=subprocess.STDOUT, timeout=ENGINE_REPAIR_S + 900, **child_registry.spawn_kwargs()).returncode
             self._engine_restore(view, outp, [jp, sp], [log_path])
         except Exception as e:
-            if isinstance(e, subprocess.TimeoutExpired): self._mark_nondeterministic('engine_repair_timeout')
+            if isinstance(e, subprocess.TimeoutExpired): self._mark_nondeterministic(step + '_timeout')
             self._note_memory(engine_run.memory_state(self.cfg, None, _t0))
-            self._record('engine_repair', {'status': 'error', 'detail': str(e)[:200]}); self.log('engine_repair failed: %s' % str(e)[:200])
+            self._record(step, {'status': 'error', 'detail': str(e)[:200]}); self.log('%s failed: %s' % (step, str(e)[:200]))
             return {'status': 'error'}
         try: rj = json.load(open(jp, encoding='utf-8', errors='replace'))
         except Exception: pass
@@ -4349,22 +4358,22 @@ class Pipeline:
         _err = engine_run.engine_error(rc, rj, oom_baseline=_oom_base) or (None if os.path.exists(outp) else 'the engine wrote no board')
         if _err:
             if (rc == -9 or rj.get('exit_code') == -9) and oom_probe.oom_confirmed(_oom_base): self._mark_nondeterministic('engine_oom')
-            self._record('engine_repair', {'status': 'engine_failed', 'detail': _err, 'engine_memory': _mem}); self.log('engine_repair: %s (see %s)' % (_err, log_path))
+            self._record(step, {'status': 'engine_failed', 'detail': _err, 'engine_memory': _mem}); self.log('%s: %s (see %s)' % (step, _err, log_path))
             return {'status': 'engine_failed'}
         if rj.get('time_limited') or rj.get('stopped_by') == 'time': self._mark_nondeterministic('engine_time_limited')
         try: self._worker('refill', '--board', outp, '--out', outp)
-        except Exception as e: self.log('WARNING: refill after engine_repair failed (%s); the gate refills before measuring' % e)
+        except Exception as e: self.log('WARNING: refill after %s failed (%s); the gate refills before measuring' % (step, e))
         self._sidecars(outp)
         prev = self.current; self.current = outp
-        after = self._fix_first('engine_repair', prev, before, self.tool_gate())
+        after = self._fix_first(step, prev, before, self.tool_gate())
         ka = _accept_key(after); ok = ka < kb and _keep_step(after, before)
         if not ok:
             self.current = prev; self.last_gate = before
-        self._repaired_board = self.current
+        setattr(self, done, self.current)
         r = {'status': 'accepted' if ok else 'reverted', 'key_before': kb, 'key_after': ka, 'exit_reason': rj.get('exit_reason'), 'engine_memory': _mem}
-        if not ok: self._note_cap('engine_repair', r, after, before)
-        self._record('engine_repair', r)
-        self.log('engine_repair: %s, open connections %s -> %s' % (r['status'], before.get('unconnected_total'), after.get('unconnected_total')))
+        if not ok: self._note_cap(step, r, after, before)
+        self._record(step, r)
+        self.log('%s: %s, open connections %s -> %s' % (step, r['status'], before.get('unconnected_total'), after.get('unconnected_total')))
         return r
 
     def tool_close_gaps(self):
