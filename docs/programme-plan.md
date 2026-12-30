@@ -250,6 +250,21 @@ Commit this table into `docs/pivot-inventory.md`. Every implemented feature is m
 4. **Moving a small part where the router got stuck** (`nudge.py`, `Pipeline.tool_nudge`): on a finished board with a few open connections, one part beside the open end is moved or turned a little, the engine routes what that opened, and the pair is kept only when it is better by the unchanged acceptance key.
 5. **One measurement on boards never used before,** both arms with the same plugin. These 22 have been tuned on.
 
+Results so far (KiCad 10.0.9, router phase-4-end, AUTO at plugin c4e7a8c unless said; records: ML350 `agent-runs/phase3-place/boards/<board>/<arm>`):
+
+| Board | Before | Now | What did it |
+|---|---|---|---|
+| homerow | 84 open | 0 open | part sizes given (`sizes`) |
+| e3w2q | 25 open | 0 open, 185 copper findings (`r3-9`; also `r3-2`) | picking rule |
+| znuh | 1 open | 0 open (`r3-7`; also `r3-5`) | second-best try, routed fully |
+| juniper | 1 open | 0 open, 23 copper findings, by hand 26 (`r3new`) | placer 0f35efb |
+
+`juniper` could never have been completed: the board has an area without tracks round its antenna, and every one of the ten recorded tries had at least one connected pin in it. The placer only knew areas that forbid footprints. It now keeps such pins out (TraceMaker branch `t3-pins-off-no-track-areas`), and the plugin reports one as a broken rule.
+
+That makes 16 of 22, as many as by hand, put together from separate runs on boards this was tuned on: no verdict. Moving a part (step 4) closed `juniper`'s old layout as well, once the loose end of the old route was taken out.
+
+Not gained: `SpaceTeam` 1 open again (`r3-7`), `han-mosquito` 5 (`r3-10`).
+
 If 1 to 4 do not reach 15 of 22, stop and report which boards miss and why; another placement method is then the owner's decision.
 
 **Left to do:** an engine release whose placer takes `--constraints` (TraceMaker branch `t3-close-gaps`), then merge. Until then a backend answers 409 to `/api/place`.
