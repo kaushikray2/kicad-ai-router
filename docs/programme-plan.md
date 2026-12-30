@@ -242,7 +242,7 @@ Commit this table into `docs/pivot-inventory.md`. Every implemented feature is m
 | `homerow`, keys locked where the designer has them (c3d5ae4) | 84, 0, 0 | 61, 96 |
 | `RWeick`, C6 placed too | 15, 9, 13 | 0, 7 |
 
-**Round 3 (owner's yes, 2026-12-29): IN PROGRESS** on branch `phase3-round3`. No new solver. Target unchanged: 15 of 22 complete. Where the five boards were lost that complete by hand: `homerow` (parts of unknown size, solved by asking), `e3w2q` (the wrong try was picked), `znuh` and `juniper` (one piece of ground each), `ThePurple` (fine tracks at the main chip).
+**Round 3 (owner's yes, 2026-12-29): target MISSED on new boards (15 of 20, 17 needed, verdict below)**, on branch `phase3-round3`. No new solver. Target unchanged: 15 of 22 complete. Where the five boards were lost that complete by hand: `homerow` (parts of unknown size, solved by asking), `e3w2q` (the wrong try was picked), `znuh` and `juniper` (one piece of ground each), `ThePurple` (fine tracks at the main chip).
 
 1. **Picking rule.** Where every try has placement faults, up to a quarter more of them no longer outweighs an open connection (`gate.order`). Of 65 recorded runs it changes two, both `e3w2q`, from 24 and 25 open in the test route to 0.
 2. **Full routes for the best tries** (`flow.place(full=)`): where the winner's test route leaves connections open, AUTO itself routes the best few, up to the first complete one.
@@ -285,6 +285,31 @@ A run that breaks for a technical reason (container, disk) may be started again 
 ```
 
 The 20 boards: `Omarfayed412_STM32-RF__0`, `myriadrf_lc-clock__1`, `microchip-pic-avr-examples_pic16f56q71-audio-light-show-mplab-mcc__0`, `mayermakes_00Keyboard__0`, `mengxyz_esp32_S2_breadboard__0`, `SvenHaedrich_kicad_dali_usb_lpc__0`, `will127534_RPI5-CFE-Hat__0`, `LStranc_WeatherStation__0`, `xtreme8000_picoAVE__1`, `ezod_rc2014-cv-megacart-ram__0`, `GLGPrograms_tinyDiskII__0`, `walclu_smartReflow__0`, `MS71_RTK1010Board__0`, `JWehle_polaroid-trigger__0`, `pierre-girbon_BigFoot__1`, `ryanshappell_12AU7-Amplifier__0`, `Salty-Fanta_PandaPad_OLD_ARDUINO__0`, `solhuebner_LEDBrickHome__0`, `upsidedownlabs_DIY-Muscle-BioAmp-Shield__0`, `chl33_Garage133__0`.
+
+**Verdict of step 5 (2026-12-30): MISSED.** Records: ML350 `agent-runs/phase3-place/VERDICT-new.txt`, `newscore.json`, `newb/<board>/`. KiCad 10.0.9, plugin cd1976a, TraceMaker placer 0f35efb. All 40 runs ended normally, none was started again.
+
+| 20 new boards | By hand | Ours | Needed |
+|---|---|---|---|
+| Complete | 18 | 15 | 17, missed |
+| Complete, and routing added no copper fault | 16 | 14 | 15, missed |
+| Raw clean | 3 | 3 | 3, reached |
+| Placement faults | 38 on 9 boards | 59 on 1 board | 0, missed |
+
+Beside it: 22 connections open by hand, 18 ours. Our first choice with one AUTO only: 14 complete, 19 open. No more placement faults than the hand layout: 19 of 20 boards. With the four boards passed over as misses: 15 of 24. The two arms did not get the same time: by hand one AUTO, ours up to four within two hours; the first-choice line is the comparison with one each.
+
+The boards that were not completed (open connections in the final board):
+
+| Board | By hand | Ours | Our full routes |
+|---|---|---|---|
+| `mengxyz_esp32_S2_breadboard__0` | 0 | 2 | 2, 4, 4 |
+| `ezod_rc2014-cv-megacart-ram__0` | 0 | 2 | 2, 21 |
+| `walclu_smartReflow__0` | 0 | 3 | 3 |
+| `LStranc_WeatherStation__0` | 5 | 5 | 5 |
+| `xtreme8000_picoAVE__1` | 17 | 6 | 6, 15 |
+
+1. **Moving parts (step 4) was never tried in this test.** It shares the two hours with the full routes, and on all five boards those used them up (on two of them with a single layout). The test therefore says nothing about step 4.
+2. **All 59 faults of `MS71_RTK1010Board__0` are parts inside the courtyard of one module, `XA1`,** which covers most of the board. The hand layout has 20 faults by the same check. The board was completed.
+3. These 20 boards are now used up for a verdict.
 
 If 1 to 4 do not reach 15 of 22, stop and report which boards miss and why; another placement method is then the owner's decision.
 

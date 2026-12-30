@@ -60,7 +60,7 @@ Old `.ai-router-markings.json` files are still read. Length matches, switching l
 
 ### Automatic placement (experimental)
 
-**This feature is experimental and turned off until you turn it on**: the plugin asks the first time you click **Place parts (experimental)…**. Routing never places parts by itself. In our final measurement (2026-12-29, 22 development boards, KiCad 10.0.9, TraceMaker placer `ea7ee0a`, plugin `1e21ab8`), 12 boards were fully connected after automatic placement and routing, against 16 with the original hand placement; our target was 15. Without the four boards where placement itself failed, or where parts of unknown size had to stay out, it was 11 against 13 on 18 boards. Look at every result closely before you use it.
+**This feature is experimental and turned off until you turn it on**: the plugin asks the first time you click **Place parts (experimental)…**. Routing never places parts by itself. In our final measurement (2026-12-29, 22 development boards, KiCad 10.0.9, TraceMaker placer `ea7ee0a`, plugin `1e21ab8`), 12 boards were fully connected after automatic placement and routing, against 16 with the original hand placement; our target was 15. Without the four boards where placement itself failed, or where parts of unknown size had to stay out, it was 11 against 13 on 18 boards. With full routing of up to four layouts within two hours (see step 3 below), on 20 boards never used before (2026-12-30, placer `0f35efb`, plugin `cd1976a`), it was 15 against 18 by hand, where 17 were needed: the target was missed again. Look at every result closely before you use it.
 
 The button places the parts of a board and lets you review the result before anything is saved:
 

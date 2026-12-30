@@ -74,7 +74,9 @@ steps after the last engine pass; the acceptance keys are unchanged.
 the first use (config key `placement`), and `POST /api/place` on a
 backend. It missed its target: 12 of 22 development boards complete after
 AUTO, against 16 with the human placement (15 needed); placement faults
-on two boards. Record: `docs/programme-plan.md`, Phase 3.
+on two boards. On 20 boards never used before, with full routing of up
+to four layouts within two hours: 15 complete, against 18 by hand (17
+needed). Record: `docs/programme-plan.md`, Phase 3.
 
 - `ai_router/place/cluster.py` finds what belongs together from the
   netlist (names, values, pin functions, sheets; never positions). The
