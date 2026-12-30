@@ -81,6 +81,9 @@ def rows(result):
     fix, left = result.get('repaired') or [], result.get('left_out') or []
     if left: out.append({'kind': 'left_out', 'level': 'part', 'refs': left, 'text': 'Not placed, because %s did not pass the parts check: %s. Put %s in place by hand, or repair %s in KiCad and place again' % (('it', precheck.some(left, 8), 'it', 'it') if len(left) == 1 else ('they', precheck.some(left, 8), 'them', 'them')), 'x': None, 'y': None})
     if fix: out.append({'kind': 'repaired', 'level': 'note', 'refs': fix, 'text': 'A courtyard was drawn on this board for %s. Correct the footprints in your library too, or Update Footprints from Library takes them away again' % precheck.some(fix, 8), 'x': None, 'y': None})
+    held = {}
+    for f in result.get('stayed') or []: held.setdefault(flow.STAYS.get(f['reason'], f['reason']), []).append(f['ref'])
+    for why, q in held.items(): out.append({'kind': 'note', 'level': 'note', 'refs': q, 'text': 'Not moved (%s): %s. Put them where they belong in KiCad and place again' % (why, precheck.some(q, 8)), 'x': None, 'y': None})
     c = result.get('connectors')
     if c: out.append({'kind': 'note', 'level': 'note', 'refs': c, 'text': '%s free to move. Only you know where your enclosure needs a connector: put it there, lock it in KiCad and place again (%s%s)' % ('%d connectors were' % len(c) if len(c) > 1 else 'A connector was', ', '.join(c[:8]), ', ...' if len(c) > 8 else ''), 'x': None, 'y': None})
     return out
@@ -167,7 +170,7 @@ class Review:
 
     def run_here(self, cfg, tries, scratch, threads=8, log=print, cancelled=lambda: False, engine=None, both_sides=False, full_min=0):
         src, keep = self.source()
-        return flow.place(src, self.intent, cfg, self.round_dir(), seeds=self.seeds(tries), keep=keep, scratch=scratch, threads=threads, engine=engine, log=log, cancelled=cancelled, both_sides=both_sides, full=flow.FINALS if full_min else 0, full_s=60 * full_min, fix_parts=self.fix, leave_out=self.leave, sizes=self.sizes)
+        return flow.place(src, self.intent, cfg, self.round_dir(), seeds=self.seeds(tries), keep=keep, scratch=scratch, threads=threads, engine=engine, log=log, cancelled=cancelled, both_sides=both_sides, full=flow.FINALS if full_min else 0, full_s=60 * full_min, fix_parts=self.fix, leave_out=self.leave, sizes=self.sizes, origin=self.path)
 
     def seeds(self, tries): n = 100 * len(self.results); return range(n + 1, n + tries + 1)      # a new round tries something new
 

@@ -159,6 +159,15 @@ needed). Record: `docs/programme-plan.md`, Phase 3.
   time limit holds for placement jobs too; `tracemaker-place.exe` is
   found beside `tracemaker.exe`; board outlines may have Bezier curves or
   come from a footprint.
+- A second review led to these: teardrops of the old layout are taken off
+  the new board (they were copper at the old places of the pads); parts
+  the placer never moves (with a keepout of their own, a single pad, a
+  mounting hole, connectors at the edge) are listed, and one that lies
+  beside the board does not pass the parts check; moves of small parts
+  that cost a rule or a placement fault are not kept; rules of project
+  footprint libraries hold in "Place the rest again" too; the time limit
+  holds for placing on this computer; closing the window asks before an
+  unsaved result is lost.
 - Backend: job kind `place` with the options `keep`, `scratch`,
   `both_sides`, `tries`, `full_min`, `seed`, `fix_parts`, `leave_out` and `sizes`; report at `GET /api/runs/<id>/place` and on the job page.
 

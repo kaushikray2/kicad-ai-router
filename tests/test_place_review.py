@@ -158,3 +158,62 @@ def test_the_record_of_a_backend_job_names_no_server_folder(tmp_path, monkeypatc
     monkeypatch.setattr(gate, 'drc', lambda board, out, cli=None, **k: {'violations': [], 'unconnected_items': [{}] * ('probe' in out)}); monkeypatch.setattr(gate, 'probe', lambda *a: {'vias': 0, 'length_mm': 1.0}); monkeypatch.setattr(flow, 'route_fully', full_route({1: 0}, {1: 2}))
     run_job.run_place({'placer_path': exe, 'deadline_epoch': time.time() + 9999}, str(j), {'tries': 1, 'full_min': 1}, lambda **k: rec.update(k)); r = json.loads((j / 'place.json').read_text(encoding='utf-8'))
     assert r['routed'] == 'placed.kicad_pcb.routed' and rec['placement']['copper_faults_added'] == 2 and rec['deadline_hit'] is False and rec['nondeterministic'] is False
+
+
+# ------------------------------------------------------------ the second review
+TEAR = '(zone (net "%s") (layer "F.Cu") (uuid "%s") (name "$teardrop_padvia$") (hatch full 0.1) (priority 30000) (attr (teardrop (type padvia))) (connect_pads yes (clearance 0)) (polygon (pts (xy 1 1) (xy 2 1) (xy 2 2))))\n'
+
+
+def test_teardrops_go_with_the_tracks_and_other_zones_stay():
+    pour = '(zone (net "GND") (layer "F.Cu") (uuid "%s") (name "attr") (polygon (pts (xy 0 0) (xy 9 0) (xy 9 9))))\n' % (U % 9); t = FULL.rstrip()[:-1] + TEAR % ('SIG', U % 7) + pour + TEAR % ('GND', U % 8) + ')\n'
+    n = flow.strip_copper(FULL)[1]; out, gone = flow.strip_copper(t); assert 'teardrop' not in out and pour.strip() in out and gone == n and len(kicad_text.Board(out).spans('zone')) == 1
+
+
+def test_a_part_the_placer_never_moves_has_to_be_on_the_board(tmp_path, monkeypatch):
+    monkeypatch.setattr(gate, 'drc', lambda *a, **k: {}); keepout = '(zone (net 0) (layers "F.Cu") (keepout (tracks not_allowed)) (polygon (pts (xy 0 0) (xy 1 0) (xy 1 1)))) (pad'
+    pads = [('1', 'SIG', '', -1, 0), ('2', 'GND', '', 1, 0)]; radio = lambda x: fp('U9', 'ESP32', x, 30, pads).replace('(pad', keepout, 1); b = tmp_path / 'b.kicad_pcb'
+    kinds = lambda *p, **k: [(r['refs'], r['text']) for r in precheck.check(str(b), board(*p), **k) if r['kind'] == 'beside']
+    got = kinds(radio(200), fp('TP1', '', 210, 30, pads[:1]), fp('TP2', '', 40, 30, pads[:1]), two('R1', '1k', 220, 30, 'SIG', 'GND'), fp('H1', '', 230, 30, [('1', '', '', 0, 0), ('2', '', '', 1, 0)]))
+    assert sorted(r for q, _t in got for r in q) == ['H1', 'TP1', 'U9'] and 'antenna' in dict((q[0], t) for q, t in got)['U9']         # R1 is moved onto the board, TP2 is there
+    assert kinds(radio(40)) == [] and kinds(radio(200), keep=('U9',)) == [] and kinds(radio(200).replace('(property', '(locked yes) (property', 1)) == []
+
+
+def test_the_window_lists_the_parts_that_were_not_moved(placed):
+    _b, run = placed; r = run(seeds=(1,)); assert r['stayed'] == [] and not any('Not moved' in x['text'] for x in review.rows(r))
+    r['stayed'] = [{'ref': 'U9', 'reason': 'has a keepout'}, {'ref': 'TP1', 'reason': 'single pad (via, test point, fiducial)'}, {'ref': 'TP2', 'reason': 'single pad (via, test point, fiducial)'}]
+    assert [x['refs'] for x in review.rows(r) if 'Not moved' in x['text']] == [['U9'], ['TP1', 'TP2']]
+
+
+def test_moves_that_cost_a_rule_are_not_kept(placed, monkeypatch):
+    b, run = placed; monkeypatch.setattr(flow, 'route_fully', full_route({1: 1})); bad = [True]
+    def nudge(r, *a): n = r['board'].replace('placed', 'nudged'); t = open(r['board'], encoding='utf-8').read(); open(n, 'w', encoding='utf-8').write(t); return {'full_open': 0, 'full_copper': 5, 'routed': n, 'nudged': [{'ref': 'C2'}], 'board': n}
+    monkeypatch.setattr(flow, 'nudge', nudge); real = gate.findings; monkeypatch.setattr(gate, 'findings', lambda b, *a: real(b, *a) + ([{'kind': 'room', 'refs': ['C2'], 'mm': None, 'limit': None, 'hard': True, 'x': 0, 'y': 0, 'why': 'x'}] if bad[0] and judging else []))
+    judging = []; judge = gate.judge
+    def watched(board, *a, **k):
+        judging[:] = ['nudged'] * ('nudged' in board); return judge(board, *a, **k)
+    monkeypatch.setattr(gate, 'judge', watched)
+    r = run(seeds=(1,), full=1); assert r['nudged'] == [] and r['full_open'] == 1 and not any(f['hard'] for f in r['findings']) and 'nudged' not in r['routed']
+    bad[0] = False; r = run(seeds=(1,), full=1); assert r['nudged'] and r['full_open'] == 0 and r['copper_added'] == 5
+
+
+def test_a_later_round_reads_the_library_rules_beside_the_users_board(placed, monkeypatch, tmp_path):
+    b, _run = placed; asked = []; real = gate.library; monkeypatch.setattr(gate, 'library', lambda p, q: asked.append(p) or real(p, q)); v = review.Review(str(b), None, str(tmp_path / 'w')); cfg = {'placer_path': write_fake_exe(str(tmp_path / 'tracemaker-place'), PLACER)}
+    for _ in range(2): v.add(v.run_here(cfg, 1, True, log=lambda s: None))
+    assert asked == [str(b)] * 2
+
+
+def test_a_name_used_twice_cannot_be_kept(tmp_path, monkeypatch):
+    monkeypatch.setattr(gate, 'drc', lambda *a, **k: {}); t = board(two('C1', '1u', 10, 10, 'A', 'B'), two('C1', '1u', 20, 10, 'A', 'B'), two('R1', '1k', 30, 10, 'A', 'B'))
+    assert any(r['kind'] == 'duplicate_footprints' and r['refs'] == ['C1'] for r in precheck.check(str(tmp_path / 'b.kicad_pcb'), t, keep=('C1',)))
+
+
+def test_a_run_that_finished_does_not_say_it_was_cut_short(placed, monkeypatch):
+    _b, run = placed; now = [0.]; real = gate.judge; monkeypatch.setattr(flow, 'time', types.SimpleNamespace(time=lambda: now[0], sleep=time.sleep))
+    def judge(*a, **k): now[0] += 60; return real(*a, **k)
+    monkeypatch.setattr(gate, 'judge', judge); r = run({'deadline_epoch': 100.}, seeds=(1, 2)); assert len(r['candidates']) == 2 and not r['deadline_hit']
+    now[0] = 0.; assert run({'deadline_epoch': 100.}, seeds=(1, 2, 3))['deadline_hit']
+
+
+def test_the_time_limit_holds_on_this_computer_too(monkeypatch):
+    D, d = dialog(monkeypatch, None, {'time_limit_s': 60}); got = []; d.engine = None; d.rev.run_here = lambda cfg, *a, **k: got.append(cfg) or 'r'
+    assert D.PlaceDialog._local(d, 1, True) == 'r' and 0 < got[0]['deadline_epoch'] - time.time() <= 60 and 'deadline_epoch' not in d.cfg

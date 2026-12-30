@@ -214,6 +214,16 @@ def _erc(path, cli):
         with open(out, encoding='utf-8') as f: return [v for s in json.load(f).get('sheets') or [] for v in s.get('violations') or []]
 
 
+def _held(b, f):
+    """Why the placer leaves this part where it is, or None."""
+    text = b.text[f['span'][0]:f['span'][1]]; ref = (f['ref'] or '').upper()
+    if f['keepouts']: return 'an area of its own that must stay free (often an antenna)'
+    if '"Edge.Cuts"' in text: return 'a piece of the board outline in it'
+    if 'MOUNTINGHOLE' in f['lib'].upper() or re.match(r'MH|H\d', ref) and not any(p['net'] for p in f['pads']): return 'the use of a mounting hole'
+    if 'board_only' in f['attr'] or ref.startswith('REF**'): return 'no symbol'
+    return 'only one pad' if len(f['pads']) == 1 else None
+
+
 def check(path, text=None, cli=None, keep=(), schematic=True, engine=None, references=None):
     """Everything that is wrong with the parts of a board.  Parts that stay
     where they are (locked, or in `keep`) are not placed and not judged.
@@ -241,7 +251,10 @@ def check(path, text=None, cli=None, keep=(), schematic=True, engine=None, refer
             if (u > w or v > h) and math.hypot(u, v) > math.hypot(w, h): add('too_big', name(f), 'larger than the board', 'check the footprint and the board outline')
     twice = collections.Counter(f['ref'] for f in b.footprints if f['ref'] and not f['ref'].startswith('REF**') and any(p['net'] for p in f['pads']))
     for r, n in twice.items():
-        if n > 1 and r in go: add('duplicate_footprints', r, *KICAD['duplicate_footprints'])
+        if n > 1 and (r in go or r in keep): add('duplicate_footprints', r, *KICAD['duplicate_footprints'])      # nor can a name used twice be kept
+    for f in F:
+        why = seg and not any(gate.on_board(seg, p['x'], p['y']) for p in f['pads']) and _held(b, f)
+        if why: add('beside', name(f), 'not on the board, and the placer does not move a part with %s' % why, 'put it in its place in KiCad')
     had = False; own = gate.owners(b)
     try:
         found, had = _kicad(path, cli) if schematic else (_kicad(path, cli)[0], False); lost = []; other = []

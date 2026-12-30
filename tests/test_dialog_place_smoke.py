@@ -48,6 +48,7 @@ def main():
     e = wx.MouseEvent(wx.wxEVT_LEFT_DOWN); e.SetPosition(wx.Point(int(x * k + ox), int(y * k + oy))); dlg.pic.GetEventHandler().ProcessEvent(e); assert dlg.rev.keep == {'U1'}, dlg.rev.keep
     opened = []; D.kicad_tools.open_board = opened.append; dlg.look(); assert os.path.isfile(opened[0]) and os.path.dirname(opened[0]) != d
     dlg.ask_save = lambda: False; assert dlg.save() is None and os.listdir(d).count('b-placed.kicad_pcb') == 0
+    left = []; dlg.ask_leave = lambda: left.append(1) and False; dlg.Show(); dlg.close(); assert left and dlg.IsShown(), 'an unsaved result is not lost without a yes'
     dlg.ask_save = lambda: True; p = dlg.save(); assert os.path.basename(p) == 'b-placed.kicad_pcb' and open(path, encoding='utf-8').read() == FULL
     dlg.engine.run = lambda *a, **k: (_ for _ in ()).throw(RuntimeError('no room on the board')); dlg.start(); wait(dlg); assert 'no room on the board' in dlg.head.GetLabel() and dlg.go.IsEnabled()
     dlg.Destroy()

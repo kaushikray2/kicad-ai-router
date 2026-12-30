@@ -36,20 +36,29 @@ from . import child, cluster, gate, precheck, solver
 FAILED = (RuntimeError, OSError, ValueError, subprocess.SubprocessError, pipeline.PipelineError)
 
 
+# why the placer leaves a part where it is, where the user may not expect it
+STAYS = {'has a keepout': 'an area of their own that must stay free', 'has Edge.Cuts': 'a piece of the board outline in the footprint', 'single pad (via, test point, fiducial)': 'only one pad', 'mounting hole': 'mounting holes', 'edge connector': 'connectors at the board edge'}
+
+
 def _write(path, text):
     with open(path, 'w', encoding='utf-8', newline='') as f: f.write(text)
 
 
+_TEAR = re.compile(r'\(attr\s+\(teardrop\b')
+
+
 def strip_copper(text):
     """The board without tracks and vias: the parts they join are about to
-    move.  Zones stay; locked tracks and vias too."""
-    b = kicad_text.Board(text); drop = []
+    move.  Zones stay; locked tracks and vias too.  Teardrops go: they are
+    copper at the old places of the pads, and KiCad makes new ones when it
+    fills the zones."""
+    b = kicad_text.Board(text); drop = []; tears = [s for s in b.spans('zone') if _TEAR.search(text, s[0], s[1])]
     for kind in ('segment', 'arc', 'via'):
         for s in b.spans(kind):
             t = kicad_text.parse(text, s[0])[0]
             if 'locked' in t or kicad_text._val(t, 'locked') == 'yes': continue
             drop.append(s)
-    return kicad_text.replace_spans(text, [kicad_text.drop_span(text, *s) for s in drop]), len(drop)
+    return kicad_text.replace_spans(text, [kicad_text.drop_span(text, *s) for s in drop + tears]), len(drop)
 
 
 def positions(text):
@@ -211,7 +220,7 @@ def place(board_path, intent, cfg, work, cancelled=lambda: False, **options):
     with child.stopping(cancelled): return _place(board_path, intent, cfg, work, cancelled=cancelled, **options)
 
 
-def _place(board_path, intent, cfg, work, seeds=range(1, TRIES + 1), keep=(), scratch=True, route=True, probe_s=300, threads=8, effort=None, engine=None, log=print, cancelled=lambda: False, both_sides=False, finals=FINALS, quick_s=QUICK_S, full=0, full_s=0, fix_parts=False, leave_out=(), sizes=None):
+def _place(board_path, intent, cfg, work, seeds=range(1, TRIES + 1), keep=(), scratch=True, route=True, probe_s=300, threads=8, effort=None, engine=None, log=print, cancelled=lambda: False, both_sides=False, finals=FINALS, quick_s=QUICK_S, full=0, full_s=0, fix_parts=False, leave_out=(), sizes=None, origin=None):
     """`keep`: references that stay where they are ("lock what I like").
     `scratch`: from nothing; False improves the placement it finds.
     `both_sides`: small parts may move to the other side of the board.
@@ -226,7 +235,9 @@ def _place(board_path, intent, cfg, work, seeds=range(1, TRIES + 1), keep=(), sc
     those that can be, on the new board; those in `leave_out` stay where
     they are; `sizes` gives the body of parts whose footprint does not show
     it ({ref: (width, height) or (width, height, x, y)}, see
-    precheck.courtyard); with any other, precheck.NotReady is raised."""
+    precheck.courtyard); with any other, precheck.NotReady is raised.
+    `origin`: the user's own board where `board_path` is an earlier result;
+    the project's footprint libraries are beside it."""
     t0 = time.time(); os.makedirs(work, exist_ok=True); end = (cfg or {}).get('deadline_epoch'); hit = []
     def over(): return bool(end and time.time() >= end and (hit or hit.append(1) or True))
     with open(board_path, encoding='utf-8', newline='') as f: text = f.read()
@@ -235,7 +246,7 @@ def _place(board_path, intent, cfg, work, seeds=range(1, TRIES + 1), keep=(), sc
     leave_out = sorted(set(leave_out)); held = precheck.loose(text, leave_out); text = precheck.hold(text, held); text, fixed = precheck.repair(text, (checked if fix_parts else []) + own, sizes)
     if fixed: log('repaired before placing (a courtyard was drawn): ' + precheck.some(fixed, 12))
     if leave_out: log('not placed, because they did not pass the parts check: ' + precheck.some(leave_out, 12))
-    parts = cluster.Parts(text, intent); lib, rules = gate.library(board_path, parts.b); spec = cluster.propose(text, intent, rules)
+    parts = cluster.Parts(text, intent); lib, rules = gate.library(origin or board_path, parts.b); spec = cluster.propose(text, intent, rules)
     unknown = sorted(set(keep) - {f['ref'] for f in parts.b.footprints})
     if unknown: raise ValueError('not on the board: %s' % ', '.join(unknown))
     have = {a['ref'] for a in spec['anchors']}; spec['anchors'] += [{'ref': r, 'why': 'kept by you'} for r in sorted(set(keep) - have)]
@@ -262,7 +273,7 @@ def _place(board_path, intent, cfg, work, seeds=range(1, TRIES + 1), keep=(), sc
         except child.Cancelled: break
         except FAILED as e:
             errors.append('try %d: %s' % (s, e)); log(errors[-1]); continue
-        r.update(seed=s, legal=rep['legal'], movable=sorted(mv), arrangement=(rep.get('arrange') or {}).get('index', 0), packed=bool((rep.get('legalise') or {}).get('packed'))); res.append(r); said(s, r)
+        r.update(seed=s, legal=rep['legal'], movable=sorted(mv), stayed=[f for f in rep.get('fixed_parts') or [] if f.get('reason') in STAYS and f.get('ref')], arrangement=(rep.get('arrange') or {}).get('index', 0), packed=bool((rep.get('legalise') or {}).get('packed'))); res.append(r); said(s, r)
     if not res: raise RuntimeError('no placement came out. ' + '; '.join(errors))
     ranked = [res[i] for i in gate.order(res)]; w = ranked[0]
     if short and w['open']:                       # nothing complete yet: the best few get the time the winner deserves
@@ -290,13 +301,17 @@ def _place(board_path, intent, cfg, work, seeds=range(1, TRIES + 1), keep=(), sc
             if not w['full_open'] or cancelled() or over() or time.time() >= stop: break
             try:
                 n = nudge(r, cfg, stop, log)
-                if n: n.update({k: v for k, v in gate.judge(n['board'], spec, os.path.dirname(n['board']), cfg, movable=set(r['movable']) or None, route=False, lib=lib).items() if k in ('faults', 'findings')}); n['findings'] += [f for f in r['findings'] if f['kind'] == 'walled' and not {m['ref'] for m in n['nudged']} & set(f['refs'])]; r.update(n); w = gate.routed(ways)[0]
+                if not n: continue
+                n.update({k: v for k, v in gate.judge(n['board'], spec, os.path.dirname(n['board']), cfg, movable=set(r['movable']) or None, route=False, lib=lib).items() if k in ('faults', 'findings', 'own_copper')}); n['findings'] += [f for f in r['findings'] if f['kind'] == 'walled' and not {m['ref'] for m in n['nudged']} & set(f['refs'])]; new = dict(r, **n)
+                if gate.routed([r, new])[0] is new: r.update(n); w = gate.routed(ways)[0]
+                else: log('try %d: the moves are not kept: they connect more but cost a rule or a placement fault' % r['seed'])
             except child.Cancelled: break
             except FAILED as e: errors.append('try %d, moving parts: %s' % (r['seed'], e)); log(errors[-1])
+        if w.get('full_open'): over()                 # the limit may have cut the last step short
     with open(w.get('routed') or w['board'], encoding='utf-8', newline='') as f: placed = precheck.hold(f.read(), held, on=False)
     final = os.path.join(work, 'placed.kicad_pcb'); _write(final, placed)
     for s, e in side: shutil.copyfile(s, os.path.join(work, 'placed' + e))
     out = {'version': 1, 'placed': final, 'seed': w['seed'], 'legal': w['legal'], 'faults': w['faults'], 'findings': w['findings'], 'open': w['open'], 'full_open': w.get('full_open'), 'full_copper': w.get('full_copper'), 'copper_added': None if w.get('full_copper') is None else max(0, w['full_copper'] - (w.get('own_copper') or 0)), 'routed': w.get('routed'), 'nudged': w.get('nudged') or [], 'vias': w['vias'], 'length_mm': w['length_mm'],
-           'moved': moved(positions(bare), positions(placed)), 'spec': spec, 'connectors': [r for r in w['movable'] if (parts.parts.get(r) or {}).get('cls') == 'conn' and not r.startswith('JP')], 'removed_copper': gone, 'both_sides': bool(both_sides), 'packed': w['packed'], 'repaired': fixed, 'left_out': leave_out, 'part_notes': [r for r in checked if r['level'] == 'note'], 'errors': errors, 'deadline_hit': over(), 'seconds': round(time.time() - t0, 1),
+           'moved': moved(positions(bare), positions(placed)), 'spec': spec, 'connectors': [r for r in w['movable'] if (parts.parts.get(r) or {}).get('cls') == 'conn' and not r.startswith('JP')], 'removed_copper': gone, 'both_sides': bool(both_sides), 'packed': w['packed'], 'stayed': w.get('stayed') or [], 'repaired': fixed, 'left_out': leave_out, 'part_notes': [r for r in checked if r['level'] == 'note'], 'errors': errors, 'deadline_hit': bool(hit), 'seconds': round(time.time() - t0, 1),
            'candidates': [{k: r[k] for k in ('seed', 'arrangement', 'legal', 'open', 'vias', 'length_mm', 'short_open', 'full_open', 'full_copper', 'full_s') if k in r} | {'faults': len(r['faults']), 'missed': len(r['findings'])} for r in res]}
     _write(os.path.join(work, 'result.json'), json.dumps(out, indent=1)); return out

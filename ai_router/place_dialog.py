@@ -23,12 +23,12 @@ import os, tempfile, threading, webbrowser
 import wx
 
 try:
-    from . import backend_client, intent as I, kicad_tools, ui_model
-    from .place import review as R, solver
+    from . import backend_client, intent as I, kicad_tools, pipeline, ui_model
+    from .place import child, review as R, solver
 except ImportError:   # loaded as a loose file
     import importlib, sys
     _here = os.path.dirname(os.path.abspath(__file__)); sys.path.append(os.path.dirname(_here)); _p = os.path.basename(_here)
-    backend_client, I, kicad_tools, ui_model, R, solver = (importlib.import_module('%s.%s' % (_p, m)) for m in ('backend_client', 'intent', 'kicad_tools', 'ui_model', 'place.review', 'place.solver'))
+    backend_client, I, kicad_tools, pipeline, ui_model, child, R, solver = (importlib.import_module('%s.%s' % (_p, m)) for m in ('backend_client', 'intent', 'kicad_tools', 'pipeline', 'ui_model', 'place.child', 'place.review', 'place.solver'))
 
 LEVEL = {'fault': ('Fault', wx.Colour(200, 0, 0)), 'broken': ('Rule', wx.Colour(170, 100, 0)), 'wish': ('Suggestion', wx.Colour(90, 90, 90)), 'note': ('Note', wx.Colour(20, 90, 190)), 'board': ('Board', wx.Colour(200, 0, 0)), 'part': ('Part', wx.Colour(200, 0, 0))}
 
@@ -157,7 +157,7 @@ class PlaceDialog(wx.Dialog):
         super().__init__(parent, title='Place parts (experimental) \u2014 %s' % os.path.basename(board_path), style=wx.DEFAULT_DIALOG_STYLE | wx.RESIZE_BORDER)
         self.cfg, self.engine, self.tmp, self.saved = cfg, engine, tempfile.TemporaryDirectory(), None
         it = I.load(board_path) if cfg.get('engineered_nets', True) else None
-        self.rev = R.Review(board_path, it.data if it else None, self.tmp.name); self.stop = threading.Event(); self.running = False
+        self.rev = R.Review(board_path, it.data if it else None, self.tmp.name); self.stop = threading.Event(); self.running = False; self.kept_result = None
         box = wx.BoxSizer(wx.VERTICAL); top = wx.BoxSizer(wx.HORIZONTAL); note = wx.StaticText(self, label=NOTICE, style=wx.ST_NO_AUTORESIZE); note.SetForegroundColour(wx.Colour(170, 100, 0)); box.Add(note, 0, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.TOP, 8)
         self.how = wx.Choice(self, choices=['New placement of all parts', 'Improve the placement there is']); self.how.SetSelection(0)
         self.tries = wx.SpinCtrl(self, min=1, max=24, initial=R.flow.TRIES, size=(60, -1)); self.tries.SetToolTip('Every try is placed and routed for a short time; the best few are routed longer, and the best one is shown. More tries take longer.')
@@ -233,10 +233,11 @@ class PlaceDialog(wx.Dialog):
         run = self._remote if self.cfg.get('use_backend') and not self.engine else self._local
         def work():
             try:
-                self._say('Checking the parts\u2026'); bad = self.rev.check(self.cfg)
+                self._say('Checking the parts\u2026'); 
+                with child.stopping(self.stop.is_set): bad = self.rev.check(self.cfg)
                 if (bad or self.rev.unsized()) and not self._decide(bad): raise Stopped()
                 r, err = run(tries, scratch, both, full), None
-            except Stopped: r, err = None, 'Stopped.'
+            except (Stopped, child.Cancelled): r, err = None, 'Stopped.'
             except Exception as e: r, err = None, str(e) or type(e).__name__
             wx.CallAfter(self._done, r, err)
         threading.Thread(target=work, daemon=True).start()
@@ -279,7 +280,7 @@ class PlaceDialog(wx.Dialog):
         d.SetYesNoLabels('Repair and place' if not out else 'Repair, and place without the others' if fix else 'Place without them', 'Stop, I will correct them'); yes = d.ShowModal() == wx.ID_YES; d.Destroy(); return yes
 
     def _local(self, tries, scratch, both=False, full=0):
-        try: r = self.rev.run_here(self.cfg, tries, scratch, threads=max(1, min(16, os.cpu_count() or 1)), log=self._say, cancelled=self.stop.is_set, engine=self.engine, both_sides=both, full_min=full)
+        try: r = self.rev.run_here(pipeline.with_deadline(self.cfg), tries, scratch, threads=max(1, min(16, os.cpu_count() or 1)), log=self._say, cancelled=self.stop.is_set, engine=self.engine, both_sides=both, full_min=full)
         except Exception:
             if self.stop.is_set(): raise Stopped()
             raise
@@ -339,8 +340,12 @@ class PlaceDialog(wx.Dialog):
         if not self.rev.last or not self.ask_save(): return None
         try: self.saved = self.rev.save()
         except OSError as e: wx.MessageBox('The board was not saved: %s' % e, 'Place parts', wx.OK | wx.ICON_ERROR, self); return None
-        self._add('Saved: %s' % self.saved); self.head.SetLabel('Saved as %s. Route that board next.' % os.path.basename(self.saved)); return self.saved
+        self._add('Saved: %s' % self.saved); self.head.SetLabel('Saved as %s. %s' % (os.path.basename(self.saved), 'It has its tracks; check it in KiCad.' if self.rev.last.get('full_open') == 0 else 'It has its tracks, but some connections are open.' if self.rev.last.get('routed') else 'Route that board next.')); self.kept_result = self.rev.last; return self.saved
+
+    def ask_leave(self):
+        return wx.MessageBox('The placement is still running. Stop it and close?' if self.running else 'The result has not been saved. Close and lose it?', 'Place parts', wx.YES_NO | wx.NO_DEFAULT | wx.ICON_WARNING, self) == wx.YES
 
     def close(self):
+        if (self.running or self.rev.last and self.rev.last is not self.kept_result) and not self.ask_leave(): return
         if self.running: self.stop.set()
         self.EndModal(wx.ID_OK if self.saved else wx.ID_CANCEL) if self.IsModal() else self.Hide()
