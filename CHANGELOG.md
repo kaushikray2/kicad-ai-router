@@ -137,7 +137,14 @@ needed). Record: `docs/programme-plan.md`, Phase 3.
   complete, and the new board has its tracks. If none is and
   the best has four or fewer connections left, small parts beside them are
   moved a little (`nudge.py`),
-  and a move is kept only when it connects more without a new fault.
+  and a move is kept only when it connects more without a new fault. That
+  has up to 40 minutes of its own after the full routing: in the test on
+  new boards the full routes had used up the time on every board that
+  needed it.
+- A chip's pin that the parts round it shut in, so that neither a track
+  nor a via gets out, is reported and counts as a broken rule, so a try
+  without one is preferred. The proof is the router's own, from the test
+  route's report; it takes no extra time.
 - A pin in an area where no tracks are allowed, as around an antenna, is
   reported: nothing can connect it. The placer no longer puts one there
   (TraceMaker 0f35efb).

@@ -202,7 +202,8 @@ def place(board_path, intent, cfg, work, seeds=range(1, TRIES + 1), keep=(), scr
     `full`: when the winner's test route leaves connections open, so many of
     the best are routed by AUTO itself, within `full_s` seconds in all (0: no
     limit), up to the first that comes out complete; the result then has its
-    tracks.
+    tracks.  Where none is complete, small parts beside the last open ends
+    are moved, the best try first, for at most pipeline.NUDGE_S seconds more.
     Parts that fail the parts check are not placed: `fix_parts` repairs
     those that can be, on the new board; those in `leave_out` stay where
     they are; `sizes` gives the body of parts whose footprint does not show
@@ -263,11 +264,13 @@ def place(board_path, intent, cfg, work, seeds=range(1, TRIES + 1), keep=(), scr
             r['full_s'] = round(time.time() - t1); ways.append(r); log('try %d: %s connections open after the full route' % (r['seed'], r['full_open']))
             if r['full_open'] == 0: break
         if ways: w = min(ways, key=lambda r: r['full_open'])
-        if ways and w['full_open'] and not cancelled() and not (until and time.time() >= until):
+        stop = time.time() + pipeline.NUDGE_S     # its own time: full routes that ran into their limit would leave none
+        for r in sorted(ways, key=lambda r: r['full_open']):
+            if not w['full_open'] or cancelled() or time.time() >= stop: break
             try:
-                n = nudge(w, cfg, until, log)
-                if n: n.update({k: v for k, v in gate.judge(n['board'], spec, os.path.dirname(n['board']), cfg, movable=set(w['movable']) or None, route=False, lib=lib).items() if k in ('faults', 'findings')}); w.update(n)
-            except (RuntimeError, OSError, ValueError, pipeline.PipelineError) as e: errors.append('try %d, moving parts: %s' % (w['seed'], e)); log(errors[-1])
+                n = nudge(r, cfg, stop, log)
+                if n: n.update({k: v for k, v in gate.judge(n['board'], spec, os.path.dirname(n['board']), cfg, movable=set(r['movable']) or None, route=False, lib=lib).items() if k in ('faults', 'findings')}); n['findings'] += [f for f in r['findings'] if f['kind'] == 'walled' and not {m['ref'] for m in n['nudged']} & set(f['refs'])]; r.update(n); w = min(ways, key=lambda r: r['full_open'])
+            except (RuntimeError, OSError, ValueError, pipeline.PipelineError) as e: errors.append('try %d, moving parts: %s' % (r['seed'], e)); log(errors[-1])
     with open(w.get('routed') or w['board'], encoding='utf-8', newline='') as f: placed = precheck.hold(f.read(), leave_out, on=False)
     final = os.path.join(work, 'placed.kicad_pcb'); _write(final, placed)
     for s, e in side: shutil.copyfile(s, os.path.join(work, 'placed' + e))

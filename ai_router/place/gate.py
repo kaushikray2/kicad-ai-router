@@ -204,6 +204,20 @@ def shut_in(b, movable=None):
     return out
 
 
+def walled(b, report, movable=None):
+    """Pins the parts round them shut in: the router's own proof over the bare
+    placement (its report's why_open), so such a connection cannot be made
+    before something moves.  A pin that only its own part shuts in is no
+    fault of the placement."""
+    by = b.by_ref(); out = []; done = set()
+    for e in ((report or {}).get('why_open') or {}).get('proved') or []:
+        ref, _d, num = str(e.get('pin') or '').rpartition('.'); near = [str(w).rpartition('.')[0] for w in e.get('walls') or []]
+        near = [r for r in dict.fromkeys(near) if r in by and r != ref]
+        if ref not in by or (ref, num) in done or not near or movable is not None and not movable & {ref, *near}: continue
+        done.add((ref, num)); p = next((p for p in by[ref]['pads'] if p['num'] == num), by[ref]); out.append({'kind': 'walled', 'refs': [ref] + near, 'mm': None, 'limit': None, 'hard': True, 'x': p['x'], 'y': p['y'], 'why': 'pin %s' % num})
+    return out
+
+
 def library(board_path, b):
     """The rules of the footprints a board uses: ({fpid: library rules or
     None}, {ref: AIRule fields}).  The board's own fields win, as in the audit."""
@@ -265,6 +279,8 @@ def judge(board, spec, work, cfg, movable=None, route=True, time_s=600, threads=
             if os.path.isfile(s):
                 with open(s, 'rb') as f, open(os.path.splitext(o)[0] + ext, 'wb') as g: g.write(f.read())
         j = drc(o, os.path.join(work, 'probe.drc.json'), cli); r['open'] = len(j.get('unconnected_items') or [])
+        if r['open'] and os.path.isfile(o + '.json'):
+            with open(o + '.json', encoding='utf-8', errors='replace') as f: r['findings'] += walled(b, json.load(f), movable)
     r['key'] = key(r); return r
 
 

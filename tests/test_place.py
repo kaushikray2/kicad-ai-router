@@ -193,9 +193,27 @@ def test_the_best_few_are_routed_fully_until_one_is_complete(placed, monkeypatch
     r = run(seeds=tries); assert not asked and r['seed'] == 2 and r['full_open'] is None and 'test route' in review.headline(r) and not kicad_text.Board(open(r['placed'], encoding='utf-8').read()).tracks()                                        # only when asked for
     r = run(seeds=tries, full=4); assert asked == [22, 21, 23] and (r['seed'], r['full_open']) == (3, 0) and kicad_text.Board(open(r['placed'], encoding='utf-8').read()).tracks() and 'fully routed' in review.headline(r)         # the best first, and no more after the first complete one
     assert [c.get('full_open') for c in r['candidates']] == [1, 2, 0, None] and not nudged
-    asked.clear(); r = run(seeds=tries, full=2); assert asked == [22, 21] and (r['seed'], r['full_open']) == (1, 1) and nudged == [(1, 1)]               # none complete: the one with the fewest open
+    asked.clear(); r = run(seeds=tries, full=2); assert asked == [22, 21] and (r['seed'], r['full_open']) == (1, 1) and nudged == [(1, 1), (2, 2)]               # none complete: the one with the fewest open; parts are moved on that first, then on the next
+    until = []; now = [1000.]
+    def late(board, cfg, stop, log): now[0] = stop + 5; return full(board, cfg, stop, log)
+    with monkeypatch.context() as m:                                                                                              # a full route that ran past its limit: moving parts has its own time
+        m.setattr(flow, 'nudge', lambda r, cfg, stop, log: until.append(stop) or {'full_open': 0, 'nudged': [{'ref': 'C2'}], 'board': r['board'], 'routed': r['routed']})
+        m.setattr(flow, 'route_fully', late); m.setattr(flow.time, 'time', lambda: now[0]); r = run(seeds=tries, full=2, full_s=60)
+    assert until == [1065. + flow.pipeline.NUDGE_S] and (r['seed'], r['full_open'], r['nudged']) == (2, 0, [{'ref': 'C2'}])
     done[22] = None; asked.clear(); r = run(seeds=tries, full=2); assert r['seed'] == 1 and 'no engine' in ' '.join(r['errors'])  # one that fails costs nothing
     open_[22] = 0; asked.clear(); r = run(seeds=tries, full=4); assert not asked and r['seed'] == 2                              # the test route was complete: nothing to find out
+
+
+def test_a_pin_the_parts_round_it_shut_in_counts_as_a_broken_rule(tmp_path, monkeypatch):
+    p = tmp_path / 'b.kicad_pcb'; p.write_text(FULL, encoding='utf-8'); b = kicad_text.Board(FULL); pad = b.by_ref()['U1']['pads'][0]; pin = 'U1.' + pad['num']
+    rep = lambda *e: {'why_open': {'proved': [{'pin': q, 'walls': w} for q, w in e]}}
+    f = gate.walled(b, rep((pin, ['U1.2', 'C2.2', 'a hole', 'R1.1', 'C2.1']), (pin, ['C2.2'])), {'C2'}); assert [(x['kind'], x['refs'], x['hard'], x['x'], x['y']) for x in f] == [('walled', ['U1', 'C2', 'R1'], True, pad['x'], pad['y'])]
+    assert not gate.walled(b, rep((pin, ['U1.2', 'GND track'])), None) and not gate.walled(b, rep((pin, ['C2.2'])), {'C3'}) and not gate.walled(b, {}, None) and not gate.walled(b, None)          # its own part, nothing of ours to move, no report
+    text = [r['text'] for r in review.rows({'faults': [], 'findings': f})]; assert text == ['pin %s of U1 has no way out: C2 and R1 shut it in, so it cannot be connected before a part moves' % pad['num']]
+    def probe(board, out, *a): open(out + '.json', 'w', encoding='utf-8').write(json.dumps(rep((pin, ['C2.2'])))); return {'vias': 1, 'length_mm': 1.0}
+    left = [2]; monkeypatch.setattr(gate, 'probe', probe); monkeypatch.setattr(gate, 'drc', lambda board, out, cli=None, **k: {'violations': [], 'unconnected_items': [{}] * (left[0] if 'probe' in out else 0)})
+    spec = {'ties': [], 'rooms': [], 'clusters': [], 'anchors': [], 'separations': []}
+    r = gate.judge(str(p), spec, str(tmp_path), {}); assert r['key'][1:3] == (1, 2); left[0] = 0; assert gate.judge(str(p), spec, str(tmp_path), {})['key'][1:3] == (0, 0)
 
 
 def test_a_full_route_is_auto_itself_on_a_copy(tmp_path, monkeypatch):

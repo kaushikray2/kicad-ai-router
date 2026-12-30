@@ -67,6 +67,7 @@ def rows(result):
         t = {'tie': lambda: '%s is %.1f mm from %s; up to %g mm is good (%s)' % (r[0], f['mm'], r[1], f['limit'], f['why']),
              'separation': lambda: '%s and %s are %.1f mm apart; at least %g mm is wanted%s' % (r[0], r[1], f['mm'], f['limit'], ' (%s)' % f['why'] if f['why'] else ''),
              'no_tracks': lambda: '%s has a pin in an area where no tracks are allowed (%s), so it cannot be connected' % (r[0], f['why']),
+             'walled': lambda: '%s of %s has no way out: %s shut%s it in, so it cannot be connected before a part moves' % (f['why'], r[0], ' and '.join([', '.join(r[1:-1])] * (len(r) > 2) + r[-1:]), 's' if len(r) == 2 else ''),
              'keepout': lambda: '%s lies in the area %s must have free (library rule)' % tuple(r),
              'decap': lambda: '%s, the nearest capacitor of %s, is %.1f mm away; its footprint asks for at most %g mm' % (r[0], r[1], f['mm'], f['limit']),
              'edge': lambda: '%s is %.1f mm from the board edge; its footprint asks for at least %g mm' % (r[0], f['mm'], f['limit']),
