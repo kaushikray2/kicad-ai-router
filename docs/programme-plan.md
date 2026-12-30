@@ -350,7 +350,13 @@ the count with the board passed over taken as a miss; both new-board tests toget
 A run that breaks for a technical reason (container, disk) may be started again and is listed; a bad result is not repeated.
 Owner, 2026-12-30, before any score was read: 4 reads "no more placement faults than the hand layout has by the same check", on each of the 20 boards.
 The count with 0 faults is reported beside it.
+Amended 2026-12-30, 18:30 UTC, before any run of our side and before any score of either arm was read: a review of the code found faults, which were fixed.
+Our side therefore runs plugin eb96ca8 (plugin-r10) in place of b12c202; placer, KiCad, engine, options, boards and pass rule are unchanged. The automatic
+routing itself is the same in both, so the hand arms, run with b12c202, stay as they are. What can change our result: of the fully routed tries the one
+with fewer placement faults is taken first, then the one with fewer open connections. bench/flowr9.py keeps its name because the running runner calls it.
 ```
+
+**Code review (2026-12-30): DONE.** A cold review of all Phase 3 code found ten faults, all fixed in 037a337 and eb96ca8 with tests (`tests/test_place_review.py`): placement faults missed where KiCad words its report otherwise (seen with KiCad 10 in French and Japanese); the fully routed tries ranked without their placement faults; full routing without the design intent; a timed-out step losing the run; the placer not found on Windows; a kept part without a net and a part in two areas stopping the run; left-out parts locked for good; Stop leaving the backend job running; the backend's time limit without effect. Suites at eb96ca8: Windows all pass; Linux 1,393 pass, 3 fail for reasons of the test container.
 
 The 20 boards: `gmh5225_gbinterceptor__0`, `reljamar_singlePhaseInverter__0`, `shimo8810_spectrum-analyzer__0`, `dominicmason555_lightweatherv3__0`, `eric-wood_kicad_lib__0`, `pratapkaronde_ESP32Board__0`, `Kennystflr_Lightning-speaker__1`, `nfproc_SawareruSys__1`, `mymakercorner_Leyden_Jar__0`, `jkominek_piano-conversion__2`, `wdouglass_pocket-reform__11`, `cristi-zz_ha-pcb__0`, `capitaneanu_bitaxe__0`, `jrtaylor71_smart-thermostat__1`, `sunnyhaibin_raccoon__0`, `ematkkona_zdbrg__0`, `mechistanbul_mikoto__1`, `owntech-foundation_SPIN__0`, `Manawyrm_IrDA_RS232__0`, `m1geo_Pi5_PCIe__1`.
 
