@@ -562,7 +562,7 @@ FIX_FIRST_S = 300
 # The engine's repair windows on the finished board (tool_engine_repair).
 ENGINE_REPAIR_WORK = 10000000
 ENGINE_REPAIR_S = 300
-FOCUSED_WORK = 10000000  # per connection; see tool_engine_repair(focused=True)
+FOCUSED_WORK = 3000000   # tool_engine_repair(focused=True), for each open connection: 10M closed no more on 33 boards and often ran out of time
 CLOSE_SLACK_UM = 100     # tool_close_gaps: how far a way may miss the rules to copper that can be moved
 CLOSE_S = 600            # its safety net; the engine bounds the step by work, about a minute
 CLOSE_ALONE_CAP = 6      # nets tried one by one when all together were refused

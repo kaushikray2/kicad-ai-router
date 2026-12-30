@@ -54,6 +54,18 @@ steps after the last engine pass; the acceptance keys are unchanged.
   28 with. ThePurple 1 to 0 and 2 to 1, juniper 9 to 7, RWeick 9 to 7,
   jamesturton and zl2brg the same. No copper fault more on any, and no
   board took longer.
+- Last of all, AUTO now gives the engine its whole budget on what is
+  still open (`engine_finish`, the engine's `--route-open-only`, 3M work
+  for each connection). On 33 finished boards with open connections it
+  closed 6 on 5 boards in 71 minutes, made none worse and completed none.
+  It does not replace the Python steps: from the same boards these close
+  21 and it closes 11, but not the same ones. Figures in
+  `docs/programme-plan.md`, Phase 4.
+- **The "Rip walls" setting is gone.** It never did anything: the engine
+  reads `--finish-rip-walls` only together with `--finish`, which was
+  never sent. Used properly it closed 1 connection on the same 33 boards.
+  Saved settings and jobs from older plugins that carry
+  `finish_rip_walls` are still taken; the value is ignored.
 - What it does not do: mlab's last ground island is walled in by
   several nets at once, and no via or single lifted net frees it.
 

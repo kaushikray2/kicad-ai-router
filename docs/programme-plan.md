@@ -281,6 +281,26 @@ Commit this table into `docs/pivot-inventory.md`. Every implemented feature is m
 2. **Engine-finisher A/B** (P1 from the review):
    - Python `finish_leg` / `long_finish` / `ilp` vs engine `--route-open-only` + `--finish-rip-walls` + `--reroute-window`, called by the AI Router.
    - Keep whichever wins per stage. The loser stays as fallback.
+   - **Status (2026-12-30): IN PROGRESS** on branch `phase4-finishers`; not merged. The Python steps stay, and the engine's focused mode (`--route-open-only`) is added as AUTO's last step, `engine_finish`. Acceptance keys unchanged.
+
+   Boards saved by 66 AUTO runs of the Phase 3 comparison (dev boards, placed by hand and by the placer), each step judged by the plugin's own gate (KiCad 10.0.9, engine phase-4-end a013f365, plugin 3523dd1; ML350 `phase3-place`, `ab/s1` and `ab/f`):
+
+   | 33 boards, after the engine's repair, before the Python steps | Connections closed | Boards helped | Minutes |
+   |---|---|---|---|
+   | Python steps (`finish_leg`, `long_finish`, `stitch`) | 21 | 14 | 232 |
+   | Engine, focused, budget 10M | 11 | 8 | 133 |
+   | The better of the two on each board | 27 | 19 | |
+
+   | 33 finished boards with open connections | Connections closed | Boards helped | Minutes |
+   |---|---|---|---|
+   | Engine, focused, budget 10M | 5 | 5 | 120 |
+   | Engine, focused, budget 3M (**adopted**) | 6 | 5 | 71 |
+   | Engine, focused, budget 1M | 6 | 5 | 67 |
+   | `--finish --finish-rip-walls` | 1 | 1 | 188 |
+
+   No arm of the second table made a board worse, and none completed one. With 10M, 11 of the 33 ran into the 300 s limit; with 3M, 2.
+   - `--finish-rip-walls` without `--finish` does nothing, and the plugin never sent `--finish`: the "Rip walls" setting of v1.13.0 had no effect. It is removed; saved settings and jobs that carry it stay valid.
+   - `--reroute-window` around each open connection is not adopted: over the first 25 boards it closed 1 connection and cost 5 on another (the acceptance key puts a copper fault before a connection).
 3. If the Python finisher is kept for any stage:
    - **P2.2** (top-K cut-sets, probed pricing, label-cap measurement);
    - **P2.4** (45° staircase collapse);
