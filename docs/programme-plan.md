@@ -330,7 +330,7 @@ What is left open there is mostly at the pins of one fine-pitch chip per board. 
 1. **Moving parts has its own time,** up to 40 minutes after the full routes, and goes on with the next best try when the best gains nothing.
 2. **Shut-in pins.** A pin that the parts round it shut in counts as a broken rule (`gate.walled`), so a try without one is preferred. It is the router's own proof (`why_open`), read from the test route's report. In 1,079 saved reports it is there in 56, always the same few pins on 6 boards; `tracemaker walled` on the bare layout named the same pins in all 36 cases it finished within 40 seconds. Expect little from it.
 
-Then one more test on boards never used before, after which Phase 3's present method is closed whatever it shows. Rule fixed before any run; copy of ML350 `agent-runs/phase3-place/LAST-RULE.txt`:
+Then one more test on boards never used before, after which Phase 3's present method is to be closed whatever it shows. The owner is told the result first; Phase 3 is not marked closed before that (owner, 2026-12-30). Rule fixed before any run; copy of ML350 `agent-runs/phase3-place/LAST-RULE.txt`:
 
 ```
 Written 2026-12-30, before any placement or routing of these boards. The last test of Phase 3's present method, whatever it shows.
