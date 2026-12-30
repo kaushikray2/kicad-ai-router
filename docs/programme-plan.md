@@ -265,6 +265,27 @@ That makes 16 of 22, as many as by hand, put together from separate runs on boar
 
 Not gained: `SpaceTeam` 1 open again (`r3-7`), `han-mosquito` 5 (`r3-10`).
 
+**Step 5, the test on new boards: rule fixed before any run (2026-12-30).** No download was needed: 68 boards of the train set had never been used for placement. Copy of ML350 `agent-runs/phase3-place/NEW-RULE.txt`:
+
+```
+Written 2026-12-30, before any placement or routing of these boards.
+Boards: the dataset-v3 train boards that placement never used, minus other versions of a used or exam project, one per project,
+30 to 201 footprints, at most 4 copper layers, in the order of the sha256 of their names (54 boards, newb-pool.json). From the top,
+the first 20 the plugin's own parts check accepts without typed-in sizes and that have a closed outline (newb.json).
+Passed over on the way, for that reason only: piit79_rev57lp (57 parts of unknown size), MaxKiv_kibo (24), JQIamo (no outline), ZachWWalden (1).
+Exam boards are not touched.
+Software: placer-18 (TraceMaker 0f35efb), plugin cd1976a (plugin-r8), KiCad 10.0.9, engine phase-4-end a013f365, 8 threads a board.
+Arms, each once: human = the hand layout, copper off, one AUTO. ours = the parts beside the board, then the product's flow with full routing
+of up to 4 of its layouts within 2 hours (flowr8.py, full=4, full_s=7200); where its test route already ends with 0 open, one AUTO on that layout.
+Pass (EXIT-RULE.txt unchanged): ours >= 0.9 x human on 1 complete, 2 complete and routing added no copper fault, 3 raw clean; and 0 placement faults.
+Both arms are scored by newscore.py from kicad-cli DRC --refill-zones on the final board.
+Beside it, never instead of it: total open; our first choice with one AUTO only (the fair single-run comparison); placement faults no more than the
+hand layout has by the same check; the count with the four boards passed over taken as misses.
+A run that breaks for a technical reason (container, disk) may be started again and is listed; a bad result is not repeated.
+```
+
+The 20 boards: `Omarfayed412_STM32-RF__0`, `myriadrf_lc-clock__1`, `microchip-pic-avr-examples_pic16f56q71-audio-light-show-mplab-mcc__0`, `mayermakes_00Keyboard__0`, `mengxyz_esp32_S2_breadboard__0`, `SvenHaedrich_kicad_dali_usb_lpc__0`, `will127534_RPI5-CFE-Hat__0`, `LStranc_WeatherStation__0`, `xtreme8000_picoAVE__1`, `ezod_rc2014-cv-megacart-ram__0`, `GLGPrograms_tinyDiskII__0`, `walclu_smartReflow__0`, `MS71_RTK1010Board__0`, `JWehle_polaroid-trigger__0`, `pierre-girbon_BigFoot__1`, `ryanshappell_12AU7-Amplifier__0`, `Salty-Fanta_PandaPad_OLD_ARDUINO__0`, `solhuebner_LEDBrickHome__0`, `upsidedownlabs_DIY-Muscle-BioAmp-Shield__0`, `chl33_Garage133__0`.
+
 If 1 to 4 do not reach 15 of 22, stop and report which boards miss and why; another placement method is then the owner's decision.
 
 **Left to do:** an engine release whose placer takes `--constraints` (TraceMaker branch `t3-close-gaps`), then merge. Until then a backend answers 409 to `/api/place`.
