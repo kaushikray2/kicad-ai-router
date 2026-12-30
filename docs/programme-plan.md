@@ -325,6 +325,33 @@ With it `ezod` would have been the 16th complete board: still one short of 17.
 
 What is left open there is mostly at the pins of one fine-pitch chip per board. On `mengxyz` the router proved that pin U1.7 has no way out as placed: its neighbour pins and the parts C2 and R1 shut it in. No step of the placement flow looks for that; `gate.shut_in` only knows areas without tracks. `LStranc` stays open at the same five pins of U4 with the hand layout, where the board breaks its own clearance rule already (22 findings in both arms), so probably no placement completes it.
 
+**One last round (owner's yes, 2026-12-30): IN PROGRESS.** Two changes (b12c202), the solver unchanged:
+
+1. **Moving parts has its own time,** up to 40 minutes after the full routes, and goes on with the next best try when the best gains nothing.
+2. **Shut-in pins.** A pin that the parts round it shut in counts as a broken rule (`gate.walled`), so a try without one is preferred. It is the router's own proof (`why_open`), read from the test route's report. In 1,079 saved reports it is there in 56, always the same few pins on 6 boards; `tracemaker walled` on the bare layout named the same pins in all 36 cases it finished within 40 seconds. Expect little from it.
+
+Then one more test on boards never used before, after which Phase 3's present method is closed whatever it shows. Rule fixed before any run; copy of ML350 `agent-runs/phase3-place/LAST-RULE.txt`:
+
+```
+Written 2026-12-30, before any placement or routing of these boards. The last test of Phase 3's present method, whatever it shows.
+Boards: newb-pool.json (NEW-RULE.txt) goes on where the first new-board test stopped. From its 25th board on, the first 20 the plugin's own
+parts check accepts without typed-in sizes and that have a closed outline (newc.json). Passed over on the way, for that reason only:
+JaraGuillen_OnBoard-pcbMAINWROnotapi__15 (6 parts of unknown size). Exam boards are not touched.
+Software: placer-18 (TraceMaker 0f35efb), plugin b12c202 (plugin-r9), KiCad 10.0.9, engine phase-4-end a013f365, 8 threads a board.
+Arms, each once: human = the hand layout, copper off, one AUTO. ours = the parts beside the board, then the product's flow with full routing
+of up to 4 of its layouts within 2 hours and then moving parts for up to 40 minutes (flowr9.py, full=4, full_s=7200, pipeline.NUDGE_S);
+where its test route already ends with 0 open, one AUTO on that layout.
+Pass (EXIT-RULE.txt unchanged): ours >= 0.9 x human on 1 complete, 2 complete and routing added no copper fault, 3 raw clean; and 0 placement faults.
+The owner has been asked whether 4 should read "no more placement faults than the hand layout has by the same check". Both are reported; the
+wording counts that the owner chose before the first score was read, else the one above.
+Both arms are scored by newscore.py from kicad-cli DRC --refill-zones on the final board, after the last run ends.
+Beside it, never instead of it: total open; our first choice with one AUTO only; what moving parts added; layouts passed over for a shut-in pin;
+the count with the board passed over taken as a miss; both new-board tests together.
+A run that breaks for a technical reason (container, disk) may be started again and is listed; a bad result is not repeated.
+```
+
+The 20 boards: `gmh5225_gbinterceptor__0`, `reljamar_singlePhaseInverter__0`, `shimo8810_spectrum-analyzer__0`, `dominicmason555_lightweatherv3__0`, `eric-wood_kicad_lib__0`, `pratapkaronde_ESP32Board__0`, `Kennystflr_Lightning-speaker__1`, `nfproc_SawareruSys__1`, `mymakercorner_Leyden_Jar__0`, `jkominek_piano-conversion__2`, `wdouglass_pocket-reform__11`, `cristi-zz_ha-pcb__0`, `capitaneanu_bitaxe__0`, `jrtaylor71_smart-thermostat__1`, `sunnyhaibin_raccoon__0`, `ematkkona_zdbrg__0`, `mechistanbul_mikoto__1`, `owntech-foundation_SPIN__0`, `Manawyrm_IrDA_RS232__0`, `m1geo_Pi5_PCIe__1`.
+
 If 1 to 4 do not reach 15 of 22, stop and report which boards miss and why; another placement method is then the owner's decision.
 
 **Left to do:** an engine release whose placer takes `--constraints` (TraceMaker branch `t3-close-gaps`), then merge. Until then a backend answers 409 to `/api/place`.
