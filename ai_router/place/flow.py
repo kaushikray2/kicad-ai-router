@@ -61,6 +61,12 @@ def strip_copper(text):
     return kicad_text.replace_spans(text, [kicad_text.drop_span(text, *s) for s in drop + tears]), len(drop)
 
 
+def unfill(text):
+    """The board with its zones not filled: the copper in the file was poured
+    round the old places of the pads.  KiCad and AUTO fill zones anew."""
+    return kicad_text.replace_spans(text, [kicad_text.drop_span(text, u, v) for a, z in kicad_text.Board(text).spans('zone') for k, u, v in kicad_text.children(text, a, z) if k == 'filled_polygon'])
+
+
 def positions(text):
     return {f['ref']: (f['x'], f['y'], f['rot'], f['side']) for f in kicad_text.Board(text).footprints if f['ref']}
 
@@ -309,6 +315,7 @@ def _place(board_path, intent, cfg, work, seeds=range(1, TRIES + 1), keep=(), sc
             except FAILED as e: errors.append('try %d, moving parts: %s' % (r['seed'], e)); log(errors[-1])
         if w.get('full_open'): over()                 # the limit may have cut the last step short
     with open(w.get('routed') or w['board'], encoding='utf-8', newline='') as f: placed = precheck.hold(f.read(), held, on=False)
+    if not w.get('routed'): placed = unfill(placed)
     final = os.path.join(work, 'placed.kicad_pcb'); _write(final, placed)
     for s, e in side: shutil.copyfile(s, os.path.join(work, 'placed' + e))
     out = {'version': 1, 'placed': final, 'seed': w['seed'], 'legal': w['legal'], 'faults': w['faults'], 'findings': w['findings'], 'open': w['open'], 'full_open': w.get('full_open'), 'full_copper': w.get('full_copper'), 'copper_added': None if w.get('full_copper') is None else max(0, w['full_copper'] - (w.get('own_copper') or 0)), 'routed': w.get('routed'), 'nudged': w.get('nudged') or [], 'vias': w['vias'], 'length_mm': w['length_mm'],

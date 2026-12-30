@@ -160,7 +160,8 @@ needed). Record: `docs/programme-plan.md`, Phase 3.
   found beside `tracemaker.exe`; board outlines may have Bezier curves or
   come from a footprint.
 - A second review led to these: teardrops of the old layout are taken off
-  the new board (they were copper at the old places of the pads); parts
+  the new board, and so is the old fill of its zones unless it was
+  routed (both were copper round the old places of the pads); parts
   the placer never moves (with a keepout of their own, a single pad, a
   mounting hole, connectors at the edge) are listed, and one that lies
   beside the board does not pass the parts check; moves of small parts
