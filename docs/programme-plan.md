@@ -389,7 +389,7 @@ Phase 3 is not marked closed: that waits for the owner's word (owner, 2026-12-30
 
 | | Fault | Now |
 |---|---|---|
-| F1 | The test route used the layers AUTO keeps free (6 to 40 % of its tracks on 14 boards), no `layer_cost`, no design intent. The first choice differs on 9 of the 14. | As AUTO's first run. Measured below. |
+| F1 | The test route used the layers AUTO keeps free (6 to 40 % of its tracks on 14 boards), no `layer_cost`, no design intent. The first choice differs on 9 of the 14. | As AUTO's first run. Measured below: kept, but no clear gain. |
 | F2 | A fully routed result came with the user's old project and rules, without the net classes and limits of the design intent it was routed by. | The routed board's own, in the plugin, the saved board and the backend. |
 | F3 | "Place the rest again" started from the routed board: old keepout areas and zone fills. | Starts from the placement without what routing added (`unrouted`). |
 | own | The user's old zone fill was in the first round too; the engine goes round it. | Taken off first. |
@@ -403,6 +403,21 @@ Phase 3 is not marked closed: that waits for the owner's word (owner, 2026-12-30
 | F11 | No test that the package has `place/`; a conflict in CHANGELOG.md with main. | Tested; main merged. |
 
 Not taken over: always routing fully when the test route already completes. In both new-board tests AUTO completed all 22 such boards. Suites at ccf201c: Windows all pass; Linux 1,439 pass, the same 3 fail for reasons of the test container.
+
+**F1 measured (2026-12-31): kept by the rule written before the runs, but no clear gain.** 24 four-layer boards of the two new-board tests, already used, so not a new verdict. Each once with the closed layers in the test route (new) and without (old); plugin ccf201c, placer 0f35efb, engine a013f365, KiCad 10.0.9 (ML350 `F1-RULE.txt`, `newf1/`).
+
+| | new | old |
+|---|---|---|
+| Boards complete | 17 | 17 (the same ones) |
+| Connections open on the other 7 | 84 | 87 |
+| Boards where routing added a copper fault, of those complete | 0 | 0 |
+| Placement faults (all on `mikoto`) | 68 | 63 |
+| Boards the test route completes by itself | 8 | 12 |
+| Time for the 17 complete boards | 12.4 h | 10.6 h |
+
+- The rule: keep it when it completes at least as many boards and, where equal, leaves no more open. Both hold, the second by 3 connections: `bitaxe` 11 v 16, `mikoto` 34 v 37, `SPIN` 18 v 14, `Leyden_Jar` 10 v 9, three equal. One run each; that is within the spread seen between runs (`mikoto` with the old test route: 36 and 37).
+- The chosen layout differs on 15 of the 24, and it did not matter for completing. So the layers the test route uses were not what kept boards from completing.
+- The price is time, 17 % more on the complete boards, and more boards on which the test route leaves something open that the full route then completes (9 of 16, before 5 of 12). With "Full routing, minutes" off the user sees those as open.
 
 **Second outside review (2026-12-31): checked.** Three bugs and a list of causes and improvements; checked on plugin 918ef2d with KiCad 10.0.9 and engine a013f365 (scripts: ML350 `bench/b1.py`, `b2.py`, `m2.py`, `m3.py`, `m5.py`, `m6.py`).
 

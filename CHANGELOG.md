@@ -174,7 +174,9 @@ by hand). Record: `docs/programme-plan.md`, Phase 3.
   unsaved result is lost.
 - An outside review led to these. The test route closes the layers AUTO
   closes first, takes `layer_cost`, and keeps the design intent; before,
-  it could run tracks on a plane layer. A routed result comes with the
+  it could run tracks on a plane layer. On 24 four-layer boards this
+  completed as many boards as before (17), with 84 connections open in
+  all instead of 87, and took 17 % longer on those 17. A routed result comes with the
   project file and rules it was routed by, also when saved and from the
   backend. "Place the rest again" starts from the placement without the
   areas and tracks the routing added, and the first round without the old
