@@ -326,7 +326,7 @@ With it `ezod` would have been the 16th complete board: still one short of 17.
 
 What is left open there is mostly at the pins of one fine-pitch chip per board. On `mengxyz` the router proved that pin U1.7 has no way out as placed: its neighbour pins and the parts C2 and R1 shut it in. No step of the placement flow looks for that; `gate.shut_in` only knows areas without tracks. `LStranc` stays open at the same five pins of U4 with the hand layout, where the board breaks its own clearance rule already (22 findings in both arms), so probably no placement completes it.
 
-**One last round (owner's yes, 2026-12-30): IN PROGRESS.** Two changes (b12c202), the solver unchanged:
+**One last round (owner's yes, 2026-12-30): test DONE, MISSED by one board, verdict below; closing Phase 3 waits for the owner.** Two changes (b12c202), the solver unchanged:
 
 1. **Moving parts has its own time,** up to 40 minutes after the full routes, and goes on with the next best try when the best gains nothing.
 2. **Shut-in pins.** A pin that the parts round it shut in counts as a broken rule (`gate.walled`), so a try without one is preferred. It is the router's own proof (`why_open`), read from the test route's report. In 1,079 saved reports it is there in 56, always the same few pins on 6 boards; `tracemaker walled` on the bare layout named the same pins in all 36 cases it finished within 40 seconds. Expect little from it.
@@ -363,6 +363,27 @@ rule or a placement fault are not kept, and an unrouted result is handed to AUTO
 **Code review (2026-12-30): DONE.** A cold review of all Phase 3 code found ten faults, all fixed in 037a337 and eb96ca8 with tests (`tests/test_place_review.py`): placement faults missed where KiCad words its report otherwise (seen with KiCad 10 in French and Japanese); the fully routed tries ranked without their placement faults; full routing without the design intent; a timed-out step losing the run; the placer not found on Windows; a kept part without a net and a part in two areas stopping the run; left-out parts locked for good; Stop leaving the backend job running; the backend's time limit without effect. Suites at eb96ca8: Windows all pass; Linux 1,393 pass, 3 fail for reasons of the test container.
 
 **Second code review (2026-12-30): DONE.** No blocker; three major and eight minor findings, fixed in 09b3586 and 94c860f with tests, but one that does no harm (the parts check makes KiCad write a missing `.kicad_prl`). Major: teardrops and the old zone fill stayed on the new board where the pads used to be, and a check with refill hides that; parts the placer never moves were not named, even when they lay beside the board; moves of small parts were kept when they cost a rule. The test boards were not touched by the first two: `prep.py` takes small copper areas off and locks what the placer does not move in its place. Suites at 94c860f: Windows all pass; Linux 1,402 pass, the same 3 fail.
+
+**Verdict of the last test (scored 2026-12-31, after the last of 40 runs ended): MISSED, by one board.** Three of the four conditions are met. No run broke or was repeated. Plugin 94c860f (ours) and b12c202 (hand arms), KiCad 10.0.9, engine a013f365; records on the ML350: `newc/score.txt`, `newc/score.json`, `LAST-VERDICT.txt`.
+
+| Condition | By hand | Ours | Needed | |
+|---|---|---|---|---|
+| 1. Complete (0 open) | 13 of 20 | 13 of 20 | 12 | met |
+| 2. Complete, routing added no copper fault | 12 | 12 | 11 | met |
+| 3. No copper fault at all | 5 | 6 | 5 | met |
+| 4. No more placement faults than by hand, each board | | 19 of 20 boards | 20 | **missed** |
+
+- **The board that misses** is `mechistanbul_mikoto__1`, a keyboard controller so full that its courtyards cannot all be kept apart: 63 overlaps, 43 by hand. All ten tries had 55 to 71. The run says so itself (`packed`). It is not complete with either layout (36 open, 33 by hand).
+- **Boards with 0 placement faults:** 19, by hand 12. The rule's first wording (0 faults) misses on the same board.
+- **Complete with one layout only:** `cristi-zz` with ours (1 open by hand), `owntech-foundation_SPIN` by hand (13 open with ours; also `packed`).
+- **Open connections in all:** 110, by hand 75. The unfinished boards are left further from done: `gmh5225` 34 v 20, `SPIN` 13 v 0, `capitaneanu` 10 v 5, `mikoto` 36 v 33, `Kennystflr` 4 v 3, `wdouglass` 3 v 2, `Leyden_Jar` 10 v 11.
+- **Moving parts** made one board complete (`Manawyrm`, C1 by 0.8 mm, 1 to 0) and closed one connection on `wdouglass`. Without it, or with the first choice and one AUTO only: 12 complete.
+- **Shut-in pins:** no layout was passed over for one.
+- **JaraGuillen counted as a miss:** 13 of 21.
+- **Both new-board tests together:** 28 of 40, by hand 31 (27.9 needed). Not a verdict: the first ran an older version and missed on its own.
+- **Checked:** every final board has the same parts, pad nets and outline as the hand board, and no pad off the board that was on it. Each arm ran once, so a board more or less is within what a repeat can change.
+
+Phase 3 is not marked closed: that waits for the owner's word (owner, 2026-12-30).
 
 Open, for after the last test: the placer does not move parts with a keepout of their own (229 footprints of KiCad's library, among them the ESP32 modules), so the user has to place these by hand.
 

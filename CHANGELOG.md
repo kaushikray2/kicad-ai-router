@@ -76,7 +76,10 @@ backend. It missed its target: 12 of 22 development boards complete after
 AUTO, against 16 with the human placement (15 needed); placement faults
 on two boards. On 20 boards never used before, with full routing of up
 to four layouts within two hours: 15 complete, against 18 by hand (17
-needed). Record: `docs/programme-plan.md`, Phase 3.
+needed). On 20 further new boards with the final version: 13 complete, as
+many as by hand, and fewer or as many placement faults as the hand layout
+on 19 of 20; it missed on one very full board (63 courtyard overlaps, 43
+by hand). Record: `docs/programme-plan.md`, Phase 3.
 
 - `ai_router/place/cluster.py` finds what belongs together from the
   netlist (names, values, pin functions, sheets; never positions). The
