@@ -441,7 +441,7 @@ The 20 boards: `gmh5225_gbinterceptor__0`, `reljamar_singlePhaseInverter__0`, `s
 
 If 1 to 4 do not reach 15 of 22, stop and report which boards miss and why; another placement method is then the owner's decision.
 
-**Moving two parts together (owner's choice, 2026-12-31): measured, no gain; dropping it waits for the owner.** Built on branch `two-part-moves`, not part of `phase3-round3`.
+**Moving two parts together (owner's choice, 2026-12-31): measured, no gain, KILLED (owner, 2026-12-31).** Built on branch `two-part-moves`, not part of `phase3-round3`.
 
 - On 12 layouts of the new-board tests with 1 to 4 connections open (36 open ends) the way out of a stuck pin was measured with things taken away: without the small parts none gets a usable way out, without the tracks most do (ML350 `bench/pairwhy.py`). The stuck pins are boxed in by tracks. So the planner, which offers a pair only where two parts give more room than one, offers none on any of the 12. That `mengxyz` U1.7 is shut in by C2 and R1 does not hold up: one part gives as much room there as two.
 - Tried all the same, with every pair allowed, against moves of one part from the same 11 layouts (24 tries and 40 minutes each; rule `PAIR-RULE.txt` written first; plugin-r14, engine a013f365, KiCad 10.0.9): one part leaves 28 connections open and completes `ezod`, pairs leave 30 and complete none. Pairs are better on no layout.
