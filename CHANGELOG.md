@@ -187,6 +187,9 @@ by hand). Record: `docs/programme-plan.md`, Phase 3.
   TraceMaker installed from a zip can place parts, one that is the only
   installed version is found, and the job page shows the record of the
   layout that won.
+- Stop also ends a program that starts its next helper at that very
+  moment. With "engineered nets" off, the test route leaves the design
+  intent out, as automatic routing does.
 - Backend: job kind `place` with the options `keep`, `scratch`,
   `both_sides`, `tries`, `full_min`, `seed`, `fix_parts`, `leave_out` and `sizes`; report at `GET /api/runs/<id>/place` and on the job page.
 
