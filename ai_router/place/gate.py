@@ -319,7 +319,7 @@ def probe(board, out, cfg, time_s=600, threads=8, intent=None):
     for f in (out, rep):
         if os.path.exists(f): os.remove(f)
     with open(board, encoding='utf-8') as f: closed, cost = closed_layers(kicad_text.Board(f.read()), cfg)
-    src, view, pipe = board, None, _intent_copy(board, cfg, intent, closed) if intent else None
+    src, view, pipe = board, None, _intent_copy(board, cfg, intent, closed) if intent and cfg.get('engineered_nets', True) else None
     if pipe: src, view = pipe._engine_view(pipe.base, out)
     more = (['--no-tracks-on', ','.join(closed)] if closed else []) + (['--layer-cost', cost] if cost else [])
     p = child.run([exe, 'route', src, '-o', out, '--relax', '--json', rep] + engine_run.VARIANT_FLAGS + more + engine_run.route_flags(dict(cfg, engine_memory=False), cfg.get('work', 40000000), time_s, relax=True) + ['--threads', str(threads)], time_s * 2 + 600)

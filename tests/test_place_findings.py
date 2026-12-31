@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """What the outside review of the placement code found (2026-12-31), F1 to
 F10, and the old zone fill in the first round."""
-import json, os, stat, subprocess, sys, threading, time, types, zipfile
+import json, os, signal, stat, subprocess, sys, threading, time, types, zipfile
 
 import pytest
 
@@ -88,6 +88,12 @@ def test_the_test_route_keeps_the_design_intent(tmp_path, monkeypatch, placed):
         def _engine_restore(self, view, outp, reports, logs): seen.update(view=view, out=outp)
     monkeypatch.undo(); monkeypatch.setattr(pipeline, 'Pipeline', Auto); o = str(d / 'probe.kicad_pcb'); gate.probe(str(b), o, {'tracemaker_path': exe, 'mode': 'llm'}, 5, 8, PLAN)
     assert 'AIR-KEEPOUT' in open(o, encoding='utf-8').read() and open(o[:-3] + 'pro').read() == 'intent' and seen['view'] == 'view' and seen['out'] == o and seen['cfg']['mode'] == 'auto' and seen['plan']['placement']['anchors'] == [{'ref': 'U1'}]
+
+
+def test_with_the_engineered_nets_off_the_design_intent_stays_out(tmp_path, monkeypatch, placed):
+    """As in AUTO; the user's own rules hold all the same."""
+    exe = write_fake_exe(str(tmp_path / 'tm'), ENGINE); d = tmp_path / 'x'; d.mkdir(); b = d / 'p.kicad_pcb'; b.write_text(FULL, encoding='utf-8'); (d / 'p.kicad_dru').write_text('own')
+    monkeypatch.undo(); monkeypatch.setattr(gate, '_intent_copy', None); o = str(d / 'probe.kicad_pcb'); gate.probe(str(b), o, {'tracemaker_path': exe, 'engineered_nets': False}, 5, 8, PLAN); assert open(o[:-9] + 'kicad_dru').read() == 'own'
 
 
 def test_every_try_is_judged_with_the_design_intent(placed, monkeypatch):
@@ -193,6 +199,13 @@ def test_stop_ends_what_the_program_has_started_too(stop, tmp_path):
     with pytest.raises(child.Cancelled): child.run([sys.executable, '-c', 'import subprocess, sys; subprocess.run([sys.executable, "-c", %r])' % inner], 60)
     assert time.time() - t0 < 10                          # not when the inner one is done
     time.sleep(.6); n = f.stat().st_size if f.exists() else 0; time.sleep(.6); assert n == (f.stat().st_size if f.exists() else 0)
+
+
+@pytest.mark.skipif(os.name == 'nt', reason='Windows ends the whole tree in one go')
+def test_stop_ends_a_program_that_starts_the_next_one_at_once(monkeypatch):
+    """Killing the inner program first lets the outer one start another, which holds the output open until it is done."""
+    real = os.kill; monkeypatch.setattr(child_registry.os, 'kill', lambda k, s: (real(k, s), time.sleep(.2) if s == signal.SIGKILL else None))
+    t0 = time.time(); p = subprocess.Popen(['sh', '-c', 'for i in 1 2 3; do sleep 9; done'], stdout=subprocess.PIPE); time.sleep(.3); child_registry._end(p); p.communicate(); assert time.time() - t0 < 6
 
 
 def test_a_program_of_the_placement_ends_with_the_job(monkeypatch):

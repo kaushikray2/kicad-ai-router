@@ -287,12 +287,19 @@ def _descendants(pid):
 
 
 def _end(p):
-    """End a program and what it has started: a worker runs routers itself."""
+    """End a program and what it has started: a worker runs routers itself.
+    First it is halted, or it would start the next one between two kills."""
     if os.name == 'nt':
         try: subprocess.run(['taskkill', '/F', '/T', '/PID', str(p.pid)], capture_output=True, timeout=30)
         except (OSError, subprocess.SubprocessError): pass
     else:
-        for k in _descendants(p.pid):
+        held = []; new = [p.pid]
+        while new:                                          # until nobody is left who could start one more
+            for k in new:
+                try: os.kill(k, signal.SIGSTOP)
+                except OSError: pass
+            held += new; new = [k for k in _descendants(p.pid) if k not in held]
+        for k in held[1:]:
             try: os.kill(k, signal.SIGKILL)
             except OSError: pass
     if p.poll() is None: p.kill()
