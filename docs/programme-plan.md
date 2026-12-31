@@ -219,7 +219,7 @@ Commit this table into `docs/pivot-inventory.md`. Every implemented feature is m
 
 ## Phase 3 — Placement (AI Router-owned flow, engine solver behind an adapter) (4–6 weeks)
 
-**Status (2026-12-29): IN PROGRESS** on branches `phase3-placement` and `phase3-close-gaps`; nothing merged. The flow, the parts check, the review window and `/api/place` are built. **The exit was missed.** Owner's decision, 2026-12-29: ship placement as an optional, experimental feature. It is off until the user turns it on; no new solver is started.
+**Status (2026-12-31): DONE, accepted by the owner although the target was missed** ("accept it and merge it"); merged from branch `phase3-round3`. Last test, 20 new boards: 13 complete after AUTO, by hand 13; missed because `mikoto` had more placement faults than by hand (63 against 43). Still needed before anyone can use it with a released engine: a TraceMaker release whose placer takes `--constraints`; until then a backend answers 409 to `/api/place`. The flow, the parts check, the review window and `/api/place` are built. **The exit was missed.** Owner's decision, 2026-12-29: ship placement as an optional, experimental feature. It is off until the user turns it on; no new solver is started.
 
 **Final measurement (2026-12-29, once, all 22 development boards):** placer TraceMaker `ea7ee0a`, plugin `1e21ab8`, KiCad 10.0.9, routing engine phase-4-end `a013f365`. "Needed" is 0.9 of the human value, rounded up.
 
@@ -326,7 +326,7 @@ With it `ezod` would have been the 16th complete board: still one short of 17.
 
 What is left open there is mostly at the pins of one fine-pitch chip per board. On `mengxyz` the router proved that pin U1.7 has no way out as placed: its neighbour pins and the parts C2 and R1 shut it in. No step of the placement flow looks for that; `gate.shut_in` only knows areas without tracks. `LStranc` stays open at the same five pins of U4 with the hand layout, where the board breaks its own clearance rule already (22 findings in both arms), so probably no placement completes it.
 
-**One last round (owner's yes, 2026-12-30): test DONE, MISSED by one board, verdict below; closing Phase 3 waits for the owner.** Two changes (b12c202), the solver unchanged:
+**One last round (owner's yes, 2026-12-30): test DONE, MISSED by one board, verdict below; accepted by the owner 2026-12-31.** Two changes (b12c202), the solver unchanged:
 
 1. **Moving parts has its own time,** up to 40 minutes after the full routes, and goes on with the next best try when the best gains nothing.
 2. **Shut-in pins.** A pin that the parts round it shut in counts as a broken rule (`gate.walled`), so a try without one is preferred. It is the router's own proof (`why_open`), read from the test route's report. In 1,079 saved reports it is there in 56, always the same few pins on 6 boards; `tracemaker walled` on the bare layout named the same pins in all 36 cases it finished within 40 seconds. Expect little from it.
@@ -383,7 +383,7 @@ rule or a placement fault are not kept, and an unrouted result is handed to AUTO
 - **Both new-board tests together:** 28 of 40, by hand 31 (27.9 needed). Not a verdict: the first ran an older version and missed on its own.
 - **Checked:** every final board has the same parts, pad nets and outline as the hand board, and no pad off the board that was on it. Each arm ran once, so a board more or less is within what a repeat can change.
 
-Phase 3 is not marked closed: that waits for the owner's word (owner, 2026-12-30). After the verdict the owner said to keep it open.
+After the verdict the owner first said to keep Phase 3 open (2026-12-31) and later that day accepted it as it is, to be merged. The verdict itself stands: missed.
 
 **Outside review (2026-12-31): verified, FIXED in ccf201c.** Eleven findings (F1 to F11); each was checked with real KiCad 10.0.9 on plugin 94c860f. All eleven have a real fault behind them, some in part only, and one more was found on the way. Tests: `tests/test_place_findings.py`; they fail on the code before.
 
@@ -451,7 +451,7 @@ If 1 to 4 do not reach 15 of 22, stop and report which boards miss and why; anot
 
 - `Pipeline._tidy_repair` takes out the loose ends first and, where a copper area was cut, stitches it and lets the engine's `close` try; then the same acceptance key judges. Nothing is kept that adds a fault.
 - Replayed on 55 of the refused repairs, 16 boards, with the engine's recorded answer (`bench/replay.py`, engine without `close`): 51 kept, before 0. Four of them leave nothing open (`PROGLOG01`, `lightweatherv3`, `Manawyrm` twice). 58 minutes in all, before 108. Of the 4 still refused, 3 stay worse connected and `ezod` keeps added faults; on one of `mengxyz`'s the newer engine's `close` makes it pass (4 open to 3).
-- This acts in every automatic routing run, with or without placement. Whole runs on 17 layouts where it had happened, new against old, by `TIDY-RULE.txt`: running.
+- This acts in every automatic routing run, with or without placement. Whole runs on 17 layouts where it had happened, new against old, by `TIDY-RULE.txt`: 15 of 17 done at the merge, 101 connections open with it and 117 without, 4 layouts complete against 3, copper faults the same in total, none with more open. The verdict follows when the last two end. They were chosen because it had happened there, so this is not the gain over all boards.
 
 **Left to do:** an engine release whose placer takes `--constraints` (TraceMaker branch `t3-close-gaps`), then merge. Until then a backend answers 409 to `/api/place`.
 
