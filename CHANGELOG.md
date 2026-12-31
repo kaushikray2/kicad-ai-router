@@ -10,6 +10,19 @@ open-schematics) are named as published by their authors.
 
 Entries below are in a single descending order, newest first (the pre-version dated records from 2026-11-21 close the file).  The README-style sections that used to sit here (Install / Use / Modes / Honest limits) moved to the README appendix on 2026-11-25 (#149 D10).
 
+## Unreleased
+
+### LLM mode: tool calls written as text (2026-12-30)
+
+- A model that writes its tool call as JSON text gets the result back as a
+  user message. Before, the reply was a tool message without a tool call,
+  which strict OpenAI-compatible servers reject, so the run fell back to
+  AUTO after one step (#339, contributed by EwertonLealBR in #365).
+- Tool arguments that are not an object no longer stop the run: they become
+  `{}` and are logged. Empty arguments are normal and are not logged.
+- A tool name that is not text no longer stops the run: the model is told
+  the tool is unknown and can go on.
+
 ## v1.13.0 -- 2026-12-27
 
 The main changes; each has its own section below.
