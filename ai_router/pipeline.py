@@ -4452,7 +4452,7 @@ class Pipeline:
 
     def tool_nudge(self, movable, tries=NUDGE_TRIES, budget_s=NUDGE_S):
         # The last few connections of an automatic placement: a small
-        # part beside the open end is moved or turned a little (nudge.py),
+        # part beside the open end, or two together, is moved or turned a little (nudge.py),
         # the engine routes what that opened, and the pair stands only
         # with fewer connections open and no worse by the acceptance
         # key.  Never part of a
@@ -4479,8 +4479,9 @@ class Pipeline:
                     g = self._trim_loose(g, r['nets'])       # the old route may have left a loose end, which counts as a fault
                 better = g.get('unconnected_total') is not None and g['unconnected_total'] < before['unconnected_total'] and _keep_step(g, before)
                 self._record('nudge', dict(m, status='accepted' if better else 'reverted', key_before=_accept_key(before), key_after=_accept_key(g)))
-                self.log('nudge %s by %g, %g mm, %d degrees: %s, open connections %s -> %s' % (m['ref'], m['dx'], m['dy'], m['rot'], 'kept' if better else 'undone', before.get('unconnected_total'), g.get('unconnected_total')))
-                if better: before = g; done.append({k: m[k] for k in ('ref', 'dx', 'dy', 'rot')}); break
+                each = [{k: x[k] for k in ('ref', 'dx', 'dy', 'rot')} for x in [m] + list(m.get('also') or ())]
+                self.log('nudge %s: %s, open connections %s -> %s' % (' and '.join('%s by %g, %g mm, %d degrees' % (x['ref'], x['dx'], x['dy'], x['rot']) for x in each), 'kept' if better else 'undone', before.get('unconnected_total'), g.get('unconnected_total')))
+                if better: before = g; done += each; break
                 self.current = prev; self.last_gate = before
             if not better: break
         return {'status': 'accepted' if done else 'nothing_found', 'moves': done, 'tried': n, 'open': before.get('unconnected_total'), 'seconds': round(time.time() - t0)}

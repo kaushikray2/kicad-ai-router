@@ -61,6 +61,11 @@ def test_a_move_stands_only_when_fewer_connections_are_open(tmp_path, monkeypatc
     p = Pipe(tmp_path, {'C1': 1, 'C2': 0}); assert p.tool_nudge({'C1'}, tries=1)['tried'] == 1
 
 
+def test_two_parts_that_move_together_are_two_moves_in_the_result(tmp_path, monkeypatch):
+    monkeypatch.setattr(pipeline, '_keep_step', lambda after, before: True); also = [{'ref': 'R1', 'dx': 0.0, 'dy': 0.8, 'rot': 90}]; monkeypatch.setitem(MOVES[0], 'also', also)
+    p = Pipe(tmp_path, {'C1': 0}); r = p.tool_nudge({'C1', 'R1'}, tries=1); assert r['moves'] == [{'ref': 'C1', 'dx': 0.4, 'dy': 0.0, 'rot': 0}] + also and 'C1 by 0.4, 0 mm, 0 degrees and R1 by 0, 0.8 mm, 90 degrees: kept' in p.notes[-1]
+
+
 def test_what_the_engine_leaves_beside_a_moved_part_goes_to_the_finishers(tmp_path, monkeypatch):
     monkeypatch.setattr(pipeline, '_keep_step', lambda after, before: True)
     p = Pipe(tmp_path, {'C1': 1}); p.split = ['GND', 'SIG']; p.easy = ('SIG',); r = p.tool_nudge({'C1'}, tries=1); assert r['open'] == 0 and p.legs == ['SIG', 'GND']      # signals first; nothing left for the stitching
