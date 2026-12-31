@@ -67,8 +67,9 @@ except Exception:
 # (absolute path, sha256 of the binary) -- a replaced binary at
 # the same path re-probes. The sha is memoised by (path, mtime,
 # size) so repeat calls do not re-hash a ~200 MB binary.
-_OPT_IN_FLAGS = (('finish_rip_walls', '--finish-rip-walls'),
-                 ('pair_negotiate', '--pair-negotiate'))
+# --finish-rip-walls was the second one until Phase 4: it does nothing
+# without the engine's --finish, which was never sent.
+_OPT_IN_FLAGS = (('pair_negotiate', '--pair-negotiate'),)
 _flag_probe_cache = {}   # (abspath, sha256) -> frozenset of supported flags, or None
 _flag_sha_memo = {}      # (abspath, mtime_ns, size) -> sha256 hexdigest
 
@@ -118,6 +119,25 @@ def engine_flag_support(engine_path):
     return support
 
 
+_command_cache = {}   # (abspath, sha256, command) -> bool
+
+
+def engine_has_command(engine_path, command):
+    """True when the engine at engine_path knows the subcommand (the
+    engine's `--help` lists it).  An engine that cannot be asked has
+    not got it: the caller's step is an extra one."""
+    if not engine_path or not os.path.isfile(engine_path): return False
+    path = os.path.abspath(engine_path)
+    try: key = (path, _binary_sha256(path), command)
+    except OSError: return False
+    if key not in _command_cache:
+        try:
+            p = subprocess.run([path, '--help'], capture_output=True, encoding='utf-8', errors='replace', timeout=30)
+            _command_cache[key] = any(l.split()[:1] == [command] for l in ((p.stdout or '') + (p.stderr or '')).splitlines())
+        except Exception: return False   # not remembered: the next run asks again
+    return _command_cache[key]
+
+
 def memory_on(cfg):
     """Is the engine's memory of earlier runs wanted (#368)?"""
     return bool(cfg.get('engine_memory')) and not cfg.get('deterministic')
@@ -149,6 +169,10 @@ def memory_state(cfg, kb_used, started, path=None):
         return 'used' if last is not None and last >= int(started) else 'not_confirmed'
     except Exception:
         return 'not_confirmed'
+
+
+# every portfolio leg of AUTO, and the placement's trial route, runs with these
+VARIANT_FLAGS = ['--soft-zones', '--keep-vias-off-pads', '--diff-pairs', '--si-rules', '--critical-auto']
 
 
 def route_flags(cfg, work, time_s=3600, open_only=True, relax=False, ignored_out=None):

@@ -58,6 +58,23 @@ The limits add to the ones your project has: an error KiCad gives for your board
 
 Old `.ai-router-markings.json` files are still read. Length matches, switching loops, thermal pads and test points are checked and reported; the router does not yet build them.
 
+### Automatic placement (experimental)
+
+**This feature is experimental and turned off until you turn it on**: the plugin asks the first time you click **Place parts (experimental)…**. Routing never places parts by itself. In our final measurement (2026-12-29, 22 development boards, KiCad 10.0.9, TraceMaker placer `ea7ee0a`, plugin `1e21ab8`), 12 boards were fully connected after automatic placement and routing, against 16 with the original hand placement; our target was 15. Without the four boards where placement itself failed, or where parts of unknown size had to stay out, it was 11 against 13 on 18 boards. With full routing of up to four layouts within two hours (see step 3 below), on 20 boards never used before (2026-12-30, placer `0f35efb`, plugin `cd1976a`), it was 15 against 18 by hand, where 17 were needed: the target was missed again. The final version (plugin `94c860f`), on 20 further new boards the same day, completed 13, as many as by hand. It had no more placement faults than the hand layout on 19 of the 20, but on one very full board it had 63 courtyard overlaps against 43 by hand, so by our rule it missed. Boards it did not complete were often left with more open connections than by hand. Look at every result closely before you use it.
+
+The button places the parts of a board and lets you review the result before anything is saved:
+
+1. **Check the parts.** Before anything is placed, every part that is not locked has to pass: it has a courtyard, its size is known, its pads are drawn properly and do not touch each other, no other part has its name, and it fits on the board. With the schematic beside the board, KiCad also compares the two: a pad for every pin, the same nets, a symbol for every part. A part that fails is not placed. A missing or broken courtyard can be repaired: it is drawn on the new board round the part's body and pads with 0.25 mm to spare. Where the footprint does not show how big the body is (many switches, plugs and modules), the window asks you for its width and height from the datasheet, once for each footprint, and draws what you enter over the pads. The rest has to be corrected in KiCad, and the window says what to do, with the part's datasheet: the link or the part number in its footprint or symbol (a double click opens the link). Nothing is looked up online. Chips, connectors and switches with neither are listed, because nobody can check their footprint. If you keep a library of datasheet land patterns (setting `footprint_refs`), the pads are compared with it too, and a part that differs is not placed. After that you can stop there, or place the others and leave these parts where they are. Your own board and your libraries are not changed, so correct the footprint in your library as well.
+2. **Place.** The parts that belong together are found from the netlist: a capacitor at its supply pin, a crystal at its oscillator pins, the loop of a switching regulator, protection parts at their connector. The placement limits of your design intent come first. Fields in your footprints count too: `AIRuleDecapMm`, `AIRuleEdgeClearanceMm` and keepout areas. TraceMaker's placer then makes ten tries, or as many as you set: the first its usual one, each further one round another arrangement of the big chips. It keeps the space straight in front of chips' signal pins clear, so that their tracks get out.
+3. **Judge.** Each try is checked by KiCad's DRC, checked against the limits above, and test-routed: with more than four tries, all of them for 45 seconds and the best four for 5 minutes. The test route keeps tracks off the layers that automatic routing keeps free first (your ground and power planes), and it keeps your design intent. Ten tries took between 11 minutes and just over an hour on 21 of our 22 test boards, half of them under 40 minutes (8 processor threads per board); a board with many parts that cannot be placed took longer, close to two hours. The try with the fewest placement faults wins (where every try has some, up to a quarter more of them does not count against a try that connects more), then the one that breaks the fewest rules (a pin that the parts round it shut in counts as one), then the one the test route leaves the fewest connections open on, then the one that keeps more of the suggestions unless it needs over a tenth more wire.
+   Set **Full routing, minutes** (off by default) to have the best tries routed by the whole automatic run when their test routes leave connections open, up to four of them, until one is complete or the time is over. A test route leaves out the finishing steps, so it cannot tell which of two nearly complete layouts will complete. Open connections after the test route alone do not mean the board cannot be routed: of 16 four-layer boards it left unfinished, the whole automatic run completed 9 (2026-12-31, KiCad 10.0.9, plugin `ccf201c`). If none is complete and the best has only a few open connections left, small parts beside them are moved by up to 2 mm or turned, and the move is kept only when it connects more without a new fault or a broken rule; this takes up to 40 minutes more. The new board then has its tracks. They keep the rules of your design intent, and the new board's project file and rules have the net classes and limits that go with it. Of several fully routed tries the same order counts, and the window tells how many copper faults the routing added, by KiCad's check; faults inside a footprint, which were there before, are not in that number.
+4. **Review.** The window lists what is wrong or could be better and shows where it is, with a map of where tracks will be crowded. Click the parts you like to keep them where they are, then place the rest again. The next round starts from this placement without its tracks. **Stop** ends the running program at once.
+5. **Save as a new board.** Your own board is never changed. The new board has the new positions and no tracks, except locked ones and unless you asked for full routing. Without tracks its zones are not filled either: the old fill went round the old places of the pads. Routing fills them, or press **B** in KiCad.
+
+Put connectors, mounting holes, the keys of a keyboard and anything else that has a fixed place there first, and lock them: locked parts do not move. The window asks for the size of a locked part too when its footprint does not show it, so that nothing is placed under it. Parts stay on the side of the board they are on, unless you tick **Use both sides**: then small parts may move to the other side, while connectors, switches and lights stay. That is for boards that are too full; assembly on two sides costs more. Copper zones and drawings stay where they are, so check pours drawn round a part. Some parts are never moved, and the window lists them: a part with a keepout area of its own (many radio modules, some USB and card sockets), one with a piece of the board outline in it, test points and others with a single pad, mounting holes, and connectors within 2 mm of the board edge. Put these in place yourself first; one that still lies beside the board does not pass the parts check. Two parts with the same reference have to get names of their own before they can be placed. KiCad's settings of your project count: a placement fault that you set to "ignore" or "warning" there, for example overlapping courtyards, is not counted as one.
+
+Placing runs on your backend or on this computer. Both need the program `tracemaker-place` beside TraceMaker, in a version that takes `--constraints`. A backend whose TraceMaker has none says so. A backend knows the rules in your footprints' fields on the board, but not those that are only in a footprint library of your project.
+
 ### Multi-engine portfolio and full-board passes
 
 Full-board routing runs in `AUTO` mode (the default, measured path):
@@ -70,7 +87,10 @@ Full-board routing runs in `AUTO` mode (the default, measured path):
 
 When full-board passes leave split nets or isolated pour islands, deterministic repair stages run in sequence:
 
+- **Engine repair windows (`engine_repair`):** The engine lifts the copper around each connection that is still open and routes it again, all or nothing. Runs first; skipped when the board's existing copper is kept.
+- **Closing the last gaps (`close_gaps`):** The engine searches each remaining connection on a very fine lattice and may move other tracks aside by up to 0.1 mm. Needs an engine with the `close` command, which the pinned release does not have yet; skipped otherwise.
 - **Local and board-scale finishing (`finish_leg`, `long_finish`):** 3D grid A* finishing (respecting configured bans and layer costs), single- and cut-set victim displacement with re-bridging, and large-window hard-A* paths for distant fragments. (`ilp_repair` no longer runs in `AUTO` mode: re-measured on 61 net instances, it closed none that the other finishers had not. It remains available to `LLM` mode.)
+- **Focused finishing (`engine_finish`):** Last of all, the engine spends its whole budget on what is still open, with several variants for each connection. It closes connections the other steps miss and the other way round.
 - **Pour stitching and plane healing (`stitch`, `heal`, `prune`):** Via stitching and short track bridges for floating pour pads, additive bridges (with island via-hunting) for split power/ground planes, dead-copper pruning, and a post-prune pour pass.
 - **Windowed engine re-route (`reroute_window`, opt-in):** Locks copper outside a stuck connection's corridor (preserving user-locked tracks by UUID), lets TraceMaker `--reroute` rip and re-route the window, and accepts the trade under a configurable key (`connectivity` or `faults`).
 
@@ -453,15 +473,26 @@ with lockout after repeated failures, an audit log at
 
 A job may override only these settings: `mode`, `max_passes`,
 `no_tracks_on`, `layer_cost`, `strip_existing`, `max_tool_calls`,
-`deterministic`, `route_open_only`, `finish_rip_walls`,
+`deterministic`, `route_open_only`,
 `pair_negotiate`, `engine_memory`, `engineered_nets` and `time_limit_s`. `POST /api/runs` refuses any
 other key with a 400 that names it; everything else comes from the
-backend's own settings.
+backend's own settings. A placement job (`POST /api/place`) takes only
+`keep` (parts that stay), `scratch`, `both_sides`, `tries` (1 to 24, default 10), `full_min` (minutes
+for routing the best tries fully, 0 to 1440, default 0: off), `seed` (the
+number of the first try; another number, another placement), `fix_parts` (draw
+missing courtyards on the new board), `leave_out` (parts not to place) and `sizes`
+(the body of parts whose footprint does not show it, in mm:
+`{"SW1": [15.6, 15.6]}`, or with its middle seen from the footprint's origin,
+`[width, height, x, y]`); its report is
+at `GET /api/runs/<id>/place`, and the placement without its tracks at
+`GET /api/runs/<id>/unrouted`. A job whose parts do not pass the parts check
+ends with an error that names them. The backend has no schematic, so it does
+not compare the symbols; the plugin window does that before it sends the job.
 
 The plugin is unaffected on the routes it uses -- but the
 token is no longer an admin credential (#310).
 `Authorization: Bearer <auth_token>` is scoped to the plugin's
-own surface -- `/health` and `/api/runs*` --
+own surface -- `/health`, `/api/runs*` and `/api/place` --
 and is refused (403) on everything else: users, sessions,
 API-token rotation, the audit log, the config and TraceMaker
 administration all require signing in as a user with the role

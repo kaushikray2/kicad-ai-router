@@ -117,6 +117,8 @@ def main():
         z.writestr('plugins/__init__.py', PCM_ENTRYPOINT)
         for f in files:
             _add(z, os.path.join(pkg_src, f), 'plugins/ai_router/' + f)
+        for f in sorted(_glob.glob(os.path.join(pkg_src, 'place', '*.py'))):   # the one subpackage
+            _add(z, f, 'plugins/ai_router/place/' + os.path.basename(f))
         z.write(os.path.join(pkg_src, 'icon64.png'), 'resources/icon.png')
     # CI's package job reads the zip from the historical pcm/
     # staging path (the workflow file is unchanged -- the token

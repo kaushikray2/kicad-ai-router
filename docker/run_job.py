@@ -189,6 +189,38 @@ def apply_clamps(cfg):
             try: cfg[k] = max(lo, min(hi, type(lo)(cfg[k])))
             except Exception: cfg.pop(k, None)
 
+def run_place(cfg, jd, options, write_status):
+    """A placement job: the same record, log and result files as a route."""
+    import job_policy
+    bad = job_policy.check_place_options(options)   # the record on disk is checked again
+    if bad: raise RuntimeError(bad[2])
+    from ai_router.place import flow, review
+    ip = os.path.join(jd, 'input.ai-router-intent.json'); intent = None
+    if os.path.isfile(ip):
+        from ai_router import intent as intent_file
+        with open(ip, encoding='utf-8') as f: intent = intent_file.validate(json.load(f))
+    first = options.get('seed', 1)
+    r = flow.place(os.path.join(jd, 'input.kicad_pcb'), intent, cfg, os.path.join(jd, 'place'), seeds=range(first, first + options.get('tries', flow.TRIES)), keep=options.get('keep') or (),
+                   scratch=options.get('scratch', True), both_sides=options.get('both_sides', False), fix_parts=options.get('fix_parts', False), leave_out=options.get('leave_out') or (), sizes=options.get('sizes') or {}, full=flow.FINALS if options.get('full_min') else 0, full_s=60 * options.get('full_min', 0), threads=max(1, min(16, os.cpu_count() or 1)), log=lambda m: print('[job] ' + str(m), flush=True))
+    # the result's own project and rules: a full route adds the design intent's net classes to them
+    for ext in ('.kicad_pro', '.kicad_dru'):
+        s = os.path.splitext(r['placed'])[0] + ext
+        if os.path.isfile(s): _atomic_copy(s, os.path.join(jd, 'result' + ext))
+    _atomic_copy(r['unrouted'], os.path.join(jd, 'unrouted.kicad_pcb')); r['unrouted'] = 'unrouted.kicad_pcb'; ledger = []
+    for p in r.pop('ledgers'):                    # of the tries routed fully, the one that is the result
+        try:
+            with open(p, encoding='utf-8', errors='replace') as f: ledger += json.load(f)
+        except (OSError, ValueError): pass
+    if ledger:
+        tmp = os.path.join(jd, 'ledger.json.tmp')
+        with open(tmp, 'w', encoding='utf-8') as f: json.dump(ledger, f, indent=1)
+        os.replace(tmp, os.path.join(jd, 'ledger.json'))
+    _atomic_copy(r['placed'], os.path.join(jd, 'result.kicad_pcb')); r['placed'] = 'result.kicad_pcb'; r['routed'] = os.path.basename(r['routed']) if r.get('routed') else None; r.update(headline=review.headline(r), rows=review.rows(r))
+    tmp = os.path.join(jd, 'place.json.tmp')
+    with open(tmp, 'w', encoding='utf-8') as f: json.dump(r, f, indent=1)
+    os.replace(tmp, os.path.join(jd, 'place.json'))
+    write_status(status='done', placement={'faults': len(r['faults']), 'missed': len(r['findings']), 'open_after_test_route': r['open'], 'open_after_full_route': r.get('full_open'), 'copper_faults_added': r.get('copper_added'), 'moved': len(r['moved']), 'seed': r['seed'], 'tries': len(r['candidates']), 'seconds': r['seconds']}, **({'deadline_epoch': cfg['deadline_epoch'], 'deadline_hit': r['deadline_hit'], 'nondeterministic': r['deadline_hit']} if cfg.get('deadline_epoch') else {}))
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--data', required=True)
@@ -208,8 +240,9 @@ def main():
         import job_policy
         # (#335): the server checked these at submit; the record on
         # disk is checked again before it reaches the admin's config.
-        rt.update(job_policy.accepted_overrides(rec.get('overrides')))
-        rt['mode'] = job_policy.checked_mode(rt)
+        placing = rec.get('kind') == 'place'   # its overrides are placement options, not routing settings
+        if not placing: rt.update(job_policy.accepted_overrides(rec.get('overrides')))
+        rt['mode'] = 'auto' if placing else job_policy.checked_mode(rt)
         tm_ver = (cfgj.get('tracemaker') or {}).get('selected_version', '')
         if not tm_ver:
             tm_dir = os.path.join(a.data, 'tracemaker')
@@ -258,6 +291,8 @@ def main():
             os.environ['AIR_DEADLINE_EPOCH'] = repr(_deadline)
         write_status(cfg_effective={k: v for k, v in cfg.items() if k != 'api_key'},
                      **({'time_limit_s': cfg.get('time_limit_s'), 'deadline_epoch': _deadline} if _deadline is not None else {}))
+        if placing:
+            run_place(cfg, jd, rec.get('overrides') or {}, write_status); return
         from pipeline import Pipeline
         import orchestrator
         def log(m): print('[job] ' + str(m), flush=True)

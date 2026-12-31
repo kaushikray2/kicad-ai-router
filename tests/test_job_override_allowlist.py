@@ -86,7 +86,7 @@ def test_01_plugin_payload_is_accepted():
     # Contract: exactly what the dialog builds from the shipped
     # defaults, and from a config with every run action switched on.
     _srv()
-    full = dict(config.DEFAULTS, deterministic=True, route_open_only=True, finish_rip_walls=True,
+    full = dict(config.DEFAULTS, deterministic=True, route_open_only=True,
                 pair_negotiate=True, layer_cost='In1.Cu=10', max_tool_calls=60)
     for cfg in (config.DEFAULTS, full):
         payload = ui_model.build_overrides(cfg)
@@ -97,6 +97,13 @@ def test_01_plugin_payload_is_accepted():
 def test_02_documented_time_limit_is_accepted():
     code, body = _submit({'time_limit_s': 600})
     assert code == 200, (code, body)
+
+def test_02b_a_retired_key_is_taken_and_dropped():
+    # plugins up to 1.13.0 send finish_rip_walls with every job
+    import job_policy
+    code, body = _submit({'finish_rip_walls': False, 'max_passes': 2})
+    assert code == 200, (code, body)
+    assert job_policy.accepted_overrides({'finish_rip_walls': True, 'max_passes': 2}) == {'max_passes': 2}
 
 def test_03_other_keys_are_refused_by_name():
     n = _jobs_count()

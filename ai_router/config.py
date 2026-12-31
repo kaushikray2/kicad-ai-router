@@ -30,6 +30,8 @@ DEFAULTS = {
     'model': 'qwen3-coder-30b',
     'api_key': '',
     'tracemaker_path': '',  # #319: set by the user; TraceMaker releases are Linux builds
+    'placement': False,  # automatic placement is experimental (Phase 3 missed its exit, 2026-12-29); the user turns it on when first asked for
+    'placer_path': '',  # Phase 3: tracemaker-place; empty: beside tracemaker_path
     'kicad_cli': 'kicad-cli',
     'mode': 'auto',              # v1.9 (M16): 'auto' is the measured, published path -- every dataset and self-test number comes from it; 'llm' stays available as an explicit choice
     'max_passes': 4,
@@ -50,6 +52,10 @@ DEFAULTS = {
     'no_tracks_on': 'In1.Cu',
     'layer_law_policy': 'auto',  # v1.8: B-first + escalate on >=4L In2-pour boards (dataset-v3 gap)
     'layer_cost': '',  # v1.11 (#73): graded layer pricing, engine syntax 'In1.Cu=10,In2.Cu=10' (1 = normal, max 1000; fractional factors to two decimal places since v1.11.5, #121); '' = off. A costed layer is NOT banned -- it leaves the effective no_tracks_on set, and an explicit spec disables layer_law_policy 'auto' escalation.
+    'fix_undone_repairs': True,  # a repair that closes connections but adds copper faults has them fixed before it is judged, instead of being undone at once
+    'engine_repair': True,  # the engine's repair windows on the connections still open at the end; never on a board whose existing copper is kept
+    'engine_finish': True,  # the engine's focused finishing (--route-open-only) as the last step on what is still open; needs engine_repair on
+    'close_gaps': True,  # the engine's `close` on what is still open: a very fine search near each connection, neighbours moved up to 0.1 mm (never on a board whose existing copper is kept: there it moves nothing); skipped by an engine without the command
     'fix_violations': True,  # v1.12 (#155, P2.1b): after reroute_window, repair router-added copper faults on connected nets (base-diff, rip +-3 mm, exact-checked re-close, gate-verified).
     'pour_skeleton': True,  # v1.12 (#63): reserve each pour's pad spanning tree in the finisher grids; the gate counts foreign copper inside a reserved corridor as a router-added fault. Engine passes stay unconstrained -- the post-route gate is the catch.
     'strip_existing': True,
@@ -62,7 +68,7 @@ DEFAULTS = {
     'placement_audit': True,
     'deterministic': False,  # v1.12.2 (#171): Reproducible run -- engine --deterministic, bounded by the work budget alone (no --time is passed)
     'route_open_only': False,  # v1.12.2 (#171): Finish this board -- engine --route-open-only; forces strip_existing off (the existing copper is the point)
-    'finish_rip_walls': False,  # Phase 1 item 3 Step 2: opt-in engine --finish-rip-walls -- with the engine's --finish ladder, after the rungs, free pins the best board walls in with its own routed copper (rip the wall the proof names, route the opened connections again, keep only when open + walled improves). Experimental; off by default; unmeasured in the shipped benchmarks
+    'finish_rip_walls': False,  # does nothing: kept so that saved settings and API jobs that carry it stay valid. The engine reads --finish-rip-walls only together with --finish, which was never sent; done properly it closed 1 connection on 33 boards (docs/programme-plan.md, Phase 4)
     'pair_negotiate': False,  # Phase 1 item 3 Step 2: opt-in engine --pair-negotiate -- a coupled pair that finds no coupled path tries once more letting the pair displace routed connections, kept only if every displaced connection routes again. Experimental; off by default; unmeasured in the shipped benchmarks
     'engine_memory': False,  # #368: the engine's own memory of earlier runs (kb.sqlite). On, a board can route differently depending on what ran before; off (owner's ruling 2026-12-26) the engine gets --no-kb. Never used in a Reproducible run
     'max_tool_calls': 48,

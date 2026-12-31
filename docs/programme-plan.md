@@ -150,6 +150,7 @@ Commit this table into `docs/pivot-inventory.md`. Every implemented feature is m
    - **Status (2026-12-26): refs #319 DONE** (PR #372 merged at 6ccfbbd; main CI 615 passed, 5 skipped). Desktop runs find the KiCad install's own Python, kicad-cli and PCB editor; tool output is read as UTF-8; no default TraceMaker path, and a run without one stops before any work; platform support is in the README. Verified on Windows 11 with KiCad 10.0.8's Python: strip and gate run in a folder with non-English characters, where main fails at the strip. Not verified: macOS, and the dialog's button clicks. Mapone AUTO byte-identical 2bb6cbd0 (KiCad 10.0.9).
    - **Status (2026-12-26): refs #320 DONE** (PR #373 merged at 3b73658; also refs #305; main CI: Linux 642 passed, 5 skipped, Windows 468 passed, 94 skipped). Every test file holds collected tests, printed skips are real skips, and CI fails on a skip that is not listed; a Windows CI job; CI triggers on engineered-nets-gui, which takes effect when that branch carries this ci.yml. Two backend faults found and fixed: refused requests could lose their answer, and two threads wrote one job's status.json at once. Evidence: six full Windows suites at the same time, all 456 passed, 97 skipped; Linux image (KiCad 10.0.9) 632 passed, 5 skipped, 1 failed only because that local image predates the shipped kernel library; agent-runs/fix-320.
    - **Status (2026-12-26): refs #321 DONE** (server area PR #374, merged at a5d9c51; pipeline and plugin area PR #375, merged at 43a1fcb; main CI green on both). Server area on branch fix-321-server; Transfer-Encoding and saving config.json as 0600 were already done by #311 and #313. Server area DONE (PR #374, merged at a5d9c51). Evidence: tests/test_server_small_items_321.py, 12 tests, all fail on 3b73658. Pipeline area on branch fix-321-pipeline: tests/test_pipeline_small_items_321.py, 10 tests, 9 fail without it (the tenth checks that a loss already in the base is not held against a candidate); real Freerouting candidate on Omarfayed412_STM32-RF, KiCad 10.0.9: agent-runs/fix-321p/old.txt. The one plugin item (Run refusing a URL without a port) is on the same branch, with its test in tests/test_dialog_model.py.
+   - **Status (2026-12-30): refs #339 DONE** (outside contribution, PR #365 merged at 727af75, head 497a668; main CI: Linux 1,247 passed, 10 skipped, Windows 943 passed, 214 skipped; issue closed 2026-12-31 on the owner's word). A tool call read from the model's text is answered with a user message, not an orphan tool message; tool arguments that are not an object become {} and are logged. Follow-up PR #384 merged at a17bd08 (head 23d1f8e; main CI: Linux 1,249 passed, 10 skipped, Windows 945 passed, 214 skipped): empty or null arguments are not logged as invalid, a tool name that is not text is answered as an unknown tool instead of stopping the run, changelog entry added.
    - **Status (2026-11-30): addendum DONE; audit rounds 17-19 closed out.** The #269 addendum landed via round 17: worker results carry timeout_children and the ledger records them. Round 17 (#291-#300, external review of the post-pivot code): all ten proven, fixed, merged in 22d16c3; the owner's native Windows verification closed nine (2026-11-30). Round 18: #302 (the #269 fix's own deadline_hit overload -- split into Pipeline.nondeterministic, escalation gate unchanged) and #303 (pcbnew collection guard) fixed and merged in 59dceff, suites pytest 424 / standalone 90. The #297 queue-window residual and #304 (invalid Content-Length left the connection keep-alive) were then fixed and merged in f5f0ee6 (own commits 6ddaa91 / 34ebbc3, deterministic fail-before tests), CI green; #297/#304 closed. #305 (native-Windows suite failures, pre-existing) is filed and queued.
 5. **`ilp_repair` disposition (P2.2b).**
    - Child-process legs (P-D).
@@ -218,11 +219,252 @@ Commit this table into `docs/pivot-inventory.md`. Every implemented feature is m
 
 ## Phase 3 — Placement (AI Router-owned flow, engine solver behind an adapter) (4–6 weeks)
 
+**Status (2026-12-31): DONE, accepted by the owner although the target was missed** ("accept it and merge it"); merged from branch `phase3-round3`. Last test, 20 new boards: 13 complete after AUTO, by hand 13; missed because `mikoto` had more placement faults than by hand (63 against 43). Still needed before anyone can use it with a released engine: a TraceMaker release whose placer takes `--constraints`; until then a backend answers 409 to `/api/place`. The flow, the parts check, the review window and `/api/place` are built. **The exit was missed.** Owner's decision, 2026-12-29: ship placement as an optional, experimental feature. It is off until the user turns it on; no new solver is started.
+
+**Final measurement (2026-12-29, once, all 22 development boards):** placer TraceMaker `ea7ee0a`, plugin `1e21ab8`, KiCad 10.0.9, routing engine phase-4-end `a013f365`. "Needed" is 0.9 of the human value, rounded up.
+
+| After AUTO routing | Ours | Human | Needed | |
+|---|---|---|---|---|
+| Boards complete (0 open) | 12 | 16 | 15 | miss |
+| Complete, and routing added no copper fault | 10 | 13 | 12 | miss |
+| 0 open and 0 copper faults | 4 | 4 | 4 | pass |
+| Connections open, all boards | 150 | 29 | - | |
+
+- **Placement faults:** 0 on 20 boards; `e3w2q` 157 and `mathias` 44, where the parts do not fit at their real size.
+- **Parts left out by the parts check:** `homerow` (49 switches of unknown size, 84 of the 150 open connections) and `RWeick` (C6).
+- **Without those four boards (18 boards):** complete 11 against 13, one short; complete with no fault added 9 against 10, pass; open 27 against 16.
+- **Complete by hand, not by us:** `homerow`, `e3w2q`, `juniper` (1 open), `ThePurple` (2), `znuh` (1). By us, not by hand: `harmalkar`.
+
+**With part sizes given (2026-12-30, beside the verdict, not part of it):** the two boards whose parts were left out, placed again with the size a user can now enter (plugin before 3523dd1, same placer and engine; ML350 `phase3-place`, arms `size` and `keys`). The sizes are our assumptions: 15.6 mm square for the keys (a Cherry MX housing), 6.3 mm square for C6, because the boards name no part. Placement faults of the hand layouts are counted by the same check with the same sizes.
+
+| Board | Open after AUTO: before, now, human | Placement faults: now, human |
+|---|---|---|
+| `homerow`, nothing locked | 84, 0, 0 | 23, 96 |
+| `homerow`, keys locked where the designer has them (c3d5ae4) | 84, 0, 0 | 61, 96 |
+| `RWeick`, C6 placed too | 15, 9, 13 | 0, 7 |
+
+**Round 3 (owner's yes, 2026-12-29): target MISSED on new boards (15 of 20, 17 needed, verdict below)**, on branch `phase3-round3`. No new solver. Target unchanged: 15 of 22 complete. Where the five boards were lost that complete by hand: `homerow` (parts of unknown size, solved by asking), `e3w2q` (the wrong try was picked), `znuh` and `juniper` (one piece of ground each), `ThePurple` (fine tracks at the main chip).
+
+1. **Picking rule.** Where every try has placement faults, up to a quarter more of them no longer outweighs an open connection (`gate.order`). Of 65 recorded runs it changes two, both `e3w2q`, from 24 and 25 open in the test route to 0.
+2. **Full routes for the best tries** (`flow.place(full=)`): where the winner's test route leaves connections open, AUTO itself routes the best few, up to the first complete one.
+3. **The last pieces of ground,** and
+4. **Moving a small part where the router got stuck** (`nudge.py`, `Pipeline.tool_nudge`): on a finished board with a few open connections, one part beside the open end is moved or turned a little, the engine routes what that opened, and the pair is kept only when it is better by the unchanged acceptance key.
+5. **One measurement on boards never used before,** both arms with the same plugin. These 22 have been tuned on.
+
+Results so far (KiCad 10.0.9, router phase-4-end, AUTO at plugin c4e7a8c unless said; records: ML350 `agent-runs/phase3-place/boards/<board>/<arm>`):
+
+| Board | Before | Now | What did it |
+|---|---|---|---|
+| homerow | 84 open | 0 open | part sizes given (`sizes`) |
+| e3w2q | 25 open | 0 open, 185 copper findings (`r3-9`; also `r3-2`) | picking rule |
+| znuh | 1 open | 0 open (`r3-7`; also `r3-5`) | second-best try, routed fully |
+| juniper | 1 open | 0 open, 23 copper findings, by hand 26 (`r3new`) | placer 0f35efb |
+
+`juniper` could never have been completed: the board has an area without tracks round its antenna, and every one of the ten recorded tries had at least one connected pin in it. The placer only knew areas that forbid footprints. It now keeps such pins out (TraceMaker branch `t3-pins-off-no-track-areas`), and the plugin reports one as a broken rule.
+
+That makes 16 of 22, as many as by hand, put together from separate runs on boards this was tuned on: no verdict. Moving a part (step 4) closed `juniper`'s old layout as well, once the loose end of the old route was taken out.
+
+Not gained: `SpaceTeam` 1 open again (`r3-7`), `han-mosquito` 5 (`r3-10`).
+
+**Step 5, the test on new boards: rule fixed before any run (2026-12-30).** No download was needed: 68 boards of the train set had never been used for placement. Copy of ML350 `agent-runs/phase3-place/NEW-RULE.txt`:
+
+```
+Written 2026-12-30, before any placement or routing of these boards.
+Boards: the dataset-v3 train boards that placement never used, minus other versions of a used or exam project, one per project,
+30 to 201 footprints, at most 4 copper layers, in the order of the sha256 of their names (54 boards, newb-pool.json). From the top,
+the first 20 the plugin's own parts check accepts without typed-in sizes and that have a closed outline (newb.json).
+Passed over on the way, for that reason only: piit79_rev57lp (57 parts of unknown size), MaxKiv_kibo (24), JQIamo (no outline), ZachWWalden (1).
+Exam boards are not touched.
+Software: placer-18 (TraceMaker 0f35efb), plugin cd1976a (plugin-r8), KiCad 10.0.9, engine phase-4-end a013f365, 8 threads a board.
+Arms, each once: human = the hand layout, copper off, one AUTO. ours = the parts beside the board, then the product's flow with full routing
+of up to 4 of its layouts within 2 hours (flowr8.py, full=4, full_s=7200); where its test route already ends with 0 open, one AUTO on that layout.
+Pass (EXIT-RULE.txt unchanged): ours >= 0.9 x human on 1 complete, 2 complete and routing added no copper fault, 3 raw clean; and 0 placement faults.
+Both arms are scored by newscore.py from kicad-cli DRC --refill-zones on the final board.
+Beside it, never instead of it: total open; our first choice with one AUTO only (the fair single-run comparison); placement faults no more than the
+hand layout has by the same check; the count with the four boards passed over taken as misses.
+A run that breaks for a technical reason (container, disk) may be started again and is listed; a bad result is not repeated.
+```
+
+The 20 boards: `Omarfayed412_STM32-RF__0`, `myriadrf_lc-clock__1`, `microchip-pic-avr-examples_pic16f56q71-audio-light-show-mplab-mcc__0`, `mayermakes_00Keyboard__0`, `mengxyz_esp32_S2_breadboard__0`, `SvenHaedrich_kicad_dali_usb_lpc__0`, `will127534_RPI5-CFE-Hat__0`, `LStranc_WeatherStation__0`, `xtreme8000_picoAVE__1`, `ezod_rc2014-cv-megacart-ram__0`, `GLGPrograms_tinyDiskII__0`, `walclu_smartReflow__0`, `MS71_RTK1010Board__0`, `JWehle_polaroid-trigger__0`, `pierre-girbon_BigFoot__1`, `ryanshappell_12AU7-Amplifier__0`, `Salty-Fanta_PandaPad_OLD_ARDUINO__0`, `solhuebner_LEDBrickHome__0`, `upsidedownlabs_DIY-Muscle-BioAmp-Shield__0`, `chl33_Garage133__0`.
+
+**Verdict of step 5 (2026-12-30): MISSED.** Records: ML350 `agent-runs/phase3-place/VERDICT-new.txt`, `newscore.json`, `newb/<board>/`. KiCad 10.0.9, plugin cd1976a, TraceMaker placer 0f35efb. All 40 runs ended normally, none was started again.
+
+| 20 new boards | By hand | Ours | Needed |
+|---|---|---|---|
+| Complete | 18 | 15 | 17, missed |
+| Complete, and routing added no copper fault | 16 | 14 | 15, missed |
+| Raw clean | 3 | 3 | 3, reached |
+| Placement faults | 38 on 9 boards | 59 on 1 board | 0, missed |
+
+Beside it: 22 connections open by hand, 18 ours. Our first choice with one AUTO only: 14 complete, 19 open. No more placement faults than the hand layout: 19 of 20 boards. With the four boards passed over as misses: 15 of 24. The two arms did not get the same time: by hand one AUTO, ours up to four within two hours; the first-choice line is the comparison with one each.
+
+The boards that were not completed (open connections in the final board):
+
+| Board | By hand | Ours | Our full routes |
+|---|---|---|---|
+| `mengxyz_esp32_S2_breadboard__0` | 0 | 2 | 2, 4, 4 |
+| `ezod_rc2014-cv-megacart-ram__0` | 0 | 2 | 2, 21 |
+| `walclu_smartReflow__0` | 0 | 3 | 3 |
+| `LStranc_WeatherStation__0` | 5 | 5 | 5 |
+| `xtreme8000_picoAVE__1` | 17 | 6 | 6, 15 |
+
+1. **Moving parts (step 4) was never tried in this test.** It shares the two hours with the full routes, and on all five boards those used them up (on two of them with a single layout). The test therefore says nothing about step 4.
+2. **All 59 faults of `MS71_RTK1010Board__0` are parts inside the courtyard of one module, `XA1`,** which covers most of the board. The hand layout has 20 faults by the same check. The board was completed.
+3. These 20 boards are now used up for a verdict.
+
+**After the verdict, and not part of it (2026-12-30):** moving parts, run by itself on our five unfinished boards (up to 40 minutes each, limit raised from 4 to 6 open connections for the last two; ML350 `nudge/new-<board>.log`, plugin cd1976a).
+
+| Board | Open before, after | Move kept | Time |
+|---|---|---|---|
+| `ezod` | 2, 0 (copper findings 4, 1; no placement fault) | C12 by 1.3 mm | 352 s |
+| `walclu` | 3, 2 | R3 by 1.3 mm | 2,410 s |
+| `xtreme8000` | 6, 5 | C8 by 0.4 mm | 2,519 s |
+| `mengxyz` | 2, 2 (17 tried) | none | 1,906 s |
+| `LStranc` | 5, 5 (5 tried) | none | 2,894 s |
+
+With it `ezod` would have been the 16th complete board: still one short of 17.
+
+What is left open there is mostly at the pins of one fine-pitch chip per board. On `mengxyz` the router proved that pin U1.7 has no way out as placed: its neighbour pins and the parts C2 and R1 shut it in. No step of the placement flow looks for that; `gate.shut_in` only knows areas without tracks. `LStranc` stays open at the same five pins of U4 with the hand layout, where the board breaks its own clearance rule already (22 findings in both arms), so probably no placement completes it.
+
+**One last round (owner's yes, 2026-12-30): test DONE, MISSED by one board, verdict below; accepted by the owner 2026-12-31.** Two changes (b12c202), the solver unchanged:
+
+1. **Moving parts has its own time,** up to 40 minutes after the full routes, and goes on with the next best try when the best gains nothing.
+2. **Shut-in pins.** A pin that the parts round it shut in counts as a broken rule (`gate.walled`), so a try without one is preferred. It is the router's own proof (`why_open`), read from the test route's report. In 1,079 saved reports it is there in 56, always the same few pins on 6 boards; `tracemaker walled` on the bare layout named the same pins in all 36 cases it finished within 40 seconds. Expect little from it.
+
+Then one more test on boards never used before, after which Phase 3's present method is to be closed whatever it shows. The owner is told the result first; Phase 3 is not marked closed before that (owner, 2026-12-30). Rule fixed before any run; copy of ML350 `agent-runs/phase3-place/LAST-RULE.txt`:
+
+```
+Written 2026-12-30, before any placement or routing of these boards. The last test of Phase 3's present method, whatever it shows.
+Boards: newb-pool.json (NEW-RULE.txt) goes on where the first new-board test stopped. From its 25th board on, the first 20 the plugin's own
+parts check accepts without typed-in sizes and that have a closed outline (newc.json). Passed over on the way, for that reason only:
+JaraGuillen_OnBoard-pcbMAINWROnotapi__15 (6 parts of unknown size). Exam boards are not touched.
+Software: placer-18 (TraceMaker 0f35efb), plugin b12c202 (plugin-r9), KiCad 10.0.9, engine phase-4-end a013f365, 8 threads a board.
+Arms, each once: human = the hand layout, copper off, one AUTO. ours = the parts beside the board, then the product's flow with full routing
+of up to 4 of its layouts within 2 hours and then moving parts for up to 40 minutes (flowr9.py, full=4, full_s=7200, pipeline.NUDGE_S);
+where its test route already ends with 0 open, one AUTO on that layout.
+Pass (EXIT-RULE.txt unchanged): ours >= 0.9 x human on 1 complete, 2 complete and routing added no copper fault, 3 raw clean; and 0 placement faults.
+The owner has been asked whether 4 should read "no more placement faults than the hand layout has by the same check". Both are reported; the
+wording counts that the owner chose before the first score was read, else the one above.
+Both arms are scored by newscore.py from kicad-cli DRC --refill-zones on the final board, after the last run ends.
+Beside it, never instead of it: total open; our first choice with one AUTO only; what moving parts added; layouts passed over for a shut-in pin;
+the count with the board passed over taken as a miss; both new-board tests together.
+A run that breaks for a technical reason (container, disk) may be started again and is listed; a bad result is not repeated.
+Owner, 2026-12-30, before any score was read: 4 reads "no more placement faults than the hand layout has by the same check", on each of the 20 boards.
+The count with 0 faults is reported beside it.
+Amended 2026-12-30, 18:30 UTC, before any run of our side and before any score of either arm was read: a review of the code found faults, which were fixed.
+Our side therefore runs plugin eb96ca8 (plugin-r10) in place of b12c202; placer, KiCad, engine, options, boards and pass rule are unchanged. The automatic
+routing itself is the same in both, so the hand arms, run with b12c202, stay as they are. What can change our result: of the fully routed tries the one
+with fewer placement faults is taken first, then the one with fewer open connections. bench/flowr9.py keeps its name because the running runner calls it.
+Amended again 2026-12-30, 19:25 UTC, still before any run of our side and before any score was read: a second review found faults, which were fixed.
+Our side runs plugin 94c860f (plugin-r11). What can change our result against b12c202 besides the order named above: moves of small parts that cost a
+rule or a placement fault are not kept, and an unrouted result is handed to AUTO with its zones not filled. Everything else stays as written.
+```
+
+**Code review (2026-12-30): DONE.** A cold review of all Phase 3 code found ten faults, all fixed in 037a337 and eb96ca8 with tests (`tests/test_place_review.py`): placement faults missed where KiCad words its report otherwise (seen with KiCad 10 in French and Japanese); the fully routed tries ranked without their placement faults; full routing without the design intent; a timed-out step losing the run; the placer not found on Windows; a kept part without a net and a part in two areas stopping the run; left-out parts locked for good; Stop leaving the backend job running; the backend's time limit without effect. Suites at eb96ca8: Windows all pass; Linux 1,393 pass, 3 fail for reasons of the test container.
+
+**Second code review (2026-12-30): DONE.** No blocker; three major and eight minor findings, fixed in 09b3586 and 94c860f with tests, but one that does no harm (the parts check makes KiCad write a missing `.kicad_prl`). Major: teardrops and the old zone fill stayed on the new board where the pads used to be, and a check with refill hides that; parts the placer never moves were not named, even when they lay beside the board; moves of small parts were kept when they cost a rule. The test boards were not touched by the first two: `prep.py` takes small copper areas off and locks what the placer does not move in its place. Suites at 94c860f: Windows all pass; Linux 1,402 pass, the same 3 fail.
+
+**Verdict of the last test (scored 2026-12-31, after the last of 40 runs ended): MISSED, by one board.** Three of the four conditions are met. No run broke or was repeated. Plugin 94c860f (ours) and b12c202 (hand arms), KiCad 10.0.9, engine a013f365; records on the ML350: `newc/score.txt`, `newc/score.json`, `LAST-VERDICT.txt`.
+
+| Condition | By hand | Ours | Needed | |
+|---|---|---|---|---|
+| 1. Complete (0 open) | 13 of 20 | 13 of 20 | 12 | met |
+| 2. Complete, routing added no copper fault | 12 | 12 | 11 | met |
+| 3. No copper fault at all | 5 | 6 | 5 | met |
+| 4. No more placement faults than by hand, each board | | 19 of 20 boards | 20 | **missed** |
+
+- **The board that misses** is `mechistanbul_mikoto__1`, a keyboard controller so full that its courtyards cannot all be kept apart: 63 overlaps, 43 by hand. All ten tries had 55 to 71. The run says so itself (`packed`). It is not complete with either layout (36 open, 33 by hand).
+- **Boards with 0 placement faults:** 19, by hand 12. The rule's first wording (0 faults) misses on the same board.
+- **Complete with one layout only:** `cristi-zz` with ours (1 open by hand), `owntech-foundation_SPIN` by hand (13 open with ours; also `packed`).
+- **Open connections in all:** 110, by hand 75. The unfinished boards are left further from done: `gmh5225` 34 v 20, `SPIN` 13 v 0, `capitaneanu` 10 v 5, `mikoto` 36 v 33, `Kennystflr` 4 v 3, `wdouglass` 3 v 2, `Leyden_Jar` 10 v 11.
+- **Moving parts** made one board complete (`Manawyrm`, C1 by 0.8 mm, 1 to 0) and closed one connection on `wdouglass`. Without it, or with the first choice and one AUTO only: 12 complete.
+- **Shut-in pins:** no layout was passed over for one.
+- **JaraGuillen counted as a miss:** 13 of 21.
+- **Both new-board tests together:** 28 of 40, by hand 31 (27.9 needed). Not a verdict: the first ran an older version and missed on its own.
+- **Checked:** every final board has the same parts, pad nets and outline as the hand board, and no pad off the board that was on it. Each arm ran once, so a board more or less is within what a repeat can change.
+
+After the verdict the owner first said to keep Phase 3 open (2026-12-31) and later that day accepted it as it is, to be merged. The verdict itself stands: missed.
+
+**Outside review (2026-12-31): verified, FIXED in ccf201c.** Eleven findings (F1 to F11); each was checked with real KiCad 10.0.9 on plugin 94c860f. All eleven have a real fault behind them, some in part only, and one more was found on the way. Tests: `tests/test_place_findings.py`; they fail on the code before.
+
+| | Fault | Now |
+|---|---|---|
+| F1 | The test route used the layers AUTO keeps free (6 to 40 % of its tracks on 14 boards), no `layer_cost`, no design intent. The first choice differs on 9 of the 14. | As AUTO's first run. Measured below: kept, but no clear gain. |
+| F2 | A fully routed result came with the user's old project and rules, without the net classes and limits of the design intent it was routed by. | The routed board's own, in the plugin, the saved board and the backend. |
+| F3 | "Place the rest again" started from the routed board: old keepout areas and zone fills. | Starts from the placement without what routing added (`unrouted`). |
+| own | The user's old zone fill was in the first round too; the engine goes round it. | Taken off first. |
+| F4 | Faults the user excluded counted as "there before", so faults added by routing could be hidden. Warnings were counted alike on both sides, unlike the review says. | Not counted; the number before routing is AUTO's own. |
+| F5 | Stop had no effect during KiCad's electrical check, nor in a full route until its next log line; a killed backend job could leave the placer running. | Ends the running program and what it started. |
+| F6 | A through-hole pin counted as shut in though an inner layer was open. The review's two other points do not happen in KiCad. | All copper layers count. |
+| F7 | A locked part of unknown size that is let go was not asked for its size. | Asked. |
+| F8 | Backend: the placer from a zip could not run; a single installed version was not found; the job page could show the record of another try. | Fixed, all three. |
+| F9 | A text on the courtyard layer counted as a courtyard. | Only drawings do. |
+| F10 | Parts without a reference were taken for one part. | Told apart by their id. |
+| F11 | No test that the package has `place/`; a conflict in CHANGELOG.md with main. | Tested; main merged. |
+
+Not taken over: always routing fully when the test route already completes. In both new-board tests AUTO completed all 22 such boards. Suites at ccf201c: Windows all pass; Linux 1,439 pass, the same 3 fail for reasons of the test container.
+
+**F1 measured (2026-12-31): kept by the rule written before the runs, but no clear gain.** 24 four-layer boards of the two new-board tests, already used, so not a new verdict. Each once with the closed layers in the test route (new) and without (old); plugin ccf201c, placer 0f35efb, engine a013f365, KiCad 10.0.9 (ML350 `F1-RULE.txt`, `newf1/`).
+
+| | new | old |
+|---|---|---|
+| Boards complete | 17 | 17 (the same ones) |
+| Connections open on the other 7 | 84 | 87 |
+| Boards where routing added a copper fault, of those complete | 0 | 0 |
+| Placement faults (all on `mikoto`) | 68 | 63 |
+| Boards the test route completes by itself | 8 | 12 |
+| Time for the 17 complete boards | 12.4 h | 10.6 h |
+
+- The rule: keep it when it completes at least as many boards and, where equal, leaves no more open. Both hold, the second by 3 connections: `bitaxe` 11 v 16, `mikoto` 34 v 37, `SPIN` 18 v 14, `Leyden_Jar` 10 v 9, three equal. One run each; that is within the spread seen between runs (`mikoto` with the old test route: 36 and 37).
+- The chosen layout differs on 15 of the 24, and it did not matter for completing. So the layers the test route uses were not what kept boards from completing.
+- The price is time, 17 % more on the complete boards, and more boards on which the test route leaves something open that the full route then completes (9 of 16, before 5 of 12). With "Full routing, minutes" off the user sees those as open.
+
+**Second outside review (2026-12-31): checked.** Three bugs and a list of causes and improvements; checked on plugin 918ef2d with KiCad 10.0.9 and engine a013f365 (scripts: ML350 `bench/b1.py`, `b2.py`, `m2.py`, `m3.py`, `m5.py`, `m6.py`).
+
+- **B1** (test route loses the net classes and rules of the design intent): does not happen; `Pipeline._engine_view` puts them beside the board first. Seen with high voltage, impedance, roles and fab profile. One case was real: with `engineered_nets` and `placement_audit` both off the user's own `.kicad_dru` was missing. Fixed in 6bfb7a2.
+- **B2** (Stop can miss a program that starts the next one): real, 1 of 12 tries took 7 s. Fixed in 6bfb7a2, then 0 of 36.
+- **B3** (the window's folder goes under the running thread): does not happen; the thread keeps it until it ends.
+- **`mikoto`, the board the last test missed, is not too full.** Its movable parts take 27 % of the board. U4, a locked frame of 26 pins without a courtyard, counted as one solid block over 90 % of the board, because its pads fill 23 % of its box and the placer's limit for a hollow frame was 20 %. No part had a legal place, and 49 of 50 gave up their courtyard. The review saw the lost courtyards but not the cause, and its own 20 % limit would have missed it. Placer with the rule corrected (a frame over more than half of the board is solid only when its pads fill half of it; TraceMaker da19b3a on `t3-pins-off-no-track-areas`, not released): 0 placement faults on the first try, before 63, by hand 43. Measured with placer-19 on the ML350, where the limit was still a quarter of the board; no other test board has a part the final rule changes, but `SPIN`'s frame J1, which comes out as before. 39 new test boards and 19 of the 22 development boards were byte for byte as before (short search; the other three did not finish in 100 s). **It routes worse for it.** Full flow with plugin 6bfb7a2 and placer-19 (KiCad 10.0.9, `mk19/flow.json`): 0 faults, 52 connections open. The placer before the fix: 36 open in the last test, 34 and 37 in the two runs of the F1 measurement, with 63 to 68 faults; by hand 33 open, 43 faults. All ten tries were worse in the first short test route too (71 to 96 open, before 58 to 77). Without overlaps the parts sit further from what they connect to: straight-line length of the signal nets 548 to 617 mm on four tries, before 464 to 472 mm, by hand 501 mm (`bench/mkwhy.py`). So the fix turns 63 overlapping parts into none and costs about 16 connections on this board; neither layout is complete. Whether a legal layout with shorter connections exists here is not known. It does not change the verdict: this board is used up.
+- **Causes that do not hold on our boards:** chips with a row of pins against the board edge (4 of 1,802 signal pins within 2 mm in 40 layouts, by hand 0; within 5 mm 33 against 27); USB-C and QFN-16 left out of the exit rule (it counts all surface-mount pads, 12 or more; chips with 4 to 11 fine pads are left out); `SPIN` losing courtyards (none did, 0 faults); sizes from KiCad's library (none of the 139 parts of unknown size on six boards is a KiCad footprint); more than 4 open connections for moving parts (tried at 6: `xtreme8000` 6 to 5, `LStranc` nothing).
+- **Parts on both sides** (three tries each, test route 60 s, 4 threads; `bench/flipt.py`, placer 0f35efb, plugin 6bfb7a2). An option today, off by default; the review wants it for resistors and capacitors only.
+
+| Board | Sides kept: faults, open | R and C may change | All small parts may change (today's option) |
+|---|---|---|---|
+| `mikoto` | 63, 58, 67 faults; 66, 80, 68 open | 15, 14, 12; 79, 65, 83 | 1, 0, 1; 68, 64, 65 |
+| `SPIN` | 0, 0, 0; 96, 87, 88 | 0, 0, 0; 73, 55, 79 | 0, 0, 0; 78, 83, 72 |
+
+- **Causes that hold:** `MS71`'s 59 faults all lie in module XA1, whose courtyard covers 82 % of the board; parts tied to a chip for any reason, not only at supply pins, may come into its clear zone; moving parts moves one at a time (tried with two, no gain, below); buses have no bit order.
+
+Open, for after the last test: the placer does not move parts with a keepout of their own (229 footprints of KiCad's library, among them the ESP32 modules), so the user has to place these by hand.
+
+The 20 boards: `gmh5225_gbinterceptor__0`, `reljamar_singlePhaseInverter__0`, `shimo8810_spectrum-analyzer__0`, `dominicmason555_lightweatherv3__0`, `eric-wood_kicad_lib__0`, `pratapkaronde_ESP32Board__0`, `Kennystflr_Lightning-speaker__1`, `nfproc_SawareruSys__1`, `mymakercorner_Leyden_Jar__0`, `jkominek_piano-conversion__2`, `wdouglass_pocket-reform__11`, `cristi-zz_ha-pcb__0`, `capitaneanu_bitaxe__0`, `jrtaylor71_smart-thermostat__1`, `sunnyhaibin_raccoon__0`, `ematkkona_zdbrg__0`, `mechistanbul_mikoto__1`, `owntech-foundation_SPIN__0`, `Manawyrm_IrDA_RS232__0`, `m1geo_Pi5_PCIe__1`.
+
+If 1 to 4 do not reach 15 of 22, stop and report which boards miss and why; another placement method is then the owner's decision.
+
+**Moving two parts together (owner's choice, 2026-12-31): measured, no gain, KILLED (owner, 2026-12-31).** Built on branch `two-part-moves`, not part of `phase3-round3`.
+
+- On 12 layouts of the new-board tests with 1 to 4 connections open (36 open ends) the way out of a stuck pin was measured with things taken away: without the small parts none gets a usable way out, without the tracks most do (ML350 `bench/pairwhy.py`). The stuck pins are boxed in by tracks. So the planner, which offers a pair only where two parts give more room than one, offers none on any of the 12. That `mengxyz` U1.7 is shut in by C2 and R1 does not hold up: one part gives as much room there as two.
+- Tried all the same, with every pair allowed, against moves of one part from the same 11 layouts (24 tries and 40 minutes each; rule `PAIR-RULE.txt` written first; plugin-r14, engine a013f365, KiCad 10.0.9): one part leaves 28 connections open and completes `ezod`, pairs leave 30 and complete none. Pairs are better on no layout.
+- On the way: the planner gave two different plans for the same board from run to run (pads in the order of a set). Fixed.
+
+**Repairs that were thrown away (2026-12-31): fixed; whole runs are being measured.** The engine's repair (`engine_repair`, `engine_finish`) lifts the tracks round a stuck pin and routes the spot again. Its result was judged as it came: one loose end of an old track counts as a fault, and a ground area cut in two as open connections, so the freed pin was undone with it. In 479 recorded runs 123 repairs joined something and were refused; 424 were kept.
+
+- `Pipeline._tidy_repair` takes out the loose ends first and, where a copper area was cut, stitches it and lets the engine's `close` try; then the same acceptance key judges. Nothing is kept that adds a fault.
+- Replayed on 55 of the refused repairs, 16 boards, with the engine's recorded answer (`bench/replay.py`, engine without `close`): 51 kept, before 0. Four of them leave nothing open (`PROGLOG01`, `lightweatherv3`, `Manawyrm` twice). 58 minutes in all, before 108. Of the 4 still refused, 3 stay worse connected and `ezod` keeps added faults; on one of `mengxyz`'s the newer engine's `close` makes it pass (4 open to 3).
+- This acts in every automatic routing run, with or without placement. Whole runs on 17 layouts where it had happened, new against old, by `TIDY-RULE.txt`: 15 of 17 done at the merge, 101 connections open with it and 117 without, 4 layouts complete against 3, copper faults the same in total, none with more open. The verdict follows when the last two end. They were chosen because it had happened there, so this is not the gain over all boards.
+
+**Left to do:** an engine release whose placer takes `--constraints` (TraceMaker branch `t3-close-gaps`), then merge. Until then a backend answers 409 to `/api/place`.
+
 **Goal:** "Place" from a schematic-updated board, then a human review loop.
 
 1. **The placement flow is AI Router code** (`ai_router/place/`):
    - **Stage 1 of `autoplacement_plan.md`:** clustering, escape moats, the constraint spec. Built from Intent v2 plus the netlist and schematic sheets.
    - **Solver adapter.** The default backend is `tracemaker-place` (`routable --scratch`, K seeds, optional `closure`), fed the constraint spec through `--intent`. The interface is (board, intent, seed, budget) → placed board + report.
+   - **Changed 2026-12-27 (literature check, `docs/placement-literature.md`): routing drives the placement, not only the last choice.** The build so far used `--mode full` and compared three finished tries. It becomes:
+     1. several different placements (seeds and settings), each judged by a fast route;
+     2. the best few improved by moving parts next to the connections that fail, a change being kept only when more connections route (engine `closure`, constraints still applied);
+     3. the full route and the gate below on what is left.
+     The fast route must first be shown to rank placements as the full route does; if it does not, step 1 uses a longer route and fewer candidates.
    - **Stage 4 selection gate:** the #42 placement audit (unparked) plus a routing probe (fast engine route) plus kicad-cli DRC. Candidates are ranked lexicographically, as in the autoplacement plan.
    - **Benchmark:** the re-placement protocol of `autoplacement_plan.md` §5 (human vs unclustered vs full) on dev/train boards only.
 2. **Review panel (S3):**
@@ -237,9 +479,10 @@ Commit this table into `docs/pivot-inventory.md`. Every implemented feature is m
 - 0 placement DRC faults.
 - Intent constraints satisfied: decap distance, cluster radius, separations.
 
-**Kill / pivot:**
-- If the engine placer behind the adapter misses the exit after two tuning rounds, start `autoplacement_plan.md` A1 (the Python reference SA) as an AI Router-native backend behind the same adapter, judged by the same benchmark.
-- C++ acceleration (A2) only if A1 wins.
+**Kill / pivot (changed 2026-12-27):**
+- Tuning round 1 was the weights of the estimates (congestion, escape moat). Round 2 is the routing-driven flow above.
+- If round 2 misses the exit, report which boards miss and why, and ask the owner before starting another solver.
+- `autoplacement_plan.md` A1 (the Python reference SA) is no longer the automatic next step: it would optimise the same estimates, on which the engine placer already beats the human layouts while routing worse. A2 (C++) and A4 (GPU) stay closed with it.
 
 ---
 
@@ -249,6 +492,26 @@ Commit this table into `docs/pivot-inventory.md`. Every implemented feature is m
 2. **Engine-finisher A/B** (P1 from the review):
    - Python `finish_leg` / `long_finish` / `ilp` vs engine `--route-open-only` + `--finish-rip-walls` + `--reroute-window`, called by the AI Router.
    - Keep whichever wins per stage. The loser stays as fallback.
+   - **Status (2026-12-30): IN PROGRESS** on branch `phase4-finishers`; not merged. The Python steps stay, and the engine's focused mode (`--route-open-only`) is added as AUTO's last step, `engine_finish`. Acceptance keys unchanged.
+
+   Boards saved by 66 AUTO runs of the Phase 3 comparison (dev boards, placed by hand and by the placer), each step judged by the plugin's own gate (KiCad 10.0.9, engine phase-4-end a013f365, plugin 3523dd1; ML350 `phase3-place`, `ab/s1` and `ab/f`):
+
+   | 33 boards, after the engine's repair, before the Python steps | Connections closed | Boards helped | Minutes |
+   |---|---|---|---|
+   | Python steps (`finish_leg`, `long_finish`, `stitch`) | 21 | 14 | 232 |
+   | Engine, focused, budget 10M | 11 | 8 | 133 |
+   | The better of the two on each board | 27 | 19 | |
+
+   | 33 finished boards with open connections | Connections closed | Boards helped | Minutes |
+   |---|---|---|---|
+   | Engine, focused, budget 10M | 5 | 5 | 120 |
+   | Engine, focused, budget 3M (**adopted**) | 6 | 5 | 71 |
+   | Engine, focused, budget 1M | 6 | 5 | 67 |
+   | `--finish --finish-rip-walls` | 1 | 1 | 188 |
+
+   No arm of the second table made a board worse, and none completed one. With 10M, 11 of the 33 ran into the 300 s limit; with 3M, 2.
+   - `--finish-rip-walls` without `--finish` does nothing, and the plugin never sent `--finish`: the "Rip walls" setting of v1.13.0 had no effect. It is removed; saved settings and jobs that carry it stay valid.
+   - `--reroute-window` around each open connection is not adopted: over the first 25 boards it closed 1 connection and cost 5 on another (the acceptance key puts a copper fault before a connection).
 3. If the Python finisher is kept for any stage:
    - **P2.2** (top-K cut-sets, probed pricing, label-cap measurement);
    - **P2.4** (45° staircase collapse);

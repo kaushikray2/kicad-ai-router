@@ -31,6 +31,12 @@ RACE_LEG = os.path.join(HERE, 'race_leg.py')  # Phase 2E (#66): one portfolio le
 
 ENGINE_NOT_SET = 'TraceMaker is not configured. Set the path to its program (tracemaker_path), or run on a backend.'
 
+def _run(cmd, **kw):
+    # AUTO inside a placement (place/flow.py): the program that is running
+    # ends when the user stops it.  Every other run: subprocess.run.
+    return child_registry.run(cmd, **kw) if child_registry.stoppable() else subprocess.run(cmd, **kw)
+
+
 class PipelineError(Exception):
     pass
 
@@ -555,6 +561,19 @@ def _cap_blocks(after, before, key):
     at = [i for i in at if i is not None]
     return bool(at) and key(after)[:min(at)] == key(before)[:min(at)]
 
+# A repair's own faults get one go at being fixed before it is undone,
+# when there are few of them (_fix_first).
+FIX_FIRST_MAX = 16
+FIX_FIRST_S = 300
+# The engine's repair windows on the finished board (tool_engine_repair).
+ENGINE_REPAIR_WORK = 10000000
+ENGINE_REPAIR_S = 300
+FOCUSED_WORK = 3000000   # tool_engine_repair(focused=True), for each open connection: 10M closed no more on 33 boards and often ran out of time
+CLOSE_SLACK_UM = 100     # tool_close_gaps: how far a way may miss the rules to copper that can be moved
+CLOSE_S = 600            # its safety net; the engine bounds the step by work, about a minute
+NUDGE_OPEN, NUDGE_TRIES, NUDGE_S = 4, 24, 2400    # tool_nudge: from how few open connections on, moves tried, seconds in all
+CLOSE_ALONE_CAP = 6      # nets tried one by one when all together were refused
+
 def _keep_step(after, before):
     # A repair step stands when it is no worse, and that is known.
     return _accept_key(after) <= _accept_key(before) and not _cap_blocks(after, before, _accept_key)
@@ -1033,7 +1052,7 @@ class Pipeline:
         cmdline = [py, WORKER, cmd] + list(args) + ['--result', result_path]
         _oom_base = oom_probe.oom_kill_count()  # (#311): baseline for the SIGKILL naming below
         try:
-            p = subprocess.run(cmdline, capture_output=True, encoding='utf-8', errors='replace', timeout=timeout, env=kicad_tools.child_env(), **child_registry.spawn_kwargs())  # v1.10.1 (#55): per-command -- engine commands pass 3900 so the worker outlives the engines' own 2400/3600 s timeouts
+            p = _run(cmdline, capture_output=True, encoding='utf-8', errors='replace', timeout=timeout, env=kicad_tools.child_env(), **child_registry.spawn_kwargs())  # v1.10.1 (#55): per-command -- engine commands pass 3900 so the worker outlives the engines' own 2400/3600 s timeouts
         except subprocess.TimeoutExpired:
             # #317: the worker's wall clock (1800 s default; the
             # engine-carrying commands pass 3900) decided this
@@ -1617,19 +1636,7 @@ class Pipeline:
             libs = _library_rules.load_library_rules(self.board_path)
         except Exception as e:
             self.log('placement audit: library tables unreadable: %s' % e)
-        library = {}
-        for fp in facts.get('footprints') or []:
-            fpid = fp.get('fpid')
-            if not fpid or fpid in library:
-                continue
-            p = _library_rules.library_footprint_path(libs, fpid)
-            if p:
-                try:
-                    library[fpid] = _library_rules.parse_footprint_rules(open(p, encoding='utf-8').read())  # v1.11.5 (#132): utf-8, as the tables
-                except Exception:
-                    library[fpid] = None
-            else:
-                library[fpid] = None
+        library = _library_rules.rules_for(libs, [fp.get('fpid') for fp in facts.get('footprints') or []])
         rep = _placement_audit.audit(facts, library)
         rep['status'] = 'ok'
         self._audit = rep
@@ -2865,7 +2872,7 @@ class Pipeline:
         _t0 = time.time()
         try:
             with open(log_path, 'w') as lf:
-                p = subprocess.run(cmdline, stdout=lf, stderr=subprocess.STDOUT, timeout=_timeout, **child_registry.spawn_kwargs())
+                p = _run(cmdline, stdout=lf, stderr=subprocess.STDOUT, timeout=_timeout, **child_registry.spawn_kwargs())
             self._engine_restore(view, outp, [os.path.join(self.workdir, '%s%d.json' % (x, self.pass_no)) for x in ('route', 'stuck')], [log_path])
         except subprocess.TimeoutExpired:
             # #317: our own wall clock, not the engine, ended
@@ -3415,7 +3422,7 @@ class Pipeline:
                     pending.clear()
                     break
                 if not progressed:
-                    time.sleep(0.2)
+                    child_registry.check(); time.sleep(0.2)
         finally:
             for h in handles:
                 if h['proc'].poll() is None:
@@ -3544,7 +3551,7 @@ class Pipeline:
         einp, view = self._engine_view(self.base, outp)
         cmdline = [self.cfg['tracemaker_path'], 'route', einp, '-o', outp, flag,
                    '--json', outp + '.route.json',  # v1.12.2 (#177): the variant's structured record, seeded into last_route if it wins
-                   '--soft-zones', '--keep-vias-off-pads', '--diff-pairs', '--si-rules', '--critical-auto']
+                   *engine_run.VARIANT_FLAGS]
         if banned: cmdline += ['--no-tracks-on', ','.join(banned)]
         _cost = self._layer_cost_spec(self.base)  # v1.11 (#73)
         if _cost: cmdline += ['--layer-cost', _cost]
@@ -3561,7 +3568,7 @@ class Pipeline:
         _t0 = time.time()
         try:
             with open(log_path, 'w') as lf:
-                _rc = subprocess.run(cmdline, stdout=lf, stderr=subprocess.STDOUT, timeout=_vtimeout, **child_registry.spawn_kwargs()).returncode
+                _rc = _run(cmdline, stdout=lf, stderr=subprocess.STDOUT, timeout=_vtimeout, **child_registry.spawn_kwargs()).returncode
             self._engine_restore(view, outp, [outp + '.route.json'], [log_path])
         except subprocess.TimeoutExpired:
             # #317: our own wall clock ended this variant leg --
@@ -3647,7 +3654,7 @@ class Pipeline:
         _oom_base = oom_probe.oom_kill_count()  # (#311): baseline for the SIGKILL naming in the text path below
         jp = os.path.join(self.workdir, 'gate-%03d.drc.json' % seq)
         try:
-            p = subprocess.run([kicad_tools.kicad_cli(self.cfg.get('kicad_cli')), 'pcb', 'drc', '--refill-zones',
+            p = _run([kicad_tools.kicad_cli(self.cfg.get('kicad_cli')), 'pcb', 'drc', '--refill-zones',
                                 '--format', 'json', '--output', jp, board], capture_output=True, encoding='utf-8', errors='replace', timeout=900, **child_registry.spawn_kwargs())
             if p.returncode == 0 and os.path.exists(jp):
                 doc = json.load(open(jp, encoding='utf-8', errors='replace'))
@@ -3673,7 +3680,7 @@ class Pipeline:
             pass
         tp = os.path.join(self.workdir, 'gate-%03d.drc.txt' % seq)
         try:
-            p = subprocess.run([kicad_tools.kicad_cli(self.cfg.get('kicad_cli')), 'pcb', 'drc', '--refill-zones',
+            p = _run([kicad_tools.kicad_cli(self.cfg.get('kicad_cli')), 'pcb', 'drc', '--refill-zones',
                                 '--output', tp, board], capture_output=True, encoding='utf-8', errors='replace', timeout=900, **child_registry.spawn_kwargs())
         except subprocess.TimeoutExpired:
             self._mark_nondeterministic('gate_drc_timeout')  # #317
@@ -4044,7 +4051,7 @@ class Pipeline:
         self._gseq += 1
         jp = os.path.join(self.workdir, 'fix-%03d.drc.json' % self._gseq)
         try:
-            p = subprocess.run([kicad_tools.kicad_cli(self.cfg.get('kicad_cli')), 'pcb', 'drc', '--refill-zones',
+            p = _run([kicad_tools.kicad_cli(self.cfg.get('kicad_cli')), 'pcb', 'drc', '--refill-zones',
                                 '--format', 'json', '--output', jp, board], capture_output=True, encoding='utf-8', errors='replace', timeout=900, **child_registry.spawn_kwargs())
         except subprocess.TimeoutExpired:
             self._mark_nondeterministic('gate_drc_timeout')  # #317
@@ -4069,7 +4076,67 @@ class Pipeline:
             out.append({'type': t, 'x': round(sum(xs) / len(xs), 2), 'y': round(sum(ys) / len(ys), 2), 'nets': cand})
         return out
 
-    def tool_fix_violations(self):
+    def _fix_first(self, step, prev, before, after):
+        # A repair that closes connections but adds copper faults used
+        # to be undone at once.  Those faults are what fix_violations
+        # repairs, so it gets one go at them first.  The caller then
+        # judges the pair against the board from before the repair, by
+        # the same rule as ever: nothing is kept that adds a fault.
+        # Returns the gate of self.current, the repaired board.
+        if _keep_step(after, before) or _cap_blocks(after, before, _accept_key): return after
+        a, b = after.get('unconnected_total'), before.get('unconnected_total')
+        if not self.cfg.get('fix_undone_repairs', True) or a is None or b is None or int(a) >= int(b): return after
+        n = fault_count(after) - fault_count(before)
+        if not 0 < n <= FIX_FIRST_MAX: return after
+        self.log('%s closes %d connection(s) but adds %d copper fault(s): trying to fix them before undoing it' % (step, int(b) - int(a), n))
+        board = self.current
+        try:
+            self.tool_fix_violations(base=prev, budget_s=FIX_FIRST_S)
+            return self.tool_gate()
+        except Exception as e:
+            self.log('%s: fixing its faults failed: %s' % (step, e))
+            self.current = board; self.last_gate = after
+            return after
+
+    def _trim_loose(self, g, nets=None):
+        # Tracks and vias that lead nowhere since the last repair or move
+        # (nudge.trim; nets None: of every net) count as faults.  They go
+        # when the board is no worse without them; the gate of
+        # self.current.
+        spec = os.path.join(self.workdir, 'trim.json'); kept = self.current; outp = self._out('trimmed')
+        with open(spec, 'w', encoding='utf-8') as f: json.dump({'nets': nets}, f)
+        if not self._worker('nudge_trim', '--spec', spec, '--board', kept, '--out', outp).get('trimmed') or not os.path.exists(outp): return g
+        self._sidecars(outp); self.current = outp; after = self.tool_gate()
+        if _keep_step(after, g): return after
+        self.current = kept; self.last_gate = g
+        return g
+
+    def _tidy_repair(self, step, before, after):
+        # The engine's repair joins a pin, but its new tracks can leave
+        # loose ends of the old ones and cut a copper area in two: both
+        # are ours to tidy up before the repair is judged, by the same
+        # rule as ever.  Only for a repair that did join something.
+        # Returns the gate of self.current.
+        num = lambda g, k: len(g.get(k) or ()) if k.startswith('split') else g.get(k)
+        a, b = num(after, 'unconnected_total'), num(before, 'unconnected_total')
+        if _cap_blocks(after, before, _accept_key) or not self.cfg.get('fix_undone_repairs', True) or a is None or b is None: return after
+        if a >= b and num(after, 'split_signal_nets') >= num(before, 'split_signal_nets'): return after
+        board = self.current; closed = getattr(self, '_closed_board', None)
+        try:
+            g = self._trim_loose(after)
+            if (g.get('unconnected_total') or 0) >= b and (g.get('pour_items') or 0) > (before.get('pour_items') or 0):
+                self.tool_stitch(); g = self.tool_gate()
+                if (g.get('unconnected_total') or 0) >= b: self.tool_close_gaps(); g = self.tool_gate()
+            return g
+        except Exception as e:                       # DeadlinePassed as well: judged as far as it came
+            self.log('%s: tidying up after it stopped: %s' % (step, e))
+            if not os.path.exists(self.current): self.current = board; self.last_gate = after
+            return self.tool_gate()
+        finally: self._closed_board = closed
+
+    def tool_fix_violations(self, base=None, budget_s=None):
+        # base: the board whose faults are not ours to fix -- the run's
+        # own base board, or the one from before a single repair.
         self._check_deadline('fix_violations')  # #61
         # P2.1b (#155): repair router-added copper faults on
         # already-connected nets. Diff the current board's
@@ -4084,7 +4151,7 @@ class Pipeline:
         # A fix that trades faults is reverted.
         before = self.last_gate if self.last_gate is not None else self.tool_gate()
         cur = self._drc_fault_items(self.current)
-        base = self._drc_fault_items(self.base)
+        base = self._drc_fault_items(base or self.base)
         # #334: base faults KiCad did not list would make current ones
         # look router-added, so a type at the limit on the base is
         # left alone.
@@ -4112,6 +4179,7 @@ class Pipeline:
         # instead stops between faults and saves what stands.
         _rem = self._deadline_remaining()
         _wt = 1800 if _rem is None else min(1800, max(_rem, 0.0) + 300)
+        if budget_s is not None: _wt = min(_wt, budget_s + 120)
         r = self._worker('fix_violations', '--board', self.current, '--out', outp, '--faults', fp,
                          '--kicad-cli', kicad_tools.kicad_cli(self.cfg.get('kicad_cli')),  # #165: the per-fault recount uses the same DRC binary as the gate
                          '--budget', str(max(1.0, _wt - 120)),  # #316: the stage budget inside the worker timeout
@@ -4211,7 +4279,7 @@ class Pipeline:
         _t0 = time.time()
         try:
             with open(log_path, 'w') as lf:
-                _rc = subprocess.run(cmdline, stdout=lf, stderr=subprocess.STDOUT, timeout=engine_run.scaled_timeout(1900, self.cfg.get('work', 40000000)), **child_registry.spawn_kwargs()).returncode  # v1.12.2 (#176)
+                _rc = _run(cmdline, stdout=lf, stderr=subprocess.STDOUT, timeout=engine_run.scaled_timeout(1900, self.cfg.get('work', 40000000)), **child_registry.spawn_kwargs()).returncode  # v1.12.2 (#176)
             self._engine_restore(view, outp, [os.path.join(self.workdir, '%s-rw-%d.json' % (x, self._oseq)) for x in ('route', 'stuck')], [log_path])
         except subprocess.TimeoutExpired as e:
             # #317: the reroute's own wall clock decided this
@@ -4280,6 +4348,203 @@ class Pipeline:
         self.log('reroute_window %s: %s (key %s -> %s)' % (net, st, kb, ka))
         return {'status': st, 'net': net, 'gate': after}
 
+    def tool_engine_repair(self, focused=False):
+        # The engine's own repair windows (TraceMaker docs/05-routing.md
+        # section 75) on the finished board: every track is fixed copper
+        # except near a connection that is still open, where the
+        # neighbours are lifted and routed again, all or nothing.  Its
+        # passes start from a bare board, where the engine leaves this
+        # off, so AUTO never had it.  Only on a board whose copper is
+        # ours: it may lift any unlocked track.
+        # focused: the engine's --route-open-only, the last step of
+        # AUTO.  All of the budget goes to the open connections, each
+        # with several variants of the window, so it finds some that
+        # the plain repair does not (docs/programme-plan.md, Phase 4).
+        step = 'engine_finish' if focused else 'engine_repair'
+        self._check_deadline(step)  # #61
+        if self.cfg.get('route_open_only') or not self.cfg.get('strip_existing', True):
+            self._record(step, {'status': 'skipped_existing_copper'})
+            return {'status': 'skipped_existing_copper'}
+        done = '_focused_board' if focused else '_repaired_board'
+        if getattr(self, done, None) == self.current:
+            return {'status': 'same_board'}                          # the engine had this very board: the same answer again
+        before = self.last_gate if self.last_gate is not None else self.tool_gate()
+        kb = _accept_key(before)
+        outp = self._out('repaired'); n = self._oseq
+        jp, sp, log_path = [os.path.join(self.workdir, x % n) for x in ('route-er-%d.json', 'stuck-er-%d.json', 'tm-er-%d.log')]
+        banned = self._banned_for(self.current)
+        einp, view = self._engine_view(self.current, outp)
+        cmdline = [self.cfg['tracemaker_path'], 'route', einp, '-o', outp, '--json', jp, '--stuck-report', sp,
+                   '--soft-zones', '--keep-vias-off-pads', '--diff-pairs', '--si-rules', '--critical-auto']
+        if banned: cmdline += ['--no-tracks-on', ','.join(banned)]
+        _cost = self._layer_cost_spec(self.current)
+        if _cost: cmdline += ['--layer-cost', _cost]
+        cap = FOCUSED_WORK if focused else ENGINE_REPAIR_WORK
+        work = min(cap, int(self.cfg.get('work') or cap))
+        _rem = self._deadline_remaining(); _ign = []
+        cmdline += engine_run.route_flags(self.cfg, work, ENGINE_REPAIR_S if _rem is None else max(1, min(ENGINE_REPAIR_S, int(_rem))), ignored_out=_ign)
+        if focused: cmdline.append('--route-open-only')
+        self._note_engine_flags_ignored(_ign)
+        _oom_base = oom_probe.oom_kill_count(); _t0 = time.time(); rj = {}
+        try:
+            with open(log_path, 'w') as lf:
+                rc = _run(cmdline, stdout=lf, stderr=subprocess.STDOUT, timeout=ENGINE_REPAIR_S + 900, **child_registry.spawn_kwargs()).returncode
+            self._engine_restore(view, outp, [jp, sp], [log_path])
+        except Exception as e:
+            if isinstance(e, subprocess.TimeoutExpired): self._mark_nondeterministic(step + '_timeout')
+            self._note_memory(engine_run.memory_state(self.cfg, None, _t0))
+            self._record(step, {'status': 'error', 'detail': str(e)[:200]}); self.log('%s failed: %s' % (step, str(e)[:200]))
+            return {'status': 'error'}
+        try: rj = json.load(open(jp, encoding='utf-8', errors='replace'))
+        except Exception: pass
+        _mem = self._note_memory(engine_run.memory_state(self.cfg, rj.get('kb_used'), _t0))
+        _err = engine_run.engine_error(rc, rj, oom_baseline=_oom_base) or (None if os.path.exists(outp) else 'the engine wrote no board')
+        if _err:
+            if (rc == -9 or rj.get('exit_code') == -9) and oom_probe.oom_confirmed(_oom_base): self._mark_nondeterministic('engine_oom')
+            self._record(step, {'status': 'engine_failed', 'detail': _err, 'engine_memory': _mem}); self.log('%s: %s (see %s)' % (step, _err, log_path))
+            return {'status': 'engine_failed'}
+        if rj.get('time_limited') or rj.get('stopped_by') == 'time': self._mark_nondeterministic('engine_time_limited')
+        try: self._worker('refill', '--board', outp, '--out', outp)
+        except Exception as e: self.log('WARNING: refill after %s failed (%s); the gate refills before measuring' % (step, e))
+        self._sidecars(outp)
+        prev = self.current; self.current = outp
+        after = self.tool_gate()
+        if not _keep_step(after, before): after = self._tidy_repair(step, before, after)
+        after = self._fix_first(step, prev, before, after)
+        ka = _accept_key(after); ok = ka < kb and _keep_step(after, before)
+        if not ok:
+            self.current = prev; self.last_gate = before
+        setattr(self, done, self.current)
+        r = {'status': 'accepted' if ok else 'reverted', 'key_before': kb, 'key_after': ka, 'exit_reason': rj.get('exit_reason'), 'engine_memory': _mem}
+        if not ok: self._note_cap(step, r, after, before)
+        self._record(step, r)
+        self.log('%s: %s, open connections %s -> %s' % (step, r['status'], before.get('unconnected_total'), after.get('unconnected_total')))
+        return r
+
+    def nudge_final(self, final, movable):
+        # tool_nudge on the board a run delivered: {moves, open, copper,
+        # routed}.
+        self.tool_gate(); start = self._out('nudge-start'); shutil.copyfile(final, start); self._sidecars(start)
+        self.current = start; self.last_gate = None; r = self.tool_nudge(movable)
+        if not r['moves']: return {'moves': [], 'open': r['open'], 'copper': None, 'routed': final}
+        out = self.finalize(); g = self.tool_gate(out)
+        return {'moves': r['moves'], 'open': g.get('unconnected_total'), 'copper': g.get('copper_violations'), 'routed': out}
+
+    def move_parts(self, board, out, moves):
+        # The same moves on another copy of the board.
+        shutil.copyfile(board, out); spec = os.path.join(self.workdir, 'nudge.json')
+        for m in moves:
+            with open(spec, 'w', encoding='utf-8') as f: json.dump(m, f)
+            r = self._worker('nudge_move', '--spec', spec, '--board', out, '--out', out)
+            if r.get('status') != 'moved': raise PipelineError('%s could not be moved: %s' % (m['ref'], r.get('detail') or r.get('status')))
+
+    def _finish_open(self, g, before):
+        # What the engine left open next to a moved part, unless the move
+        # made things worse: the signals one by one, then the ground.
+        if not 0 < (g.get('unconnected_total') or 0) <= before['unconnected_total']: return g
+        pour = set(g.get('pour_nets') or [])
+        for net in sorted(g.get('split_nets') or [], key=lambda n: (n in pour, n)):
+            if self.deadline_passed(): return g
+            self.tool_finish_leg(net); g = self.tool_gate()
+        for step in (self.tool_stitch, self.tool_heal):
+            if g.get('unconnected_total') and g.get('pour_items') and not self.deadline_passed(): step(); g = self.tool_gate()
+        return g
+
+    def tool_nudge(self, movable, tries=NUDGE_TRIES, budget_s=NUDGE_S):
+        # The last few connections of an automatic placement: a small
+        # part beside the open end is moved or turned a little (nudge.py),
+        # the engine routes what that opened, and the pair stands only
+        # with fewer connections open and no worse by the acceptance
+        # key.  Never part of a
+        # normal run: the parts are only ours to move while the board is
+        # being placed (place/flow.py).
+        t0 = time.time(); before = self.tool_gate(); done = []; n = 0
+        spec = os.path.join(self.workdir, 'nudge.json')
+        def ask(cmd, q, *a):
+            with open(spec, 'w', encoding='utf-8') as f: json.dump(q, f)
+            return self._worker(cmd, '--spec', spec, *a)
+        while before.get('unconnected_total') and before['unconnected_total'] <= NUDGE_OPEN and n < tries:
+            plan = ask('nudge_plan', {'movable': sorted(movable)}, '--board', self.current); better = False
+            for m in plan.get('moves') or []:
+                if n >= tries or time.time() - t0 > budget_s: break
+                if self.deadline_passed(): break
+                n += 1; prev = self.current; outp = self._out('nudged')
+                r = ask('nudge_move', m, '--board', prev, '--out', outp)
+                if r.get('status') != 'moved' or not os.path.exists(outp): continue
+                self._sidecars(outp); self.current = outp; self.last_gate = None; g = self.tool_gate()
+                try:
+                    if g.get('unconnected_total') and not self.deadline_passed(): self.tool_engine_repair(focused=True); g = self._finish_open(self.tool_gate(), before)
+                except DeadlinePassed: g = self.tool_gate()      # what is there counts; moves kept before stay
+                if g.get('unconnected_total') is not None and g['unconnected_total'] < before['unconnected_total'] and r.get('nets'):
+                    g = self._trim_loose(g, r['nets'])       # the old route may have left a loose end, which counts as a fault
+                better = g.get('unconnected_total') is not None and g['unconnected_total'] < before['unconnected_total'] and _keep_step(g, before)
+                self._record('nudge', dict(m, status='accepted' if better else 'reverted', key_before=_accept_key(before), key_after=_accept_key(g)))
+                self.log('nudge %s by %g, %g mm, %d degrees: %s, open connections %s -> %s' % (m['ref'], m['dx'], m['dy'], m['rot'], 'kept' if better else 'undone', before.get('unconnected_total'), g.get('unconnected_total')))
+                if better: before = g; done.append({k: m[k] for k in ('ref', 'dx', 'dy', 'rot')}); break
+                self.current = prev; self.last_gate = before
+            if not better: break
+        return {'status': 'accepted' if done else 'nothing_found', 'moves': done, 'tried': n, 'open': before.get('unconnected_total'), 'seconds': round(time.time() - t0)}
+
+    def tool_close_gaps(self):
+        # The engine's `close` (TraceMaker docs/05-routing.md section
+        # 88): each open connection is searched near its ends on a very
+        # fine lattice, and other nets' tracks are moved aside up to
+        # 0.1 mm where that is all a way misses.  Seconds, where the
+        # finishers below plan on 0.1 mm with 0.03 mm to spare and
+        # cannot see such a way at all.
+        self._check_deadline('close_gaps')  # #61
+        if not engine_run.engine_has_command(self.cfg.get('tracemaker_path'), 'close'):
+            self._record('close_gaps', {'status': 'not_supported'})
+            return {'status': 'not_supported'}
+        if getattr(self, '_closed_board', None) == self.current:
+            return {'status': 'same_board'}
+        before = first = self.last_gate if self.last_gate is not None else self.tool_gate()
+        # the user's own copper is never moved
+        slack = 0 if self.cfg.get('route_open_only') or not self.cfg.get('strip_existing', True) else CLOSE_SLACK_UM
+        banned = self._banned_for(self.current)
+        todo = [None]; closed = []; refused = []; status = 'nothing_closed'
+        while todo:
+            only = todo.pop(0)
+            outp = self._out('closed'); n = self._oseq
+            jp, log_path = [os.path.join(self.workdir, x % n) for x in ('close-%d.json', 'tm-close-%d.log')]
+            einp, view = self._engine_view(self.current, outp)
+            cmdline = [self.cfg['tracemaker_path'], 'close', einp, '-o', outp, '--json', jp, '--slack-um', str(slack)]
+            if banned: cmdline += ['--no-tracks-on', ','.join(banned)]
+            if only: cmdline += ['--net', view.names.get(only, only) if view else only]
+            try:
+                with open(log_path, 'w') as lf:
+                    rc = _run(cmdline, stdout=lf, stderr=subprocess.STDOUT, timeout=CLOSE_S, **child_registry.spawn_kwargs()).returncode
+                self._engine_restore(view, outp, [jp], [log_path])
+                cj = json.load(open(jp, encoding='utf-8', errors='replace'))
+                if rc or not os.path.exists(outp): raise RuntimeError('the engine ended with code %s' % rc)
+            except Exception as e:
+                if isinstance(e, subprocess.TimeoutExpired): self._mark_nondeterministic('close_gaps_timeout')
+                self.log('close_gaps failed: %s (see %s)' % (str(e)[:200], log_path))
+                if status != 'accepted': status = 'error'
+                break
+            nets = sorted({s['net'] for s in cj.get('steps') or [] if s.get('closed')})
+            if not nets: continue
+            try: self._worker('refill', '--board', outp, '--out', outp)
+            except Exception as e: self.log('WARNING: refill after close_gaps failed (%s); the gate refills before measuring' % e)
+            self._sidecars(outp)
+            prev = self.current; self.current = outp
+            after = self.tool_gate()
+            # a signal closed by cutting a pour in two is no gain here
+            fewer = (after.get('unconnected_total') if after.get('unconnected_total') is not None else 10**9) < (before.get('unconnected_total') or 0)
+            if fewer and _accept_key(after) < _accept_key(before) and _keep_step(after, before):
+                closed += nets; before = after; status = 'accepted'
+                continue
+            self.current = prev; self.last_gate = before
+            refused += nets
+            if status != 'accepted': status = 'reverted'
+            # one of them spoiled the lot (a pour cut in two, say): each on its own
+            if only is None and len(nets) > 1: todo = list(nets[:CLOSE_ALONE_CAP]); refused = []
+        self._closed_board = self.current
+        r = {'status': status, 'closed': closed, 'refused': refused, 'key_before': _accept_key(first), 'key_after': _accept_key(before)}
+        self._record('close_gaps', r)
+        self.log('close_gaps: %s, open connections %s -> %s' % (status, first.get('unconnected_total'), before.get('unconnected_total')))
+        return r
+
     def _leg_domain_args(self):
         # #80: the finisher/repair legs receive the domain spec so
         # their Grids can enforce HV/quiet spacing net-selectively.
@@ -4320,6 +4585,7 @@ class Pipeline:
             prev = self.current
             self.current = outp
             after = self.tool_gate()
+            after = self._fix_first('finish_leg', prev, before, after)
             if not _keep_step(after, before):
                 self.current = prev
                 self.last_gate = before
@@ -4352,6 +4618,7 @@ class Pipeline:
             prev = self.current
             self.current = outp
             after = self.tool_gate()
+            after = self._fix_first('long_finish', prev, before, after)
             if not _keep_step(after, before):
                 self.current = prev
                 self.last_gate = before
@@ -4433,6 +4700,7 @@ class Pipeline:
                 prev = self.current
                 self.current = outp
                 after = self.tool_gate()
+                after = self._fix_first('heal', prev, cur_gate, after)
                 if not _keep_step(after, cur_gate):
                     self.current = prev
                     self.last_gate = cur_gate
@@ -4462,6 +4730,7 @@ class Pipeline:
             prev = self.current
             self.current = outp
             after = self.tool_gate()
+            after = self._fix_first('stitch', prev, before, after)
             if not _keep_step(after, before):
                 self.current = prev
                 self.last_gate = before

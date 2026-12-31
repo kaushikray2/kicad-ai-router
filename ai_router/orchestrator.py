@@ -607,6 +607,20 @@ def _run_auto_once(cfg, pipe, log):
     if best and pipe.current != best[1]:
         log('Restoring best pass board (%d unconnected) over the last pass' % best[0][0])
         pipe.current = best[1]
+    # The engine's own repair windows come first: they may move other
+    # nets' copper to reach a walled-in pad or ground island, close
+    # several connections at once, and take seconds to minutes where the
+    # steps below can search for twenty.
+    gate = pipe.tool_gate()
+    _er = cfg.get('engine_repair', True)
+    if _er and gate.get('unconnected_total'):
+        try: pipe.tool_engine_repair()
+        except Exception as e: log('engine_repair failed: %s' % e)
+    # Then the ways the lattices are too coarse to see (seconds).
+    _cg = cfg.get('close_gaps', True)
+    if _cg and pipe.tool_gate().get('unconnected_total'):
+        try: pipe.tool_close_gaps()
+        except Exception as e: log('close_gaps failed: %s' % e)
     # finish legs for nets that failed twice (or are still failing)
     gate = pipe.tool_gate()
     pour = set(gate.get('pour_nets') or [])
@@ -690,6 +704,23 @@ def _run_auto_once(cfg, pipe, log):
                 try: pipe.tool_reroute_window(net, margin=float(cfg.get('reroute_margin', 6.0)))
                 except Exception as e: log('reroute_window %s failed: %s' % (net, e))
             gate = pipe.tool_gate()
+    # The engine's repair windows once more on whatever is still open, if
+    # the steps above changed the board since.
+    if _er and gate.get('unconnected_total'):
+        try: pipe.tool_engine_repair()
+        except Exception as e: log('engine_repair failed: %s' % e)
+        gate = pipe.tool_gate()
+    if _cg and gate.get('unconnected_total'):
+        try: pipe.tool_close_gaps()
+        except Exception as e: log('close_gaps failed: %s' % e)
+        gate = pipe.tool_gate()
+    # Last, the engine again with all of its budget on what is left.
+    # It does not replace the steps above: from the same boards they
+    # close more than it does, but not the same connections.
+    if _er and cfg.get('engine_finish', True) and gate.get('unconnected_total'):
+        try: pipe.tool_engine_repair(focused=True)
+        except Exception as e: log('engine_finish failed: %s' % e)
+        gate = pipe.tool_gate()
     # v1.12 (#155, P2.1b): repair router-added copper faults on
     # already-connected nets -- after reroute_window, so it also
     # cleans up the trades that stage accepted. Gate-verified
@@ -716,7 +747,7 @@ def _run_auto_once(cfg, pipe, log):
     final = pipe.finalize()
     gate = pipe.tool_gate(final)  # v1.8.2 (#18): the reported gate measures the delivered file
     log('AUTO done: %s' % json.dumps({k: gate.get(k) for k in ('unconnected_total', 'pour_items', 'split_nets', 'violations_total')}))
-    result = {'final_board': final, 'gate': gate, 'route': _route_info(pipe), 'native_kernel': getattr(pipe, 'native_kernel', None), 'engine_memory': getattr(pipe, 'engine_memory', None), 'deadline_hit': bool(getattr(pipe, 'deadline_hit', False)), 'nondeterministic': bool(getattr(pipe, 'nondeterministic', False)) or bool(getattr(pipe, 'deadline_hit', False)), 'engine_flags_ignored': list(getattr(pipe, '_engine_flags_ignored', []) or [])}  # Step 2 hold round: ticked opt-in flags the configured engine does not support, omitted from its command line (see Pipeline._note_engine_flags_ignored)
+    result = {'final_board': final, 'gate': gate, 'no_tracks_on': cfg.get('no_tracks_on'), 'route': _route_info(pipe), 'native_kernel': getattr(pipe, 'native_kernel', None), 'engine_memory': getattr(pipe, 'engine_memory', None), 'deadline_hit': bool(getattr(pipe, 'deadline_hit', False)), 'nondeterministic': bool(getattr(pipe, 'nondeterministic', False)) or bool(getattr(pipe, 'deadline_hit', False)), 'engine_flags_ignored': list(getattr(pipe, '_engine_flags_ignored', []) or [])}  # Step 2 hold round: ticked opt-in flags the configured engine does not support, omitted from its command line (see Pipeline._note_engine_flags_ignored)
     try:
         rep = pipe.engineered_report(final)  # #67 Step 1
         if rep is not None:

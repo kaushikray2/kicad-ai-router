@@ -419,7 +419,7 @@ def tm_exe(version):
 _TM_FLAG_CACHE = {}  # exe path -> (mtime_ns, size, support dict | None)
 def tm_flag_support(cfg):
     # Phase 1 item 3 Step 2 (hold round): does the SELECTED engine
-    # support the opt-in flags (--finish-rip-walls /
+    # support the opt-in flags (now only
     # --pair-negotiate)? Probed from the binary's own `route
     # --help` -- both engine generations report version 0.12.1, so
     # the version string cannot tell them apart, and the
@@ -446,12 +446,26 @@ def tm_flag_support(cfg):
         p = subprocess.run([exe, 'route', '--help'], capture_output=True, text=True, timeout=30)
         out = (p.stdout or '') + (p.stderr or '')
         if out:
-            support = {'finish_rip_walls': '--finish-rip-walls' in out,
-                       'pair_negotiate': '--pair-negotiate' in out}
+            support = {'pair_negotiate': '--pair-negotiate' in out}
     except Exception:
         support = None
     _TM_FLAG_CACHE[exe] = (key[0], key[1], support)
     return support
+
+def tm_can_place(cfg):
+    # Phase 3: the release tarballs up to phase-4-end hold the router
+    # only; a job would fail after it had waited its turn.
+    ver = cfg.get('tracemaker', {}).get('selected_version', ''); have = tm_versions()
+    if not ver and len(have) == 1: ver = have[0]          # as run_job.py picks it
+    exe = os.path.join(os.path.dirname(tm_exe(ver)), 'tracemaker-place')
+    try:
+        st = os.stat(exe); key = (st.st_mtime_ns, st.st_size); hit = _TM_FLAG_CACHE.get(exe)
+        if hit and hit[:2] == key: return hit[2]
+        p = subprocess.run([exe, '--help'], capture_output=True, text=True, timeout=30); ok = '--constraints' in (p.stdout or '') + (p.stderr or '')
+    except Exception:
+        return False
+    _TM_FLAG_CACHE[exe] = (*key, ok)
+    return ok
 
 def tm_smoke(exe):
     p = subprocess.run([exe, 'version'], capture_output=True, text=True, timeout=60)
@@ -472,7 +486,8 @@ def tm_install_from_archive(archive_path, sha, expected=None):
             if 'tracemaker' in files and os.path.basename(dirpath) == 'bin':
                 exe = os.path.join(dirpath, 'tracemaker'); break
         if not exe: raise RuntimeError('archive contains no bin/tracemaker')
-        os.chmod(exe, 0o755)
+        os.chmod(exe, 0o755); placer = exe + '-place'
+        if os.path.isfile(placer): os.chmod(placer, 0o755)      # a zip keeps no modes
         version = tm_smoke(exe)
         # v1.10.1 (#44): the binary must agree with the layout version
         # that the pre-install TOFU check used -- before, the version
@@ -1057,7 +1072,8 @@ ROUTE_ROLES = [
     ('POST', re.compile(r'^/api/tracemaker/(select|update)$'), 'admin'),
     ('GET', re.compile(r'^/api/runs$'), 'viewer'),
     ('POST', re.compile(r'^/api/runs$'), 'operator'),
-    ('GET', re.compile(r'^/api/runs/[^/]+(/result(\.pro|\.dru)?)?$'), 'viewer'),
+    ('POST', re.compile(r'^/api/place$'), 'operator'),
+    ('GET', re.compile(r'^/api/runs/[^/]+(/result(\.pro|\.dru)?|/place|/unrouted)?$'), 'viewer'),
     ('POST', re.compile(r'^/api/runs/[^/]+/cancel$'), 'operator'),
     ('GET', re.compile(r'^/api/runs/[^/]+/log$'), 'viewer'),
     ('GET', re.compile(r'^/api/runs/[^/]+/preview\.svg$'), 'viewer'),
@@ -1103,6 +1119,7 @@ def _required_role(method, path):
 # baselines, which is an admin session's work.
 TOKEN_ROUTES = [
     re.compile(r'^/api/runs(/|$)'),
+    re.compile(r'^/api/place$'),   # Phase 3: the plugin's placement jobs
 ]
 
 def _token_route_allowed(path):
@@ -1330,10 +1347,10 @@ class Handler(BaseHTTPRequestHandler):
                    headers={'Connection': 'close'})
 
     def _body_cap(self):
-        # (#311): only POST /api/runs may be large, and do_POST
+        # (#311): only POST /api/runs and /api/place may be large, and do_POST
         # has already run _guard by the time it reads a body;
         # everything else is a small JSON object.
-        if self.command == 'POST' and urlparse(self.path).path == '/api/runs':
+        if self.command == 'POST' and urlparse(self.path).path in ('/api/runs', '/api/place'):
             return BODY_CAP_RUNS
         return BODY_CAP_SMALL
 
@@ -1471,7 +1488,7 @@ class Handler(BaseHTTPRequestHandler):
                                  'tracemaker_selected': cfg.get('tracemaker', {}).get('selected_version', ''),
                                  'tracemaker_selected_sha256': tm_selected_sha256(cfg),
                                  'tracemaker_provenance': tm_provenance(cfg),
-                                 'engine_flag_support': tm_flag_support(cfg),  # Step 2 hold round: {finish_rip_walls, pair_negotiate} booleans for the selected engine, or None when unprobeable
+                                 'engine_flag_support': tm_flag_support(cfg),  # Step 2 hold round: {pair_negotiate} boolean for the selected engine, or None when unprobeable
                                  'engine_pin_missing': tm_pinned_install_missing(cfg),  # PR #364 hold round: True when a pinned engine build is configured but not installed (a missed upgrade); False when the pin is installed, and False when no pin is configured (no pinned install to be missing)
                                  'queue_depth': _job_queue.qsize(),
                                  'jobs_running': sum(1 for r in _jobs_snapshot() if r.get('status') == 'running')})
@@ -1547,7 +1564,7 @@ class Handler(BaseHTTPRequestHandler):
                                  'url': tm.get('url', '')}); return
             if path == '/api/runs':
                 rows = sorted(_jobs_snapshot(), key=lambda r: r.get('created', ''), reverse=True)
-                self._send(200, [{k: r.get(k) for k in ('id', 'kind', 'status', 'board_name', 'created', 'started', 'finished', 'gate', 'error')} for r in rows]); return
+                self._send(200, [{k: r.get(k) for k in ('id', 'kind', 'status', 'board_name', 'created', 'started', 'finished', 'gate', 'placement', 'error')} for r in rows]); return
             if path.startswith('/api/runs/'):
                 parts = path.split('/')
                 jid = parts[3] if len(parts) > 3 else ''
@@ -1585,6 +1602,14 @@ class Handler(BaseHTTPRequestHandler):
                     rp = os.path.join(job_dir(jid), 'result.kicad_pcb')
                     if not os.path.exists(rp): self._send(404, {'error': 'no result'}); return
                     self._send(200, open(rp, 'rb').read(), 'application/octet-stream'); return
+                if len(parts) > 4 and parts[4] == 'place':
+                    rp = os.path.join(job_dir(jid), 'place.json')
+                    if not os.path.exists(rp): self._send(404, {'error': 'no placement report'}); return
+                    self._send(200, open(rp, 'rb').read()); return
+                if len(parts) > 4 and parts[4] == 'unrouted':
+                    rp = os.path.join(job_dir(jid), 'unrouted.kicad_pcb')     # a placement without its tracks
+                    if not os.path.exists(rp): self._send(404, {'error': 'no board without tracks'}); return
+                    self._send(200, open(rp, 'rb').read(), 'application/octet-stream'); return
                 if len(parts) > 4 and parts[4] in ('result.pro', 'result.dru'):
                     rp = os.path.join(job_dir(jid), 'result.kicad_pro' if parts[4] == 'result.pro' else 'result.kicad_dru')
                     if not os.path.exists(rp): self._send(404, {'error': 'no result sidecar'}); return
@@ -1595,7 +1620,7 @@ class Handler(BaseHTTPRequestHandler):
                 if os.path.isfile(_root_led):
                     try: out['ledger'] = json.load(open(_root_led))
                     except Exception: pass
-                else:
+                elif rec.get('kind') != 'place':         # a placement has one for every try it routed; run_place names the right one
                     ledgers = [os.path.join(dp, f) for dp, _dn, fn in os.walk(led) for f in fn if f == 'ledger.json']
                     if ledgers:
                         try: out['ledger'] = json.load(open(sorted(ledgers)[-1]))
@@ -1846,7 +1871,7 @@ class Handler(BaseHTTPRequestHandler):
                 res = tm_update(url)
                 auth_store().audit.write(self._ident['username'], self._client_ip(), 'tracemaker_update', str(res.get('version', '')), True)
                 self._send(200, res); return
-            if path == '/api/runs':
+            if path in ('/api/runs', '/api/place'):
                 # (#284): client input errors are 400, not 500 --
                 # malformed JSON, a non-object body, and undecodable
                 # base64 used to fall into the catch-all below.
@@ -1863,14 +1888,17 @@ class Handler(BaseHTTPRequestHandler):
                 except (ValueError, TypeError, binascii.Error):
                     self._send(400, {'error': 'board_b64/pro_b64/dru_b64/markings_b64/netlist_b64/intent_b64 must be valid base64'}); return
                 if not board: self._send(400, {'error': 'board_b64 required'}); return
-                _ov = req.get('overrides') or {}
+                _placing = path == '/api/place'; _name = 'options' if _placing else 'overrides'
+                _ov = req.get(_name) or {}
                 if not isinstance(_ov, dict):
-                    self._send(400, {'error': 'overrides must be a JSON object'}); return
-                _refused = _job_policy.check_overrides(_ov, self._cfg().get('routing') or {})  # (#335)
+                    self._send(400, {'error': _name + ' must be a JSON object'}); return
+                _refused = _job_policy.check_place_options(_ov) if _placing else _job_policy.check_overrides(_ov, self._cfg().get('routing') or {})  # (#335)
                 if _refused:
                     self._send(_refused[0], {'error': _refused[2], 'field': _refused[1]}); return
+                if _placing and not tm_can_place(self._cfg()):
+                    self._send(409, {'error': "this backend's TraceMaker cannot place parts: its release has no tracemaker-place that takes placement constraints"}); return
                 try:
-                    jid, dup = submit_job(board, pro, req.get('board_name', 'board.kicad_pcb'), _ov, dru_bytes=dru, markings_bytes=markings, netlist_bytes=netlist, intent_bytes=intent)
+                    jid, dup = submit_job(board, pro, req.get('board_name', 'board.kicad_pcb'), _ov, kind='place' if _placing else 'route', dru_bytes=dru, markings_bytes=markings, netlist_bytes=netlist, intent_bytes=intent)
                 except _QueueFull as e:
                     self._send(429, {'error': str(e), 'retry_after': _QUEUE_RETRY_AFTER_S}, headers={'Retry-After': str(_QUEUE_RETRY_AFTER_S)}); return
                 self._send(200, {'job_id': jid, 'duplicate': dup}); return

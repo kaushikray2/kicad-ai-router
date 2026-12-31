@@ -47,6 +47,7 @@ try:
     from . import markings_model as eng_model
     from . import markings_dialog
     from . import intent_dialog
+    from . import place_dialog
     from .llm_client import LLMClient
     from . import engine_run
 except ImportError:
@@ -62,6 +63,7 @@ except ImportError:
     import markings_model as eng_model
     import markings_dialog
     import intent_dialog
+    import place_dialog
     from llm_client import LLMClient
     import engine_run
 
@@ -340,10 +342,6 @@ class RouterDialog(wx.Dialog):
         self.det_ctrl.SetToolTip(self._det_tip)
         self.det_ctrl.Bind(wx.EVT_CHECKBOX, self._on_settings_changed)
         box.Add(self.det_ctrl, 0, wx.LEFT | wx.BOTTOM, 4)
-        self.rip_walls_ctrl = wx.CheckBox(panel, label='Rip walls (experimental, opt-in) — let the engine free pins its own copper walls in')
-        self.rip_walls_ctrl.SetToolTip('Engine --finish-rip-walls: with the engine finish ladder, after the rungs, pins the best board walls in with its own routed copper are freed by ripping the wall the proof names; the opened connections are routed again and a round is kept only when open + walled improves. Experimental and unmeasured in the shipped benchmarks — off by default.')
-        self.rip_walls_ctrl.Bind(wx.EVT_CHECKBOX, self._on_settings_changed)
-        box.Add(self.rip_walls_ctrl, 0, wx.LEFT | wx.TOP, 4)
         self.pair_neg_ctrl = wx.CheckBox(panel, label='Pair negotiation (experimental, opt-in) — coupled pairs may displace routed connections')
         self.pair_neg_ctrl.SetToolTip('Engine --pair-negotiate: when a coupled pair finds no coupled path, it tries once more letting the pair displace routed connections, kept only if every displaced connection routes again. Experimental and unmeasured in the shipped benchmarks — off by default.')
         self.pair_neg_ctrl.Bind(wx.EVT_CHECKBOX, self._on_settings_changed)
@@ -355,7 +353,7 @@ class RouterDialog(wx.Dialog):
         self.flag_note = wx.StaticText(panel, label='')
         box.Add(self.flag_note, 0, wx.LEFT | wx.BOTTOM, 4)
         self._config_controls += [self.mode_auto_rb, self.mode_llm_rb, self.passes_ctrl, self.strip_ctrl,
-                                  self.finish_ctrl, self.det_ctrl, self.rip_walls_ctrl, self.pair_neg_ctrl, self.memory_ctrl]
+                                  self.finish_ctrl, self.det_ctrl, self.pair_neg_ctrl, self.memory_ctrl]
         return box
 
     # ---------------------------------------------------------- Layers group
@@ -553,7 +551,6 @@ class RouterDialog(wx.Dialog):
         self.strip_ctrl.SetValue(bool(cfg.get('strip_existing', True)))
         self.finish_ctrl.SetValue(bool(cfg.get('route_open_only', False)))
         self.det_ctrl.SetValue(bool(cfg.get('deterministic', False)))
-        self.rip_walls_ctrl.SetValue(bool(cfg.get('finish_rip_walls', False)))
         self.pair_neg_ctrl.SetValue(bool(cfg.get('pair_negotiate', False)))
         self.memory_ctrl.SetValue(bool(cfg.get('engine_memory', False)))
         self._apply_finish_state()
@@ -938,13 +935,13 @@ class RouterDialog(wx.Dialog):
         # backstop. In backend mode the local engine is not what
         # runs, so nothing is disabled here; the backend's own
         # config surfaces and gate handle it.
-        if not hasattr(self, 'rip_walls_ctrl') or not hasattr(self, 'flag_note'):
+        if not hasattr(self, 'pair_neg_ctrl') or not hasattr(self, 'flag_note'):
             return
         sup = None
         if not self.run_backend_rb.GetValue():
             sup = engine_run.engine_flag_support(self.tm_ctrl.GetValue().strip())
         off = []
-        for flag, ctrl in (('--finish-rip-walls', self.rip_walls_ctrl), ('--pair-negotiate', self.pair_neg_ctrl)):
+        for flag, ctrl in (('--pair-negotiate', self.pair_neg_ctrl),):
             bad = sup is not None and flag not in sup
             ctrl.Enable(not bad)
             if bad:
@@ -1040,13 +1037,17 @@ class RouterDialog(wx.Dialog):
         self.eng_open_btn = wx.Button(box, label='Open JSON\u2026')
         self.eng_repair_btn.Hide(); self.eng_open_btn.Hide()
         btns.Add(self.eng_intent_btn, 0, wx.RIGHT, 6)
+        self.eng_place_btn = wx.Button(box, label='Place parts (experimental)\u2026')
+        self.eng_place_btn.SetToolTip('Experimental. Place the parts of a board that is not laid out yet, look at the result, and save it as a new board. Routing never does this by itself.')
+        btns.Add(self.eng_place_btn, 0, wx.RIGHT, 6)
         btns.Add(self.eng_markings_btn, 0, wx.RIGHT, 6)
         btns.Add(self.eng_repair_btn, 0, wx.RIGHT, 6)
         btns.Add(self.eng_open_btn, 0)
         s.Add(btns, 0, wx.TOP, 6)
-        self._config_controls += [self.eng_enable, self.eng_intent_btn, self.eng_markings_btn]
+        self._config_controls += [self.eng_enable, self.eng_intent_btn, self.eng_place_btn, self.eng_markings_btn]
         self.eng_enable.Bind(wx.EVT_CHECKBOX, self._on_eng_toggle)
         self.eng_intent_btn.Bind(wx.EVT_BUTTON, lambda e: self._open_intent_wizard())
+        self.eng_place_btn.Bind(wx.EVT_BUTTON, lambda e: self._open_place_dialog())
         self.eng_markings_btn.Bind(wx.EVT_BUTTON, lambda e: self._open_markings_editor())
         self.eng_repair_btn.Bind(wx.EVT_BUTTON, lambda e: self._open_markings_editor())
         self.eng_open_btn.Bind(wx.EVT_BUTTON, self._on_open_sidecar_json)
@@ -1145,6 +1146,34 @@ class RouterDialog(wx.Dialog):
             self._refresh_eng_group()
             self._on_settings_changed()
 
+    def _ask_placement(self):
+        d = wx.MessageDialog(self, 'Automatic placement is turned off, because it is experimental.\n\n%s\n\nYour own board is never changed: the result is saved as a new board.' % place_dialog.NOTICE, 'Turn on automatic placement?', wx.YES_NO | wx.NO_DEFAULT | wx.ICON_INFORMATION)
+        d.SetYesNoLabels('Turn it on', 'Leave it off'); yes = d.ShowModal() == wx.ID_YES; d.Destroy(); return yes
+
+    def _turn_on_placement(self):
+        """Asked once; a yes is kept with the settings (collect_cfg saves them)."""
+        if not self._ask_placement(): return False
+        self.cfg['placement'] = True; return True
+
+    def _open_place_dialog(self):
+        board = self.board_ctrl.GetValue().strip()
+        if not board or not os.path.exists(board):
+            wx.MessageBox('Board file not found: %s' % board, 'AI Router', wx.OK | wx.ICON_ERROR)
+            return
+        if not self.cfg.get('placement') and not self._turn_on_placement(): return
+        try:
+            dlg = place_dialog.PlaceDialog(self, board, self.collect_cfg())
+        except (ValueError, OSError) as e:
+            wx.MessageBox('The board could not be read for placement: %s' % e, 'AI Router', wx.OK | wx.ICON_ERROR)
+            return
+        try:
+            dlg.ShowModal()
+            saved = dlg.saved
+        finally:
+            dlg.Destroy()
+        if saved:
+            self._log_ui('Placed board: %s \u2014 choose it above to route it.' % saved)
+
     def _on_open_sidecar_json(self, _evt):
         path = (self._eng_state or {}).get('path')
         if path and os.path.exists(path):
@@ -1241,7 +1270,6 @@ class RouterDialog(wx.Dialog):
         cfg['strip_existing'] = self.strip_ctrl.GetValue()
         cfg['route_open_only'] = self.finish_ctrl.GetValue()
         cfg['deterministic'] = self.det_ctrl.GetValue()
-        cfg['finish_rip_walls'] = self.rip_walls_ctrl.GetValue()
         cfg['pair_negotiate'] = self.pair_neg_ctrl.GetValue()
         cfg['engine_memory'] = self.memory_ctrl.GetValue()
         cfg['use_backend'] = self.run_backend_rb.GetValue()

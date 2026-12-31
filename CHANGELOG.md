@@ -12,6 +12,195 @@ Entries below are in a single descending order, newest first (the pre-version da
 
 ## Unreleased
 
+**AUTO closes more of what the engine leaves open.** Two changes to the
+steps after the last engine pass; the acceptance keys are unchanged.
+
+- `tool_engine_repair` runs the engine's own repair windows
+  (TraceMaker `docs/05-routing.md` section 75) on the finished board:
+  the copper near a connection that is still open is lifted and routed
+  again, all or nothing. The engine leaves this off on a bare board,
+  which is what every pass starts from, so AUTO never had it. It runs
+  first after the passes, and once more at the end if the board changed
+  since. Never on a board whose existing copper is kept. Config key
+  `engine_repair`.
+- A repair (`finish_leg`, `long_finish`, `stitch`, `heal`) that closes
+  connections but adds copper faults used to be undone at once: 21
+  times in the 66 AUTO runs of the Phase 3 comparison. Its faults now
+  get one go at `fix_violations` first, and the pair is judged against
+  the board from before the repair. Config key `fix_undone_repairs`.
+- Measured by replaying these steps from the best saved pass of twelve
+  runs that had ended with open connections (KiCad 10.0.9,
+  phase-4-end): 110 open before, 86 after, none worse. Most of it is
+  the engine repair: SpaceTeam 8 to 1, ThePurple 11 to 3, juniper 7 to
+  3, RWeick 33 to 29. With the engine repair at the end instead of
+  first: 91, and the closing steps took about half as long again,
+  because `stitch` had searched for twenty minutes at a time for
+  connections the engine closes in one.
+- `tool_close_gaps` runs the engine's `close` (TraceMaker
+  `docs/05-routing.md` section 88) on what is still open after that: a
+  very fine search near each connection, with other nets' tracks moved
+  aside by up to 0.1 mm. It is judged by the gate like every step; when
+  one net spoils the lot, each is tried on its own, and it stands only
+  with fewer connections open. Nothing is moved on
+  a board whose existing copper is kept. **The pinned engine
+  (phase-4-end) does not have `close` yet, so the step does nothing
+  until the engine is updated.** Config key `close_gaps`.
+- The engine command measured alone on 27 finished AUTO results with
+  open connections (KiCad 10.0.9): 157 open before, 145 after, seven
+  boards better with no new fault, at most 61 s. None of the seven is
+  an original design.
+- AUTO's closing steps replayed with and without it on six of these
+  boards (same start, phase-4-end for everything else): 34 open without,
+  28 with. ThePurple 1 to 0 and 2 to 1, juniper 9 to 7, RWeick 9 to 7,
+  jamesturton and zl2brg the same. No copper fault more on any, and no
+  board took longer.
+- Last of all, AUTO now gives the engine its whole budget on what is
+  still open (`engine_finish`, the engine's `--route-open-only`, 3M work
+  for each connection). On 33 finished boards with open connections it
+  closed 6 on 5 boards in 71 minutes, made none worse and completed none.
+  It does not replace the Python steps: from the same boards these close
+  21 and it closes 11, but not the same ones. Figures in
+  `docs/programme-plan.md`, Phase 4.
+- **The "Rip walls" setting is gone.** It never did anything: the engine
+  reads `--finish-rip-walls` only together with `--finish`, which was
+  never sent. Used properly it closed 1 connection on the same 33 boards.
+  Saved settings and jobs from older plugins that carry
+  `finish_rip_walls` are still taken; the value is ignored.
+- What it does not do: mlab's last ground island is walled in by
+  several nets at once, and no via or single lifted net frees it.
+
+**Automatic placement (Phase 3), experimental and off until turned on.**
+"Place parts (experimental)..." in the plugin window, which asks before
+the first use (config key `placement`), and `POST /api/place` on a
+backend. It missed its target: 12 of 22 development boards complete after
+AUTO, against 16 with the human placement (15 needed); placement faults
+on two boards. On 20 boards never used before, with full routing of up
+to four layouts within two hours: 15 complete, against 18 by hand (17
+needed). On 20 further new boards with the final version: 13 complete, as
+many as by hand, and fewer or as many placement faults as the hand layout
+on 19 of 20; it missed on one very full board (63 courtyard overlaps, 43
+by hand). Record: `docs/programme-plan.md`, Phase 3.
+
+- `ai_router/place/cluster.py` finds what belongs together from the
+  netlist (names, values, pin functions, sheets; never positions). The
+  design intent's anchors, clusters, separations, rooms and capacitor
+  assignments win over it.
+- `solver.py` hands this to TraceMaker's placer as a `--constraints`
+  file, with free space round chips with many pins. The placer must be
+  a version that has this option.
+- `gate.py` judges each try: KiCad's DRC between parts, the limits, the
+  placement audit (#42) with the footprints' AIRule fields, and a test
+  route with the flags of AUTO's main leg. Order: placement faults,
+  broken rules, connections left open, suggestions missed, length, vias.
+- `review.py` and `place_dialog.py`: findings with their place on the
+  board, a map of crowded areas, keep parts and place the rest again,
+  save as a new board. The user's board is never written.
+- Many tries: each gets a short test route, the best four the
+  long one. Default ten tries.
+- Each try after the first starts from another arrangement of the big
+  chips (the placer's `--arrange`). More seeds alone always ended with
+  the big chips in the same places.
+- The placer searches ten times as long per try (`flow.EFFORT`, less on
+  boards of more than 80 parts); it had stopped with 7 to 19 % more wire
+  than it reaches now. It moves the big chips once more at the end of a
+  try, and keeps the ways out of chips' signal pins clear (the placer's
+  `--exits`), across which it used to put decoupling capacitors.
+- Of tries that are equal on faults, broken rules and open connections,
+  one with more than a tenth more wire than the shortest cannot win on
+  fewer missed suggestions.
+- `precheck.py`, the parts check, runs before the placer. A part without a
+  courtyard, of unknown size, with bad pads, with a name used twice, or
+  that does not agree with its symbol is not placed. Missing and broken
+  courtyards can be drawn on the new board; other parts are corrected in
+  KiCad or left out by name (`fix_parts` and `leave_out` in the API).
+  It names each such part's datasheet link or part number, lists parts
+  that have neither, and compares the pads with the user's library of
+  datasheet land patterns when there is one.
+- For parts whose footprint does not show the size of the body the window
+  asks for width and height from the datasheet, once per footprint, and
+  draws them over the pads. The courtyard is drawn from that on the new
+  board (`sizes` in the API). With sizes given, the two development boards
+  that had parts left out end with 0 (homerow) and 9 (RWeick) open
+  connections after AUTO, before 84 and 15, by hand 0 and 13. homerow keeps
+  23 placement faults; its hand layout has 96 by the same check.
+- Locked parts of unknown size are named and asked for too, so that nothing
+  is placed under them without a word.
+- Parts lying on each other are a fault (`bodies_overlap`) also where KiCad
+  says nothing because a footprint has no courtyard, such as two modules
+  on two rows of pins.
+- Two circuits on one panel that share no net, each with locked parts on
+  its own piece, stay on their own piece.
+- "Use both sides" (off by default): small parts may change side. The
+  review suggests it when parts do not fit, or only just fit and the test
+  route left connections open.
+- Where every try has placement faults, up to a quarter more of them no
+  longer outweighs an open connection when the best try is picked.
+- "Full routing, minutes" (off by default): where the test routes leave
+  connections open, the best tries are routed by AUTO itself until one is
+  complete, and the new board has its tracks. If none is and
+  the best has four or fewer connections left, small parts beside them are
+  moved a little (`nudge.py`),
+  and a move is kept only when it connects more without a new fault. That
+  has up to 40 minutes of its own after the full routing: in the test on
+  new boards the full routes had used up the time on every board that
+  needed it.
+- A chip's pin that the parts round it shut in, so that neither a track
+  nor a via gets out, is reported and counts as a broken rule, so a try
+  without one is preferred. The proof is the router's own, from the test
+  route's report; it takes no extra time.
+- A pin in an area where no tracks are allowed, as around an antenna, is
+  reported: nothing can connect it. The placer no longer puts one there
+  (TraceMaker 0f35efb).
+- A review of the code before the merge led to these fixes: placement
+  faults are recognised in every language of KiCad (parts are found by
+  their id, not by the English text); full routing keeps the design
+  intent; of the fully routed tries the one with fewer placement faults
+  wins, and copper faults are shown; one step that runs into its time
+  limit no longer ends the whole run; a kept mounting hole and a part in
+  two areas no longer stop it; parts left out are not locked on the new
+  board; Stop ends the running program and the backend job; the backend's
+  time limit holds for placement jobs too; `tracemaker-place.exe` is
+  found beside `tracemaker.exe`; board outlines may have Bezier curves or
+  come from a footprint.
+- A second review led to these: teardrops of the old layout are taken off
+  the new board, and so is the old fill of its zones unless it was
+  routed (both were copper round the old places of the pads); parts
+  the placer never moves (with a keepout of their own, a single pad, a
+  mounting hole, connectors at the edge) are listed, and one that lies
+  beside the board does not pass the parts check; moves of small parts
+  that cost a rule or a placement fault are not kept; rules of project
+  footprint libraries hold in "Place the rest again" too; the time limit
+  holds for placing on this computer; closing the window asks before an
+  unsaved result is lost.
+- An outside review led to these. The test route closes the layers AUTO
+  closes first, takes `layer_cost`, and keeps the design intent; before,
+  it could run tracks on a plane layer. On 24 four-layer boards this
+  completed as many boards as before (17), with 84 connections open in
+  all instead of 87, and took 17 % longer on those 17. A routed result comes with the
+  project file and rules it was routed by, also when saved and from the
+  backend. "Place the rest again" starts from the placement without the
+  areas and tracks the routing added, and the first round without the old
+  zone fill. Copper faults the routing added are counted from AUTO's own
+  first check, and faults you excluded in KiCad are not. Stop ends the
+  running program at once, also during full routing and the parts check. A
+  through-hole pin is not "shut in" while an inner layer is open. A part
+  you no longer keep is asked for its size. A text on the courtyard layer
+  is not a courtyard. Parts without a reference are told apart. Backend: a
+  TraceMaker installed from a zip can place parts, one that is the only
+  installed version is found, and the job page shows the record of the
+  layout that won.
+- Stop also ends a program that starts its next helper at that very
+  moment. With "engineered nets" off, the test route leaves the design
+  intent out, as automatic routing does.
+- Automatic routing, with or without placement: a repair by the engine that
+  joins a pin is tidied up before it is judged. A loose end of the old
+  track, or a ground area cut in two, no longer undoes it at once. Of 55
+  recorded repairs that were undone, 51 now stay, none with an added copper
+  fault. The setting `fix_undone_repairs` switches this off as well.
+- Moving parts plans the same moves for the same board every time.
+- Backend: job kind `place` with the options `keep`, `scratch`,
+  `both_sides`, `tries`, `full_min`, `seed`, `fix_parts`, `leave_out` and `sizes`; report at `GET /api/runs/<id>/place` and on the job page.
+
 ### LLM mode: tool calls written as text (2026-12-30)
 
 - A model that writes its tool call as JSON text gets the result back as a

@@ -285,7 +285,7 @@ SPDX-License-Identifier: GPL-3.0-or-later
             </select></div>
           <div class="col-md-3"><label class="form-label" for="job_kind">Kind</label>
             <select class="form-select" id="job_kind" x-model="jobFilter.kind" @change="jobPage = 1">
-              <option value="">all</option><option>route</option><option>selftest</option>
+              <option value="">all</option><option>route</option><option>place</option><option>selftest</option>
             </select></div>
           <div class="col-md-1 d-flex align-items-end"><span class="small text-body-secondary" x-text="filteredJobs().length + ' jobs'"></span></div>
         </div>
@@ -357,9 +357,6 @@ SPDX-License-Identifier: GPL-3.0-or-later
               <label class="form-check-label" for="rt_det">Reproducible run (deterministic engine, bounded by the work budget)</label></div>
             <div class="form-check"><input class="form-check-input" type="checkbox" id="rt_roo" x-model="form.roo" @change="applyRooState()" :disabled="!can('operator')">
               <label class="form-check-label" for="rt_roo">Finish this board (keep existing copper — never strips)</label></div>
-            <div class="form-check mb-2"><input class="form-check-input" type="checkbox" id="rt_frw" x-model="form.frw" :disabled="!can('operator') || flagOff('finish_rip_walls')">
-              <label class="form-check-label" for="rt_frw">Rip walls (experimental, opt-in) — with the engine finish ladder, free pins the best board walls in with its own copper; off by default</label>
-              <div class="form-text" x-show="flagOff('finish_rip_walls')">Needs engine phase-4-end or later — the selected engine does not support this flag.</div></div>
             <div class="form-check"><input class="form-check-input" type="checkbox" id="rt_pn" x-model="form.pn" :disabled="!can('operator') || flagOff('pair_negotiate')">
               <label class="form-check-label" for="rt_pn">Pair negotiation (experimental, opt-in) — a coupled pair with no coupled path may displace routed connections, kept only if they all route again; off by default</label>
               <div class="form-text" x-show="flagOff('pair_negotiate')">Needs engine phase-4-end or later — the selected engine does not support this flag.</div></div>
@@ -467,7 +464,18 @@ SPDX-License-Identifier: GPL-3.0-or-later
                 </td></tr>
               </tbody></table>
             </div></div></div>
-            <div class="col-lg-6"><div class="card h-100"><div class="card-body">
+            <div class="col-lg-6" x-cloak x-show="detail.kind === 'place'"><div class="card h-100"><div class="card-body">
+              <h3 class="h6 card-title">Placement (experimental)</h3>
+              <p class="mb-0 text-body-secondary" x-show="!placeReport" x-text="detail.status === 'done' ? 'No placement report for this job.' : 'The result appears here when the job is done.'"></p>
+              <template x-if="placeReport"><div>
+                <p class="mb-2" x-text="placeReport.headline"></p>
+                <ul class="list-unstyled small mb-0">
+                  <template x-for="(row, ri) in (placeReport.rows || []).slice(0, 20)" :key="ri"><li :class="row.level === 'fault' || row.level === 'broken' ? 'text-danger' : 'text-body-secondary'" x-text="row.text"></li></template>
+                </ul>
+                <p class="small text-body-secondary mb-0" x-show="(placeReport.rows || []).length > 20" x-text="'and ' + ((placeReport.rows || []).length - 20) + ' more'"></p>
+              </div></template>
+            </div></div></div>
+            <div class="col-lg-6" x-show="detail.kind !== 'place'"><div class="card h-100"><div class="card-body">
               <h3 class="h6 card-title">Gate summary</h3>
               <p class="mb-0 text-body-secondary" x-show="!detail.gate">No gate record for this job.</p>
               <table class="table table-sm mb-0" x-show="detail.gate"><tbody>
@@ -543,7 +551,7 @@ SPDX-License-Identifier: GPL-3.0-or-later
           </ul>
           <div class="mt-3"><label class="form-label" for="nj_overrides">Overrides (JSON object, optional)</label>
             <textarea class="form-control air-mono" id="nj_overrides" rows="4" x-model="njOverrides" placeholder='{"max_passes": 2}' :disabled="!can('operator')"></textarea>
-            <div class="form-text">Allowed keys: mode, max_passes, no_tracks_on, layer_cost, strip_existing, max_tool_calls, deterministic, route_open_only, finish_rip_walls, pair_negotiate, engine_memory, engineered_nets, time_limit_s. Any other key is refused. Leave empty to use the saved routing defaults.</div>
+            <div class="form-text">Allowed keys: mode, max_passes, no_tracks_on, layer_cost, strip_existing, max_tool_calls, deterministic, route_open_only, pair_negotiate, engine_memory, engineered_nets, time_limit_s. Any other key is refused. Leave empty to use the saved routing defaults.</div>
           </div>
           <div class="alert alert-danger py-2 mt-3" x-cloak x-show="njError" x-text="njError" role="alert"></div>
           <div class="d-flex align-items-center gap-3 mt-3">

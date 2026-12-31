@@ -144,8 +144,8 @@ def test_sidecars_in_a_folder_with_brackets():
 
 def test_package_has_lf_and_matching_hashes():
     d = tempfile.mkdtemp(prefix='air-321b-'); shutil.copy(os.path.join(ROOT, 'build_package.py'), d)
-    os.makedirs(os.path.join(d, 'ai_router'))
-    for n in os.listdir(os.path.join(ROOT, 'ai_router')):
+    os.makedirs(os.path.join(d, 'ai_router', 'place')); names = os.listdir(os.path.join(ROOT, 'ai_router')) + ['place/' + n for n in os.listdir(os.path.join(ROOT, 'ai_router', 'place'))]
+    for n in names:
         p = os.path.join(ROOT, 'ai_router', n)
         if not os.path.isfile(p): continue
         with open(p, 'rb') as f: data = f.read()
@@ -154,6 +154,7 @@ def test_package_has_lf_and_matching_hashes():
     r = subprocess.run([sys.executable, 'build_package.py'], cwd=d, capture_output=True, text=True); assert r.returncode == 0, r.stderr
     repo = os.path.join(d, 'pcm-repo'); z = [n for n in os.listdir(repo) if n.endswith('.zip')][0]
     with zipfile.ZipFile(os.path.join(repo, z)) as f:
+        assert {'plugins/ai_router/' + n for n in names if n.endswith('.py')} <= set(f.namelist())
         for n in f.namelist():
             if n.endswith('.py'): assert b'\r\n' not in f.read(n), n
         with open(os.path.join(ROOT, 'ai_router', 'icon.png'), 'rb') as g: assert f.read('plugins/ai_router/icon.png') == g.read()
