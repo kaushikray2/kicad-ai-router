@@ -30,7 +30,13 @@ class LLMError(Exception):
 
 
 def _tool_call(call_id, name, args):
-    # RepeatGuard and the done handler expect an object before dispatch.
+    # RepeatGuard and the done handler expect a text name and an object of
+    # arguments before dispatch.  A name of another type is kept as its JSON
+    # text, so the model gets the usual unknown-tool error back.
+    if not isinstance(name, str):
+        name = json.dumps(name)[:100]
+    if args is None:  # no arguments given: nothing to report
+        args = {}
     call = {'id': call_id, 'name': name, 'args': args}
     if not isinstance(args, dict):
         call['args'] = {}
@@ -71,12 +77,12 @@ class LLMClient:
         calls = []
         for tc in (msg.get('tool_calls') or []):
             fn = tc.get('function') or {}
-            args = fn.get('arguments', {})
+            args = fn.get('arguments')
             if isinstance(args, str):
                 try:
-                    args = json.loads(args)
+                    args = json.loads(args) if args.strip() else None
                 except Exception:
-                    args = None
+                    pass  # not JSON: stays text, reported as invalid
             calls.append(_tool_call(tc.get('id', ''), fn.get('name', ''), args))
         content = msg.get('content') or ''
         if not calls and content:
@@ -86,9 +92,11 @@ class LLMClient:
                 try:
                     obj = json.loads(m.group(0))
                     if isinstance(obj, dict) and 'tool' in obj:
-                        args = obj.get('args', {})
+                        args = obj.get('args')
                         if not args and 'arguments' in obj:
                             args = obj['arguments']
+                        if args == '':
+                            args = None
                         call = _tool_call('fallback', obj['tool'], args)
                         call['from_text'] = True
                         calls.append(call)

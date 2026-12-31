@@ -57,11 +57,31 @@ def test_native_result_keeps_its_call_id(monkeypatch):
 
 
 def test_native_non_object_arguments_reach_guard_as_empty_dict(monkeypatch):
-    for raw in ('[1,2]', '"word"', 'null', '42', 'false', '{bad'):
+    for raw in ('[1,2]', '"word"', '42', 'false', '{bad'):
         (_, result), logs = _exchange(monkeypatch, _native(raw))
         assert result['role'] == 'tool'
         assert json.loads(result['content']) == {'net': ''}
         assert any('non-object arguments' in line for line in logs)
+
+
+def test_empty_arguments_are_not_reported_as_invalid(monkeypatch):
+    firsts = [_native(raw) for raw in ('', ' ', 'null', None, '{}', {})]
+    firsts += [{'content': json.dumps({'tool': 'finish_leg', key: empty})}
+               for key in ('args', 'arguments') for empty in (None, '', {})]
+    firsts.append({'content': '{"tool":"finish_leg"}'})
+    for first in firsts:
+        (_, result), logs = _exchange(monkeypatch, first)
+        assert '{"net": ""}' in result['content']
+        assert all('non-object arguments' not in line for line in logs), first
+
+
+def test_tool_name_that_is_not_text_is_an_unknown_tool(monkeypatch):
+    for name in ({'name': 'finish_leg'}, ['finish_leg'], 5, None):
+        native = _native('{}')
+        native['tool_calls'][0]['function']['name'] = name
+        for first in (native, {'content': json.dumps({'tool': name, 'args': {}})}):
+            (_, result), _ = _exchange(monkeypatch, first)
+            assert 'unknown tool' in result['content']
 
 
 def test_text_action_non_object_arguments_do_not_crash(monkeypatch):
