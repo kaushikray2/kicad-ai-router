@@ -189,7 +189,9 @@ def test_stop_ends_the_datasheet_comparison(stop, tmp_path):
 
 def test_stop_ends_what_the_program_has_started_too(stop, tmp_path):
     f = tmp_path / 'n'; inner = 'import time\nfor i in range(400): open(%r, "a").write("x"); time.sleep(.05)' % str(f)
+    t0 = time.time()
     with pytest.raises(child.Cancelled): child.run([sys.executable, '-c', 'import subprocess, sys; subprocess.run([sys.executable, "-c", %r])' % inner], 60)
+    assert time.time() - t0 < 10                          # not when the inner one is done
     time.sleep(.6); n = f.stat().st_size if f.exists() else 0; time.sleep(.6); assert n == (f.stat().st_size if f.exists() else 0)
 
 

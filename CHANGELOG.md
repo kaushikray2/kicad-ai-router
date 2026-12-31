@@ -172,6 +172,21 @@ by hand). Record: `docs/programme-plan.md`, Phase 3.
   footprint libraries hold in "Place the rest again" too; the time limit
   holds for placing on this computer; closing the window asks before an
   unsaved result is lost.
+- An outside review led to these. The test route closes the layers AUTO
+  closes first, takes `layer_cost`, and keeps the design intent; before,
+  it could run tracks on a plane layer. A routed result comes with the
+  project file and rules it was routed by, also when saved and from the
+  backend. "Place the rest again" starts from the placement without the
+  areas and tracks the routing added, and the first round without the old
+  zone fill. Copper faults the routing added are counted from AUTO's own
+  first check, and faults you excluded in KiCad are not. Stop ends the
+  running program at once, also during full routing and the parts check. A
+  through-hole pin is not "shut in" while an inner layer is open. A part
+  you no longer keep is asked for its size. A text on the courtyard layer
+  is not a courtyard. Parts without a reference are told apart. Backend: a
+  TraceMaker installed from a zip can place parts, one that is the only
+  installed version is found, and the job page shows the record of the
+  layout that won.
 - Backend: job kind `place` with the options `keep`, `scratch`,
   `both_sides`, `tries`, `full_min`, `seed`, `fix_parts`, `leave_out` and `sizes`; report at `GET /api/runs/<id>/place` and on the job page.
 

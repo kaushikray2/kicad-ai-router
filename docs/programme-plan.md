@@ -383,7 +383,26 @@ rule or a placement fault are not kept, and an unrouted result is handed to AUTO
 - **Both new-board tests together:** 28 of 40, by hand 31 (27.9 needed). Not a verdict: the first ran an older version and missed on its own.
 - **Checked:** every final board has the same parts, pad nets and outline as the hand board, and no pad off the board that was on it. Each arm ran once, so a board more or less is within what a repeat can change.
 
-Phase 3 is not marked closed: that waits for the owner's word (owner, 2026-12-30).
+Phase 3 is not marked closed: that waits for the owner's word (owner, 2026-12-30). After the verdict the owner said to keep it open.
+
+**Outside review (2026-12-31): verified, FIXED in ccf201c.** Eleven findings (F1 to F11); each was checked with real KiCad 10.0.9 on plugin 94c860f. All eleven have a real fault behind them, some in part only, and one more was found on the way. Tests: `tests/test_place_findings.py`; they fail on the code before.
+
+| | Fault | Now |
+|---|---|---|
+| F1 | The test route used the layers AUTO keeps free (6 to 40 % of its tracks on 14 boards), no `layer_cost`, no design intent. The first choice differs on 9 of the 14. | As AUTO's first run. Measured below. |
+| F2 | A fully routed result came with the user's old project and rules, without the net classes and limits of the design intent it was routed by. | The routed board's own, in the plugin, the saved board and the backend. |
+| F3 | "Place the rest again" started from the routed board: old keepout areas and zone fills. | Starts from the placement without what routing added (`unrouted`). |
+| own | The user's old zone fill was in the first round too; the engine goes round it. | Taken off first. |
+| F4 | Faults the user excluded counted as "there before", so faults added by routing could be hidden. Warnings were counted alike on both sides, unlike the review says. | Not counted; the number before routing is AUTO's own. |
+| F5 | Stop had no effect during KiCad's electrical check, nor in a full route until its next log line; a killed backend job could leave the placer running. | Ends the running program and what it started. |
+| F6 | A through-hole pin counted as shut in though an inner layer was open. The review's two other points do not happen in KiCad. | All copper layers count. |
+| F7 | A locked part of unknown size that is let go was not asked for its size. | Asked. |
+| F8 | Backend: the placer from a zip could not run; a single installed version was not found; the job page could show the record of another try. | Fixed, all three. |
+| F9 | A text on the courtyard layer counted as a courtyard. | Only drawings do. |
+| F10 | Parts without a reference were taken for one part. | Told apart by their id. |
+| F11 | No test that the package has `place/`; a conflict in CHANGELOG.md with main. | Tested; main merged. |
+
+Not taken over: always routing fully when the test route already completes. In both new-board tests AUTO completed all 22 such boards. Suites at ccf201c: Windows all pass; Linux 1,439 pass, the same 3 fail for reasons of the test container.
 
 Open, for after the last test: the placer does not move parts with a keepout of their own (229 footprints of KiCad's library, among them the ESP32 modules), so the user has to place these by hand.
 
