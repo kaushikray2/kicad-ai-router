@@ -4098,6 +4098,42 @@ class Pipeline:
             self.current = board; self.last_gate = after
             return after
 
+    def _trim_loose(self, g, nets=None):
+        # Tracks and vias that lead nowhere since the last repair or move
+        # (nudge.trim; nets None: of every net) count as faults.  They go
+        # when the board is no worse without them; the gate of
+        # self.current.
+        spec = os.path.join(self.workdir, 'trim.json'); kept = self.current; outp = self._out('trimmed')
+        with open(spec, 'w', encoding='utf-8') as f: json.dump({'nets': nets}, f)
+        if not self._worker('nudge_trim', '--spec', spec, '--board', kept, '--out', outp).get('trimmed') or not os.path.exists(outp): return g
+        self._sidecars(outp); self.current = outp; after = self.tool_gate()
+        if _keep_step(after, g): return after
+        self.current = kept; self.last_gate = g
+        return g
+
+    def _tidy_repair(self, step, before, after):
+        # The engine's repair joins a pin, but its new tracks can leave
+        # loose ends of the old ones and cut a copper area in two: both
+        # are ours to tidy up before the repair is judged, by the same
+        # rule as ever.  Only for a repair that did join something.
+        # Returns the gate of self.current.
+        num = lambda g, k: len(g.get(k) or ()) if k.startswith('split') else g.get(k)
+        a, b = num(after, 'unconnected_total'), num(before, 'unconnected_total')
+        if _cap_blocks(after, before, _accept_key) or not self.cfg.get('fix_undone_repairs', True) or a is None or b is None: return after
+        if a >= b and num(after, 'split_signal_nets') >= num(before, 'split_signal_nets'): return after
+        board = self.current; closed = getattr(self, '_closed_board', None)
+        try:
+            g = self._trim_loose(after)
+            if (g.get('unconnected_total') or 0) >= b and (g.get('pour_items') or 0) > (before.get('pour_items') or 0):
+                self.tool_stitch(); g = self.tool_gate()
+                if (g.get('unconnected_total') or 0) >= b: self.tool_close_gaps(); g = self.tool_gate()
+            return g
+        except Exception as e:                       # DeadlinePassed as well: judged as far as it came
+            self.log('%s: tidying up after it stopped: %s' % (step, e))
+            if not os.path.exists(self.current): self.current = board; self.last_gate = after
+            return self.tool_gate()
+        finally: self._closed_board = closed
+
     def tool_fix_violations(self, base=None, budget_s=None):
         # base: the board whose faults are not ours to fix -- the run's
         # own base board, or the one from before a single repair.
@@ -4372,7 +4408,9 @@ class Pipeline:
         except Exception as e: self.log('WARNING: refill after %s failed (%s); the gate refills before measuring' % (step, e))
         self._sidecars(outp)
         prev = self.current; self.current = outp
-        after = self._fix_first(step, prev, before, self.tool_gate())
+        after = self.tool_gate()
+        if not _keep_step(after, before): after = self._tidy_repair(step, before, after)
+        after = self._fix_first(step, prev, before, after)
         ka = _accept_key(after); ok = ka < kb and _keep_step(after, before)
         if not ok:
             self.current = prev; self.last_gate = before
@@ -4438,12 +4476,7 @@ class Pipeline:
                     if g.get('unconnected_total') and not self.deadline_passed(): self.tool_engine_repair(focused=True); g = self._finish_open(self.tool_gate(), before)
                 except DeadlinePassed: g = self.tool_gate()      # what is there counts; moves kept before stay
                 if g.get('unconnected_total') is not None and g['unconnected_total'] < before['unconnected_total'] and r.get('nets'):
-                    # the old route may have left a loose end, which counts as a fault
-                    kept = self.current; outp = self._out('trimmed')
-                    if ask('nudge_trim', {'nets': r['nets']}, '--board', kept, '--out', outp).get('trimmed') and os.path.exists(outp):
-                        self._sidecars(outp); self.current = outp; after = self.tool_gate()
-                        if _keep_step(after, g): g = after
-                        else: self.current = kept; self.last_gate = g
+                    g = self._trim_loose(g, r['nets'])       # the old route may have left a loose end, which counts as a fault
                 better = g.get('unconnected_total') is not None and g['unconnected_total'] < before['unconnected_total'] and _keep_step(g, before)
                 self._record('nudge', dict(m, status='accepted' if better else 'reverted', key_before=_accept_key(before), key_after=_accept_key(g)))
                 self.log('nudge %s by %g, %g mm, %d degrees: %s, open connections %s -> %s' % (m['ref'], m['dx'], m['dy'], m['rot'], 'kept' if better else 'undone', before.get('unconnected_total'), g.get('unconnected_total')))

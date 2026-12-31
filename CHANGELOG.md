@@ -192,6 +192,12 @@ by hand). Record: `docs/programme-plan.md`, Phase 3.
 - Stop also ends a program that starts its next helper at that very
   moment. With "engineered nets" off, the test route leaves the design
   intent out, as automatic routing does.
+- Automatic routing, with or without placement: a repair by the engine that
+  joins a pin is tidied up before it is judged. A loose end of the old
+  track, or a ground area cut in two, no longer undoes it at once. Of 55
+  recorded repairs that were undone, 51 now stay, none with an added copper
+  fault. The setting `fix_undone_repairs` switches this off as well.
+- Moving parts plans the same moves for the same board every time.
 - Backend: job kind `place` with the options `keep`, `scratch`,
   `both_sides`, `tries`, `full_min`, `seed`, `fix_parts`, `leave_out` and `sizes`; report at `GET /api/runs/<id>/place` and on the job page.
 

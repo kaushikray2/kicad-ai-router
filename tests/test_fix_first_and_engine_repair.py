@@ -122,6 +122,44 @@ def test_the_engine_repair_is_kept_only_when_it_helps(tmp_path, monkeypatch):
         assert r['status'] == 'reverted' and p.current == 'before' and p.last_gate['unconnected_total'] == 4
 
 
+def _tidied(tmp_path, monkeypatch, before, repaired, steps, cfg=None):
+    # steps: what trimming, stitching and `close` make of the board, in that order; None = nothing
+    p = Stub(tmp_path, {'before': before}, cfg=cfg); _engine(monkeypatch, p, repaired); p.asked = []; worker = p._worker
+    def step(name, after):
+        p.asked.append(name)
+        if after: b = os.path.join(p.workdir, name); open(b, 'w').close(); p.gates[b] = after; p.current = b; p.last_gate = after
+    def w(cmd, *a):
+        if cmd != 'nudge_trim': return worker(cmd, *a)
+        p.asked.append('trim'); a = dict(zip(a[::2], a[1::2])); assert json.load(open(a['--spec'])) == {'nets': None}
+        if steps[0]: open(a['--out'], 'w').close(); p.gates[a['--out']] = steps[0]
+        return {'trimmed': 1 if steps[0] else 0}
+    p._worker = w; p.tool_stitch = lambda: step('stitch', steps[1]); p.tool_close_gaps = lambda: step('close', steps[2]); return p, p.tool_engine_repair(focused=True)
+
+
+def _g(open_, faults, signals=0, pour=0): return dict(gate(open_, faults), split_signal_nets=['S%d' % i for i in range(signals)], pour_items=pour)
+
+
+def test_a_repair_is_tidied_up_before_it_is_judged(tmp_path, monkeypatch):
+    # a loose end of the old track is all that speaks against it
+    p, r = _tidied(tmp_path, monkeypatch, _g(2, 3, 2), _g(1, 4, 1), (_g(1, 3, 1), None, None)); assert r['status'] == 'accepted' and p.asked == ['trim'] and not p.fix_calls and p.last_gate['unconnected_total'] == 1
+    # the pin is joined, the ground cut into pieces: they are joined again first
+    p, r = _tidied(tmp_path, monkeypatch, _g(4, 16, 2, 2), _g(6, 19, 1, 5), (_g(6, 16, 1, 5), _g(5, 16, 1, 4), _g(3, 16, 1, 2))); assert r['status'] == 'accepted' and p.asked == ['trim', 'stitch', 'close']
+    p, r = _tidied(tmp_path, monkeypatch, _g(4, 16, 2, 2), _g(6, 19, 1, 5), (_g(6, 16, 1, 5), _g(3, 16, 1, 2), None)); assert r['status'] == 'accepted' and p.asked == ['trim', 'stitch']
+
+
+def test_a_tidied_repair_that_is_still_worse_is_undone(tmp_path, monkeypatch):
+    p, r = _tidied(tmp_path, monkeypatch, _g(4, 16, 2, 2), _g(6, 19, 1, 5), (_g(6, 16, 1, 5), None, None)); assert r['status'] == 'reverted' and p.current == 'before' and p.last_gate['unconnected_total'] == 4
+    p, r = _tidied(tmp_path, monkeypatch, _g(2, 3, 2), _g(1, 4, 1), (_g(1, 5, 1), None, None)); assert r['status'] == 'reverted' and p.current == 'before' and len(p.fix_calls) == 1      # a trim that adds faults is undone, and the faults get their one go
+    p, r = _tidied(tmp_path, monkeypatch, _g(4, 16, 2, 2), _g(6, 19, 2, 4), (_g(1, 16),) * 3); assert r['status'] == 'reverted' and not p.asked             # nothing joined: not worth the time
+    p, r = _tidied(tmp_path, monkeypatch, _g(2, 3, 2), _g(1, 4, 1), (_g(1, 3, 1), None, None), {'fix_undone_repairs': False}); assert r['status'] == 'reverted' and not p.asked
+
+
+def test_running_out_of_time_while_tidying_up_keeps_what_is_there(tmp_path, monkeypatch):
+    real = Pipeline._trim_loose; late = lambda self, g, nets=None: (real(self, g, nets), (_ for _ in ()).throw(pipeline.DeadlinePassed('late')))[0]; monkeypatch.setattr(Pipeline, '_trim_loose', late)
+    p, r = _tidied(tmp_path, monkeypatch, _g(2, 3, 2), _g(1, 4, 1), (_g(1, 3, 1), None, None)); assert r['status'] == 'accepted' and p.last_gate['unconnected_total'] == 1
+    p, r = _tidied(tmp_path, monkeypatch, _g(2, 3, 2), _g(1, 4, 1), (None, None, None)); assert r['status'] == 'reverted' and p.current == 'before'
+
+
 def test_a_failed_engine_leaves_the_board_alone(tmp_path, monkeypatch):
     p = Stub(tmp_path, {'before': gate(4, 64)}); _engine(monkeypatch, p, gate(0, 64), rc=2); assert p.tool_engine_repair()['status'] == 'engine_failed' and p.current == 'before'
     p = Stub(tmp_path, {'before': gate(4, 64)}); _engine(monkeypatch, p, gate(0, 64), rc=3, write=False); assert p.tool_engine_repair()['status'] == 'engine_failed' and p.current == 'before'

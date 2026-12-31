@@ -433,13 +433,25 @@ Not taken over: always routing fully when the test route already completes. In b
 | `mikoto` | 63, 58, 67 faults; 66, 80, 68 open | 15, 14, 12; 79, 65, 83 | 1, 0, 1; 68, 64, 65 |
 | `SPIN` | 0, 0, 0; 96, 87, 88 | 0, 0, 0; 73, 55, 79 | 0, 0, 0; 78, 83, 72 |
 
-- **Causes that hold:** `MS71`'s 59 faults all lie in module XA1, whose courtyard covers 82 % of the board; parts tied to a chip for any reason, not only at supply pins, may come into its clear zone; moving parts moves one at a time (`mengxyz` U1.7 is shut in by two); buses have no bit order.
+- **Causes that hold:** `MS71`'s 59 faults all lie in module XA1, whose courtyard covers 82 % of the board; parts tied to a chip for any reason, not only at supply pins, may come into its clear zone; moving parts moves one at a time (tried with two, no gain, below); buses have no bit order.
 
 Open, for after the last test: the placer does not move parts with a keepout of their own (229 footprints of KiCad's library, among them the ESP32 modules), so the user has to place these by hand.
 
 The 20 boards: `gmh5225_gbinterceptor__0`, `reljamar_singlePhaseInverter__0`, `shimo8810_spectrum-analyzer__0`, `dominicmason555_lightweatherv3__0`, `eric-wood_kicad_lib__0`, `pratapkaronde_ESP32Board__0`, `Kennystflr_Lightning-speaker__1`, `nfproc_SawareruSys__1`, `mymakercorner_Leyden_Jar__0`, `jkominek_piano-conversion__2`, `wdouglass_pocket-reform__11`, `cristi-zz_ha-pcb__0`, `capitaneanu_bitaxe__0`, `jrtaylor71_smart-thermostat__1`, `sunnyhaibin_raccoon__0`, `ematkkona_zdbrg__0`, `mechistanbul_mikoto__1`, `owntech-foundation_SPIN__0`, `Manawyrm_IrDA_RS232__0`, `m1geo_Pi5_PCIe__1`.
 
 If 1 to 4 do not reach 15 of 22, stop and report which boards miss and why; another placement method is then the owner's decision.
+
+**Moving two parts together (owner's choice, 2026-12-31): measured, no gain; dropping it waits for the owner.** Built on branch `two-part-moves`, not part of `phase3-round3`.
+
+- On 12 layouts of the new-board tests with 1 to 4 connections open (36 open ends) the way out of a stuck pin was measured with things taken away: without the small parts none gets a usable way out, without the tracks most do (ML350 `bench/pairwhy.py`). The stuck pins are boxed in by tracks. So the planner, which offers a pair only where two parts give more room than one, offers none on any of the 12. That `mengxyz` U1.7 is shut in by C2 and R1 does not hold up: one part gives as much room there as two.
+- Tried all the same, with every pair allowed, against moves of one part from the same 11 layouts (24 tries and 40 minutes each; rule `PAIR-RULE.txt` written first; plugin-r14, engine a013f365, KiCad 10.0.9): one part leaves 28 connections open and completes `ezod`, pairs leave 30 and complete none. Pairs are better on no layout.
+- On the way: the planner gave two different plans for the same board from run to run (pads in the order of a set). Fixed.
+
+**Repairs that were thrown away (2026-12-31): fixed; whole runs are being measured.** The engine's repair (`engine_repair`, `engine_finish`) lifts the tracks round a stuck pin and routes the spot again. Its result was judged as it came: one loose end of an old track counts as a fault, and a ground area cut in two as open connections, so the freed pin was undone with it. In 479 recorded runs 123 repairs joined something and were refused; 424 were kept.
+
+- `Pipeline._tidy_repair` takes out the loose ends first and, where a copper area was cut, stitches it and lets the engine's `close` try; then the same acceptance key judges. Nothing is kept that adds a fault.
+- Replayed on 55 of the refused repairs, 16 boards, with the engine's recorded answer (`bench/replay.py`, engine without `close`): 51 kept, before 0. Four of them leave nothing open (`PROGLOG01`, `lightweatherv3`, `Manawyrm` twice). 58 minutes in all, before 108. Of the 4 still refused, 3 stay worse connected and `ezod` keeps added faults; on one of `mengxyz`'s the newer engine's `close` makes it pass (4 open to 3).
+- This acts in every automatic routing run, with or without placement. Whole runs on 17 layouts where it had happened, new against old, by `TIDY-RULE.txt`: running.
 
 **Left to do:** an engine release whose placer takes `--constraints` (TraceMaker branch `t3-close-gaps`), then merge. Until then a backend answers 409 to `/api/place`.
 

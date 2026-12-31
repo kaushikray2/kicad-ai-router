@@ -57,7 +57,7 @@ def open_ends(b):
         left = {p.m_Uuid.AsString(): p for p in pads}; parts = []
         while left:
             k, p = next(iter(left.items())); ids = {i.m_Uuid.AsString() for i in con.GetConnectedItems(p) if i.Type() == pcbnew.PCB_PAD_T} | {k}
-            parts.append([left.pop(i) for i in ids if i in left])
+            parts.append([left.pop(i) for i in list(left) if i in ids])          # in the board's order, so that the same board gives the same plan
         parts = [q for q in parts if q]; parts.sort(key=len)
         for q in parts[:-1]: out.append((net, q, [p for r in parts if r is not q for p in r]))
     return sorted(out, key=lambda e: (len(e[1]), e[0]))
@@ -248,14 +248,14 @@ def _cut_back(b, t):
     x = pcbnew.VECTOR2I(*min(on)[1:]); (t.SetEnd if free == e else t.SetStart)(x); return True
 
 
-def trim(path, out, nets):
+def trim(path, out, nets=None):
     """Takes out the loose ends of old routes: tracks and vias of these nets
-    that lead nowhere by KiCad's own test, as long as there are any and no
+    (None: of every net) that lead nowhere by KiCad's own test, as long as there are any and no
     pad loses its way."""
-    b = pcbnew.LoadBoard(path); nets = set(nets); n = 0; pcbnew.ZONE_FILLER(b).Fill(b.Zones()); had = len(open_ends(b))
+    b = pcbnew.LoadBoard(path); nets = None if nets is None else set(nets); n = 0; pcbnew.ZONE_FILLER(b).Fill(b.Zones()); had = len(open_ends(b))
     while True:
         con = b.GetConnectivity(); con.Build(b)
-        loose = [t for t in b.GetTracks() if t.GetNetname() in nets and not t.IsLocked() and con.TestTrackEndpointDangling(t, True)]
+        loose = [t for t in b.GetTracks() if (nets is None or t.GetNetname() in nets) and not t.IsLocked() and con.TestTrackEndpointDangling(t, True)]
         if not loose: break
         for t in loose:
             if not _cut_back(b, t): b.Delete(t)

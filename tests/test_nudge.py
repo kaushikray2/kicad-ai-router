@@ -16,7 +16,7 @@ MOVES = [{'ref': 'C1', 'dx': 0.4, 'dy': 0.0, 'rot': 0, 'net': 'GND'}, {'ref': 'C
 class Pipe:
     """The parts of a Pipeline that tool_nudge uses, over a made-up router:
     `left` says how many connections stay open once a part has moved."""
-    tool_nudge = pipeline.Pipeline.tool_nudge; _finish_open = pipeline.Pipeline._finish_open
+    tool_nudge = pipeline.Pipeline.tool_nudge; _trim_loose = pipeline.Pipeline._trim_loose; _finish_open = pipeline.Pipeline._finish_open
 
     def __init__(self, tmp_path, left, start=1, faults=None, late=99):
         self.workdir = str(tmp_path); self.current = 'start'; self.last_gate = None; self.left = left; self.start = start; self.faults = faults or {}; self.late = late; self.moved = []; self.routed = []; self.n = 0; self.notes = []; self.split = []; self.easy = (); self.legs = []; self.nets = []

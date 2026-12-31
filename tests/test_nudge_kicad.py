@@ -52,5 +52,17 @@ def test_loose_ends_go_and_what_carries_a_connection_stays(tmp_path):
     nudge.trim(p, out, ['A']); b = pcbnew.LoadBoard(out); assert [o[0] for o in nudge.open_ends(b)] == ['G'] and all(abs(t.GetLength() / 1e6 - 2.4 * math.sqrt(2)) < .01 for t in b.GetTracks())
 
 
+def test_loose_ends_of_every_net_go_when_no_net_is_named_and_locked_ones_stay(tmp_path):
+    p = write(tmp_path, part('C1', 20, 15, '2 "G"', '1 "A"'), part('R1', 26, 15, '1 "A"', '2 "G"'), seg(20.6, 15, 25.4, 15, 1), seg(22, 15, 22, 18, 1), seg(30, 20, 31, 20, 3), seg(30, 25, 31, 25, 3, extra='(locked yes) '))
+    out = str(tmp_path / 'o.kicad_pcb'); assert nudge.trim(p, out)['trimmed'] == 2 and sorted((t.GetNetname(), t.IsLocked()) for t in pcbnew.LoadBoard(out).GetTracks()) == [('A', False), ('B', True)]
+
+
+def test_the_pads_of_a_piece_come_in_the_boards_order(tmp_path):
+    # C1.2 to C6.2 are one piece of G, R1.1 the other: the same board always gives the same plan
+    xs = [4 + 4 * i for i in range(6)]; p = write(tmp_path, *[part('C%d' % i, x, 15, '1 "A"', '2 "G"') for i, x in enumerate(xs)], *[seg(x + .6, 15, x + .6, 18, 2) for x in xs], seg(xs[0] + .6, 18, xs[-1] + .6, 18, 2), part('R1', 36, 25, '2 "G"', '3 "B"'))
+    b = pcbnew.LoadBoard(p); order = [q.m_Uuid.AsString() for q in b.GetPads()]; ends = [e for e in nudge.open_ends(b) if e[0] == 'G']; assert len(ends) == 1 and len(ends[0][2]) == 6
+    got = [order.index(q.m_Uuid.AsString()) for q in ends[0][2]]; assert got == sorted(got)
+
+
 def test_where_two_lines_cross():
     assert nudge.crossing((0, 0, 10, 10), (0, 10, 10, 0)) == (5, 5) and nudge.crossing((0, 0, 4, 4), (0, 10, 10, 0)) is None and nudge.crossing((0, 0, 1, 0), (0, 1, 1, 1)) is None
