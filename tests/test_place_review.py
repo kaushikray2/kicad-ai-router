@@ -172,7 +172,11 @@ def test_teardrops_go_with_the_tracks_and_other_zones_stay():
 def test_an_unrouted_result_does_not_carry_the_old_fill(placed, monkeypatch):
     b, run = placed; pour = '(zone (net "GND") (layer "F.Cu") (fill yes) (polygon (pts (xy 0 0) (xy 9 0) (xy 9 9))) (filled_polygon (layer "F.Cu") (pts (xy 0 0) (xy 9 0) (xy 9 9))) (filled_polygon (layer "F.Cu") (island) (pts (xy 1 0) (xy 9 0) (xy 9 9))))'
     b.write_text(FULL.rstrip()[:-1] + pour + '\n)\n', encoding='utf-8'); r = run(seeds=(1,)); t = open(r['placed'], encoding='utf-8').read(); assert 'filled_polygon' not in t and '(polygon' in t and len(kicad_text.Board(t).spans('zone')) == 1
-    monkeypatch.setattr(flow, 'route_fully', full_route({1: 0})); assert open(run(seeds=(1,), full=1)['placed'], encoding='utf-8').read().count('filled_polygon') == 2
+    seen = []; route = full_route({1: 0}); fill = '(filled_polygon (layer "F.Cu") (pts (xy 0 0) (xy 9 0) (xy 9 9)))'
+    def full(board, *a):                                          # nor does what is routed; the fill of the routed board stays
+        t = open(board, encoding='utf-8').read(); seen.append(t); got = route(board, *a); open(got['routed'], 'w', encoding='utf-8').write(t.replace('(fill yes)', '(fill yes) ' + fill)); return got
+    monkeypatch.setattr(flow, 'route_fully', full); r = run(seeds=(1,), full=1); assert 'filled_polygon' not in seen[0]
+    assert open(r['placed'], encoding='utf-8').read().count('filled_polygon') == 1 and 'filled_polygon' not in open(r['unrouted'], encoding='utf-8').read()
 
 
 def test_a_part_the_placer_never_moves_has_to_be_on_the_board(tmp_path, monkeypatch):

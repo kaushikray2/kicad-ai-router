@@ -149,7 +149,8 @@ def cancel(url, token, job_id):
         pass
 
 def download_sidecar(url, token, job_id, kind, dest):
-    # v1.8.2 (#17): best-effort fetch of result.kicad_pro/.dru.
+    # v1.8.2 (#17): best-effort fetch of result.kicad_pro/.dru, and
+    # of a placement's board without its tracks ('unrouted').
     try:
         data = _req(url, '/api/runs/%s/%s' % (job_id, kind), token, timeout=120)
     except Exception:

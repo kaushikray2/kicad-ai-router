@@ -142,8 +142,9 @@ class Review:
 
     def source(self):
         """(board to place from, parts that stay).  Again means: from the
-        latest result, so the kept parts stay where they are now."""
-        return (self.last['placed'] if self.last else self.path), sorted(self.keep)
+        latest result, so the kept parts stay where they are now, but without
+        its tracks and the areas they were routed round."""
+        return ((self.last.get('unrouted') or self.last['placed']) if self.last else self.path), sorted(self.keep)
 
     def check(self, cfg):
         """The parts check on the user's own board, where the schematic is.
@@ -157,9 +158,10 @@ class Review:
 
     def unsized(self):
         """The footprints whose size only the user can tell, and has not been
-        asked for yet (`asked`)."""
-        rows, _own = precheck.sized(self.checked, self.sizes); b = kicad_text.Board(self.before)
-        return [g for g in precheck.unsized(b, rows, precheck.datasheets(self.path, b)) if not set(g['refs']) <= self.asked] if any(r['kind'] in precheck.UNSIZED for r in rows) else []
+        asked for yet (`asked`), or that stand in the way now: a part that
+        stayed needed no size, and does once it is let go."""
+        rows, _own = precheck.sized(self.checked, self.sizes); b = kicad_text.Board(self.before); need = {q for r in rows if r['kind'] == 'no_size' for q in r['refs']} - set(self.leave)
+        return [g for g in precheck.unsized(b, rows, precheck.datasheets(self.path, b)) if not set(g['refs']) <= self.asked or need & set(g['refs'])] if any(r['kind'] in precheck.UNSIZED for r in rows) else []
 
     def settle(self):
         """The user's yes: repair what can be repaired, place the rest without
@@ -193,8 +195,11 @@ class Review:
         return min(hit)[1] if hit else None
 
     def _beside(self, dest, text):
+        """The board with its project and rules: the result's own, which the
+        tracks were routed by."""
         with open(dest, 'w', encoding='utf-8', newline='') as f: f.write(text)
-        for s, ext in zip(naming.sidecar_paths(self.path), ('.kicad_pro', '.kicad_dru')):
+        for own, ext in zip(naming.sidecar_paths(self.path), ('.kicad_pro', '.kicad_dru')):
+            s = os.path.splitext(self.last['placed'])[0] + ext; s = s if os.path.isfile(s) else own
             if s: shutil.copyfile(s, os.path.splitext(dest)[0] + ext)
         return dest
 

@@ -77,7 +77,7 @@ concepts; spawn_kwargs() returns {} and kill_registered() is a
 no-op there. The backend runner is Linux-only (the container);
 the desktop paths that share these spawn sites are unaffected.
 """
-import json, os, sys, time
+import contextlib, json, os, signal, subprocess, sys, threading, time
 
 REGISTRY_ENV = 'AIR_CHILD_REGISTRY'
 
@@ -246,3 +246,67 @@ def kill_registered(grace_s=5.0, poll_s=0.05, path=None):
         except Exception:
             pass
     return targets
+
+
+# ------------------------------------------ the user stops a placement
+_here = threading.local()
+
+
+class Cancelled(BaseException):
+    """The user stopped the work.  Not an Exception: AUTO goes on after most
+    errors, and after this one it must not."""
+
+
+@contextlib.contextmanager
+def stopping(cancelled):
+    """Within it, run() of this thread asks `cancelled` while it waits."""
+    old = getattr(_here, 'ask', None); _here.ask = cancelled
+    try: yield
+    finally: _here.ask = old
+
+
+def stoppable(): return getattr(_here, 'ask', None) is not None
+
+
+def check():
+    """Raises Cancelled when the user has stopped the work."""
+    ask = getattr(_here, 'ask', None)
+    if ask and ask(): raise Cancelled('stopped')
+
+
+def _descendants(pid):
+    """The processes a program has started, and theirs (not on Windows)."""
+    try: rows = [l.split() for l in subprocess.run(['ps', '-A', '-o', 'pid=,ppid='], capture_output=True, encoding='ascii', errors='replace', timeout=10).stdout.splitlines()]
+    except (OSError, subprocess.SubprocessError): return []
+    kids = {}; out = []; todo = [pid]
+    for r in rows:
+        if len(r) == 2 and r[0].isdigit() and r[1].isdigit(): kids.setdefault(int(r[1]), []).append(int(r[0]))
+    while todo:
+        new = [k for k in kids.get(todo.pop(), []) if k not in out]; out += new; todo += new
+    return out
+
+
+def _end(p):
+    """End a program and what it has started: a worker runs routers itself."""
+    if os.name == 'nt':
+        try: subprocess.run(['taskkill', '/F', '/T', '/PID', str(p.pid)], capture_output=True, timeout=30)
+        except (OSError, subprocess.SubprocessError): pass
+    else:
+        for k in _descendants(p.pid):
+            try: os.kill(k, signal.SIGKILL)
+            except OSError: pass
+    if p.poll() is None: p.kill()
+
+
+def run(cmd, timeout=None, capture_output=False, **kw):
+    """subprocess.run, but ended within a moment of the user's stop."""
+    if capture_output: kw.update(stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    end = None if timeout is None else time.monotonic() + timeout; p = subprocess.Popen(cmd, **kw)
+    try:
+        while True:
+            try: out, err = p.communicate(timeout=.3 if end is None else min(.3, max(.01, end - time.monotonic()))); return subprocess.CompletedProcess(cmd, p.returncode, out, err)
+            except subprocess.TimeoutExpired:
+                check()
+                if end is not None and time.monotonic() >= end: raise subprocess.TimeoutExpired(cmd, timeout)
+    finally:
+        if p.poll() is None: _end(p); p.communicate()

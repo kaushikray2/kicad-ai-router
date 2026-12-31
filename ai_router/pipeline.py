@@ -31,6 +31,12 @@ RACE_LEG = os.path.join(HERE, 'race_leg.py')  # Phase 2E (#66): one portfolio le
 
 ENGINE_NOT_SET = 'TraceMaker is not configured. Set the path to its program (tracemaker_path), or run on a backend.'
 
+def _run(cmd, **kw):
+    # AUTO inside a placement (place/flow.py): the program that is running
+    # ends when the user stops it.  Every other run: subprocess.run.
+    return child_registry.run(cmd, **kw) if child_registry.stoppable() else subprocess.run(cmd, **kw)
+
+
 class PipelineError(Exception):
     pass
 
@@ -1046,7 +1052,7 @@ class Pipeline:
         cmdline = [py, WORKER, cmd] + list(args) + ['--result', result_path]
         _oom_base = oom_probe.oom_kill_count()  # (#311): baseline for the SIGKILL naming below
         try:
-            p = subprocess.run(cmdline, capture_output=True, encoding='utf-8', errors='replace', timeout=timeout, env=kicad_tools.child_env(), **child_registry.spawn_kwargs())  # v1.10.1 (#55): per-command -- engine commands pass 3900 so the worker outlives the engines' own 2400/3600 s timeouts
+            p = _run(cmdline, capture_output=True, encoding='utf-8', errors='replace', timeout=timeout, env=kicad_tools.child_env(), **child_registry.spawn_kwargs())  # v1.10.1 (#55): per-command -- engine commands pass 3900 so the worker outlives the engines' own 2400/3600 s timeouts
         except subprocess.TimeoutExpired:
             # #317: the worker's wall clock (1800 s default; the
             # engine-carrying commands pass 3900) decided this
@@ -2866,7 +2872,7 @@ class Pipeline:
         _t0 = time.time()
         try:
             with open(log_path, 'w') as lf:
-                p = subprocess.run(cmdline, stdout=lf, stderr=subprocess.STDOUT, timeout=_timeout, **child_registry.spawn_kwargs())
+                p = _run(cmdline, stdout=lf, stderr=subprocess.STDOUT, timeout=_timeout, **child_registry.spawn_kwargs())
             self._engine_restore(view, outp, [os.path.join(self.workdir, '%s%d.json' % (x, self.pass_no)) for x in ('route', 'stuck')], [log_path])
         except subprocess.TimeoutExpired:
             # #317: our own wall clock, not the engine, ended
@@ -3416,7 +3422,7 @@ class Pipeline:
                     pending.clear()
                     break
                 if not progressed:
-                    time.sleep(0.2)
+                    child_registry.check(); time.sleep(0.2)
         finally:
             for h in handles:
                 if h['proc'].poll() is None:
@@ -3562,7 +3568,7 @@ class Pipeline:
         _t0 = time.time()
         try:
             with open(log_path, 'w') as lf:
-                _rc = subprocess.run(cmdline, stdout=lf, stderr=subprocess.STDOUT, timeout=_vtimeout, **child_registry.spawn_kwargs()).returncode
+                _rc = _run(cmdline, stdout=lf, stderr=subprocess.STDOUT, timeout=_vtimeout, **child_registry.spawn_kwargs()).returncode
             self._engine_restore(view, outp, [outp + '.route.json'], [log_path])
         except subprocess.TimeoutExpired:
             # #317: our own wall clock ended this variant leg --
@@ -3648,7 +3654,7 @@ class Pipeline:
         _oom_base = oom_probe.oom_kill_count()  # (#311): baseline for the SIGKILL naming in the text path below
         jp = os.path.join(self.workdir, 'gate-%03d.drc.json' % seq)
         try:
-            p = subprocess.run([kicad_tools.kicad_cli(self.cfg.get('kicad_cli')), 'pcb', 'drc', '--refill-zones',
+            p = _run([kicad_tools.kicad_cli(self.cfg.get('kicad_cli')), 'pcb', 'drc', '--refill-zones',
                                 '--format', 'json', '--output', jp, board], capture_output=True, encoding='utf-8', errors='replace', timeout=900, **child_registry.spawn_kwargs())
             if p.returncode == 0 and os.path.exists(jp):
                 doc = json.load(open(jp, encoding='utf-8', errors='replace'))
@@ -3674,7 +3680,7 @@ class Pipeline:
             pass
         tp = os.path.join(self.workdir, 'gate-%03d.drc.txt' % seq)
         try:
-            p = subprocess.run([kicad_tools.kicad_cli(self.cfg.get('kicad_cli')), 'pcb', 'drc', '--refill-zones',
+            p = _run([kicad_tools.kicad_cli(self.cfg.get('kicad_cli')), 'pcb', 'drc', '--refill-zones',
                                 '--output', tp, board], capture_output=True, encoding='utf-8', errors='replace', timeout=900, **child_registry.spawn_kwargs())
         except subprocess.TimeoutExpired:
             self._mark_nondeterministic('gate_drc_timeout')  # #317
@@ -4045,7 +4051,7 @@ class Pipeline:
         self._gseq += 1
         jp = os.path.join(self.workdir, 'fix-%03d.drc.json' % self._gseq)
         try:
-            p = subprocess.run([kicad_tools.kicad_cli(self.cfg.get('kicad_cli')), 'pcb', 'drc', '--refill-zones',
+            p = _run([kicad_tools.kicad_cli(self.cfg.get('kicad_cli')), 'pcb', 'drc', '--refill-zones',
                                 '--format', 'json', '--output', jp, board], capture_output=True, encoding='utf-8', errors='replace', timeout=900, **child_registry.spawn_kwargs())
         except subprocess.TimeoutExpired:
             self._mark_nondeterministic('gate_drc_timeout')  # #317
@@ -4237,7 +4243,7 @@ class Pipeline:
         _t0 = time.time()
         try:
             with open(log_path, 'w') as lf:
-                _rc = subprocess.run(cmdline, stdout=lf, stderr=subprocess.STDOUT, timeout=engine_run.scaled_timeout(1900, self.cfg.get('work', 40000000)), **child_registry.spawn_kwargs()).returncode  # v1.12.2 (#176)
+                _rc = _run(cmdline, stdout=lf, stderr=subprocess.STDOUT, timeout=engine_run.scaled_timeout(1900, self.cfg.get('work', 40000000)), **child_registry.spawn_kwargs()).returncode  # v1.12.2 (#176)
             self._engine_restore(view, outp, [os.path.join(self.workdir, '%s-rw-%d.json' % (x, self._oseq)) for x in ('route', 'stuck')], [log_path])
         except subprocess.TimeoutExpired as e:
             # #317: the reroute's own wall clock decided this
@@ -4346,7 +4352,7 @@ class Pipeline:
         _oom_base = oom_probe.oom_kill_count(); _t0 = time.time(); rj = {}
         try:
             with open(log_path, 'w') as lf:
-                rc = subprocess.run(cmdline, stdout=lf, stderr=subprocess.STDOUT, timeout=ENGINE_REPAIR_S + 900, **child_registry.spawn_kwargs()).returncode
+                rc = _run(cmdline, stdout=lf, stderr=subprocess.STDOUT, timeout=ENGINE_REPAIR_S + 900, **child_registry.spawn_kwargs()).returncode
             self._engine_restore(view, outp, [jp, sp], [log_path])
         except Exception as e:
             if isinstance(e, subprocess.TimeoutExpired): self._mark_nondeterministic(step + '_timeout')
@@ -4474,7 +4480,7 @@ class Pipeline:
             if only: cmdline += ['--net', view.names.get(only, only) if view else only]
             try:
                 with open(log_path, 'w') as lf:
-                    rc = subprocess.run(cmdline, stdout=lf, stderr=subprocess.STDOUT, timeout=CLOSE_S, **child_registry.spawn_kwargs()).returncode
+                    rc = _run(cmdline, stdout=lf, stderr=subprocess.STDOUT, timeout=CLOSE_S, **child_registry.spawn_kwargs()).returncode
                 self._engine_restore(view, outp, [jp], [log_path])
                 cj = json.load(open(jp, encoding='utf-8', errors='replace'))
                 if rc or not os.path.exists(outp): raise RuntimeError('the engine ended with code %s' % rc)

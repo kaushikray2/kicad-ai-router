@@ -31,8 +31,9 @@ import json
 import math
 import os
 import re
+import shutil
 
-from .. import engine_run, kicad_text, kicad_tools, library_rules, pipeline, placement_audit
+from .. import engine_run, intent as intent_file, kicad_text, kicad_tools, library_rules, pipeline, placement_audit
 from . import child, cluster
 
 FAULT_KINDS = frozenset(('courtyards_overlap', 'pth_inside_courtyard', 'npth_inside_courtyard', 'copper_edge_clearance', 'clearance', 'shorting_items', 'solder_mask_bridge', 'hole_clearance', 'hole_to_hole', 'items_not_allowed'))
@@ -276,34 +277,72 @@ def rule_findings(b, facts, lib, movable=None):
     return out
 
 
-def probe(board, out, cfg, time_s=600, threads=8):
-    """Routes a copy of the placed board exactly as AUTO's main leg does;
-    judge() counts what stays open."""
+def closed_layers(b, cfg):
+    """(the layers AUTO keeps free of tracks in its first run on this board,
+    its --layer-cost), as orchestrator.run_auto and Pipeline._effective_policy
+    settle them."""
+    cfg = cfg or {}; names = {k.strip().lower(): c for c, u in b.copper for k in (u, c)}; raw = [x.strip() for x in str(cfg.get('no_tracks_on', 'In1.Cu')).split(',') if x.strip()]
+    price, _bad = pipeline.parse_layer_cost(cfg.get('layer_cost', ''))
+    if not price and cfg.get('layer_law_policy', 'auto') == 'auto' and {names.get(x.lower(), x) for x in raw or ['In1.Cu']} == {'In1.Cu'} and len(b.copper) >= 4 and _poured(b, 'In2.Cu', names): raw = ['In1.Cu', 'In2.Cu']
+    cost = pipeline.resolve_cost_names(price or [], names)[0]; paid = {n for n, _f in cost}
+    return [n for n in pipeline.resolve_ban_names(raw, names)[0] if n not in paid], pipeline.format_layer_cost(cost)
+
+
+def _poured(b, layer, names):
+    """Whether a net has a copper area on this layer."""
+    for a, _z in b.spans('zone'):
+        t = kicad_text.parse(b.text, a)[0]
+        if kicad_text.get(t, 'keepout') or not (kicad_text._val(t, 'net_name') or b._net(t)): continue
+        on = (kicad_text.get(t, 'layers') or kicad_text.get(t, 'layer') or [])[1:]
+        if '*.Cu' in on or any(names.get(str(x).lower()) == layer for x in on): return True
+    return False
+
+
+def _intent_copy(board, cfg, intent, closed):
+    """AUTO's own working copy of a placed board, with what the design intent
+    adds before anything is routed: areas, net classes, rules.  A Pipeline."""
+    d = os.path.join(os.path.dirname(board), 'probe-in'); shutil.rmtree(d, ignore_errors=True); os.makedirs(d); b = os.path.join(d, 'board.kicad_pcb'); shutil.copyfile(board, b)
+    for e in ('.kicad_pro', '.kicad_dru'):
+        s = os.path.splitext(board)[0] + e
+        if os.path.isfile(s): shutil.copyfile(s, os.path.splitext(b)[0] + e)
+    intent_file.save(os.path.splitext(b)[0] + intent_file.SUFFIX, intent)
+    return pipeline.Pipeline(dict(cfg, mode='auto', strip_existing=True, route_open_only=False, no_tracks_on=','.join(closed)), b, lambda m: None)
+
+
+def probe(board, out, cfg, time_s=600, threads=8, intent=None):
+    """Routes a copy of the placed board as AUTO's main leg does in its first
+    run, with the same layers closed and the design intent in force; judge()
+    counts what stays open."""
     exe = (cfg or {}).get('tracemaker_path')
     if not exe or not os.path.isfile(exe): raise RuntimeError('no router engine to test the placement with')
     rep = out + '.json'
     for f in (out, rep):
         if os.path.exists(f): os.remove(f)
-    p = child.run([exe, 'route', board, '-o', out, '--relax', '--json', rep] + engine_run.VARIANT_FLAGS + engine_run.route_flags(dict(cfg, engine_memory=False), cfg.get('work', 40000000), time_s, relax=True) + ['--threads', str(threads)], time_s * 2 + 600)
+    with open(board, encoding='utf-8') as f: closed, cost = closed_layers(kicad_text.Board(f.read()), cfg)
+    src, view, pipe = board, None, _intent_copy(board, cfg, intent, closed) if intent else None
+    if pipe: src, view = pipe._engine_view(pipe.base, out)
+    more = (['--no-tracks-on', ','.join(closed)] if closed else []) + (['--layer-cost', cost] if cost else [])
+    p = child.run([exe, 'route', src, '-o', out, '--relax', '--json', rep] + engine_run.VARIANT_FLAGS + more + engine_run.route_flags(dict(cfg, engine_memory=False), cfg.get('work', 40000000), time_s, relax=True) + ['--threads', str(threads)], time_s * 2 + 600)
     if not os.path.isfile(out): raise RuntimeError('the test route stopped with code %s: %s' % (p.returncode, (p.stderr or p.stdout or '').strip()[-300:]))
+    if pipe: pipe._engine_restore(view, out, [rep], [])
+    for e in ('.kicad_pro', '.kicad_dru'):                # the rules it was routed by
+        s = os.path.splitext(pipe.base if pipe else board)[0] + e
+        if os.path.isfile(s): shutil.copyfile(s, os.path.splitext(out)[0] + e)
     with open(out, encoding='utf-8') as f: b = kicad_text.Board(f.read())
     return {'vias': len(b.vias), 'length_mm': round(sum(math.hypot(x2 - x1, y2 - y1) for segs in b.tracks().values() for _l, x1, y1, x2, y2, _w in segs), 1)}
 
 
-def judge(board, spec, work, cfg, movable=None, route=True, time_s=600, threads=8, lib=None):
+def judge(board, spec, work, cfg, movable=None, route=True, time_s=600, threads=8, lib=None, intent=None):
     """All judges on one placed board: {key, faults, findings, open, ...}.
-    `lib`: the library rules of its footprints, from library()."""
+    `lib`: the library rules of its footprints, from library(); `intent`: the
+    design intent the test route has to keep."""
     cli = (cfg or {}).get('kicad_cli'); r = {'board': board}
     with open(board, encoding='utf-8') as f: text = f.read()
-    b = kicad_text.Board(text); j = drc(board, os.path.join(work, 'placed.drc.json'), cli); r['faults'] = off_board(b, movable) + bodies(b, movable) + faults(j, movable, owners(b)); r['own_copper'] = sum(v.get('type') in pipeline.COPPER_CLASSES for v in j.get('violations') or []); r['findings'] = findings(b, spec, movable) + shut_in(b, movable)
+    b = kicad_text.Board(text); j = drc(board, os.path.join(work, 'placed.drc.json'), cli); r['faults'] = off_board(b, movable) + bodies(b, movable) + faults(j, movable, owners(b)); r['own_copper'] = sum(v.get('type') in pipeline.COPPER_CLASSES and not v.get('excluded') for v in j.get('violations') or []); r['findings'] = findings(b, spec, movable) + shut_in(b, movable)
     if any(f['rules'] or f['keepouts'] for f in b.footprints) or any(v and (v.get('properties') or v.get('zones')) for v in (lib or {}).values()): r['findings'] += rule_findings(b, audit_facts(board, work), lib or {}, movable)
     r['open'], r['vias'], r['length_mm'] = None, None, None
     if route:
-        o = os.path.join(work, 'probe.kicad_pcb'); r.update(probe(board, o, cfg, time_s, threads))
-        for ext in ('.kicad_pro', '.kicad_dru'):
-            s = os.path.splitext(board)[0] + ext
-            if os.path.isfile(s):
-                with open(s, 'rb') as f, open(os.path.splitext(o)[0] + ext, 'wb') as g: g.write(f.read())
+        o = os.path.join(work, 'probe.kicad_pcb'); r.update(probe(board, o, cfg, time_s, threads, intent))
         j = drc(o, os.path.join(work, 'probe.drc.json'), cli); r['open'] = len(j.get('unconnected_items') or [])
         if r['open'] and os.path.isfile(o + '.json'):
             with open(o + '.json', encoding='utf-8', errors='replace') as f: r['findings'] += walled(b, json.load(f), movable)

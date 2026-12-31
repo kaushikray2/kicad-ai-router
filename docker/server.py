@@ -455,11 +455,13 @@ def tm_flag_support(cfg):
 def tm_can_place(cfg):
     # Phase 3: the release tarballs up to phase-4-end hold the router
     # only; a job would fail after it had waited its turn.
-    exe = os.path.join(os.path.dirname(tm_exe(cfg.get('tracemaker', {}).get('selected_version', ''))), 'tracemaker-place')
+    ver = cfg.get('tracemaker', {}).get('selected_version', ''); have = tm_versions()
+    if not ver and len(have) == 1: ver = have[0]          # as run_job.py picks it
+    exe = os.path.join(os.path.dirname(tm_exe(ver)), 'tracemaker-place')
     try:
         st = os.stat(exe); key = (st.st_mtime_ns, st.st_size); hit = _TM_FLAG_CACHE.get(exe)
         if hit and hit[:2] == key: return hit[2]
-        ok = '--constraints' in subprocess.run([exe, '--help'], capture_output=True, text=True, timeout=30).stdout
+        p = subprocess.run([exe, '--help'], capture_output=True, text=True, timeout=30); ok = '--constraints' in (p.stdout or '') + (p.stderr or '')
     except Exception:
         return False
     _TM_FLAG_CACHE[exe] = (*key, ok)
@@ -484,7 +486,8 @@ def tm_install_from_archive(archive_path, sha, expected=None):
             if 'tracemaker' in files and os.path.basename(dirpath) == 'bin':
                 exe = os.path.join(dirpath, 'tracemaker'); break
         if not exe: raise RuntimeError('archive contains no bin/tracemaker')
-        os.chmod(exe, 0o755)
+        os.chmod(exe, 0o755); placer = exe + '-place'
+        if os.path.isfile(placer): os.chmod(placer, 0o755)      # a zip keeps no modes
         version = tm_smoke(exe)
         # v1.10.1 (#44): the binary must agree with the layout version
         # that the pre-install TOFU check used -- before, the version
@@ -1070,7 +1073,7 @@ ROUTE_ROLES = [
     ('GET', re.compile(r'^/api/runs$'), 'viewer'),
     ('POST', re.compile(r'^/api/runs$'), 'operator'),
     ('POST', re.compile(r'^/api/place$'), 'operator'),
-    ('GET', re.compile(r'^/api/runs/[^/]+(/result(\.pro|\.dru)?|/place)?$'), 'viewer'),
+    ('GET', re.compile(r'^/api/runs/[^/]+(/result(\.pro|\.dru)?|/place|/unrouted)?$'), 'viewer'),
     ('POST', re.compile(r'^/api/runs/[^/]+/cancel$'), 'operator'),
     ('GET', re.compile(r'^/api/runs/[^/]+/log$'), 'viewer'),
     ('GET', re.compile(r'^/api/runs/[^/]+/preview\.svg$'), 'viewer'),
@@ -1603,6 +1606,10 @@ class Handler(BaseHTTPRequestHandler):
                     rp = os.path.join(job_dir(jid), 'place.json')
                     if not os.path.exists(rp): self._send(404, {'error': 'no placement report'}); return
                     self._send(200, open(rp, 'rb').read()); return
+                if len(parts) > 4 and parts[4] == 'unrouted':
+                    rp = os.path.join(job_dir(jid), 'unrouted.kicad_pcb')     # a placement without its tracks
+                    if not os.path.exists(rp): self._send(404, {'error': 'no board without tracks'}); return
+                    self._send(200, open(rp, 'rb').read(), 'application/octet-stream'); return
                 if len(parts) > 4 and parts[4] in ('result.pro', 'result.dru'):
                     rp = os.path.join(job_dir(jid), 'result.kicad_pro' if parts[4] == 'result.pro' else 'result.kicad_dru')
                     if not os.path.exists(rp): self._send(404, {'error': 'no result sidecar'}); return
@@ -1613,7 +1620,7 @@ class Handler(BaseHTTPRequestHandler):
                 if os.path.isfile(_root_led):
                     try: out['ledger'] = json.load(open(_root_led))
                     except Exception: pass
-                else:
+                elif rec.get('kind') != 'place':         # a placement has one for every try it routed; run_place names the right one
                     ledgers = [os.path.join(dp, f) for dp, _dn, fn in os.walk(led) for f in fn if f == 'ledger.json']
                     if ledgers:
                         try: out['ledger'] = json.load(open(sorted(ledgers)[-1]))

@@ -104,8 +104,10 @@ def _shut(b):
 
 
 def _shut_in(pads, shut):
-    """Whether a pad would lie where nothing can connect it."""
-    return any(p.GetNetCode() > 0 and o.Contains(p.GetPosition()) and all(l.Contains(k) for k in (pcbnew.F_Cu, pcbnew.B_Cu) if p.IsOnLayer(k)) for o, l, _pour in shut for p in pads)
+    """Whether a pad would lie where nothing can connect it: a pin through
+    the board can still be reached on an inner layer that is not closed."""
+    cu = [k for k in pcbnew.LSET.AllCuMask(pads[0].GetBoard().GetCopperLayerCount()).Seq()] if pads and shut else []
+    return any(p.GetNetCode() > 0 and o.Contains(p.GetPosition()) and all(l.Contains(k) for k in cu if p.IsOnLayer(k)) for o, l, _pour in shut for p in pads)
 
 
 def _shift(fp, dx, dy, rot):

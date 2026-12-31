@@ -35,7 +35,7 @@ import subprocess
 import tempfile
 
 from .. import kicad_text, kicad_tools, naming
-from . import cluster, gate
+from . import child, cluster, gate
 
 MARGIN = 0.25          # mm of courtyard round body and pads (IPC-7351, KiCad's own libraries)
 KICAD = {              # KiCad's checks that make a part unfit: (what is wrong, what to do in KiCad)
@@ -52,7 +52,10 @@ class NotReady(RuntimeError):
     def __init__(self, rows): self.rows = rows; super().__init__('not placed, the parts are not ready: ' + '; '.join(r['text'] for r in rows[:6]) + (' and %d more' % (len(rows) - 6) if len(rows) > 6 else ''))
 
 
-def name(f): return f['ref'] or '(no name)'
+def name(f):
+    """What a part is called here.  Parts without a name are told apart by the
+    end of their id, which stays the same when they move."""
+    return f['ref'] or '(no name, id %s)' % f['uuid'][-8:] if f['ref'] or f['uuid'] else '(no name, at %g %g)' % (f['x'], f['y'])
 
 
 def some(refs, n=4): return ', '.join(refs[:n]) + (' and %d more' % (len(refs) - n) if len(refs) > n else '')
@@ -191,7 +194,7 @@ def _land_patterns(path, engine, refs):
     """The engine's comparison with the user's own library of datasheet
     land patterns: [(part, what differs)]."""
     with tempfile.TemporaryDirectory() as t:
-        out = os.path.join(t, 'fp.json'); p = subprocess.run([engine, 'footprint-check', path, '--refs', refs, '--json', out], capture_output=True, encoding='utf-8', errors='replace', timeout=180)
+        out = os.path.join(t, 'fp.json'); p = child.run([engine, 'footprint-check', path, '--refs', refs, '--json', out], 180)
         if not os.path.isfile(out): raise RuntimeError((p.stderr or p.stdout or 'no report').strip()[-200:])
         with open(out, encoding='utf-8') as f: j = json.load(f)
     return [(f.get('ref'), next((i.get('message') for i in f.get('issues') or [] if i.get('message')), 'its pads differ')) for f in j.get('footprints') or [] if f.get('status') == 'mismatch']
@@ -210,7 +213,7 @@ def _kicad(path, cli):
 def _erc(path, cli):
     with tempfile.TemporaryDirectory() as t:
         out = os.path.join(t, 'erc.json')
-        subprocess.run([kicad_tools.kicad_cli(cli), 'sch', 'erc', '--format', 'json', '--severity-error', '-o', out, naming.project_sidecar_path(path, '.kicad_sch')], capture_output=True, timeout=300)
+        child.run([kicad_tools.kicad_cli(cli), 'sch', 'erc', '--format', 'json', '--severity-error', '-o', out, naming.project_sidecar_path(path, '.kicad_sch')], 300)
         with open(out, encoding='utf-8') as f: return [v for s in json.load(f).get('sheets') or [] for v in s.get('violations') or []]
 
 

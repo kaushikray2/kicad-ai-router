@@ -63,7 +63,8 @@ def strip_copper(text):
 
 def unfill(text):
     """The board with its zones not filled: the copper in the file was poured
-    round the old places of the pads.  KiCad and AUTO fill zones anew."""
+    round the old places of the pads, and the router goes round it.  KiCad and
+    AUTO fill zones anew."""
     return kicad_text.replace_spans(text, [kicad_text.drop_span(text, u, v) for a, z in kicad_text.Board(text).spans('zone') for k, u, v in kicad_text.children(text, a, z) if k == 'filled_polygon'])
 
 
@@ -189,7 +190,19 @@ def route_fully(board, cfg, until=None, log=print):
     if until: c['deadline_epoch'] = until
     r = orchestrator.run_auto(c, pipeline.Pipeline(c, b, log), log); g = r.get('gate') or {}
     if g.get('unconnected_total') is None: raise RuntimeError('the full route came to no result')
-    return {'full_open': g['unconnected_total'], 'full_copper': g.get('copper_violations'), 'routed': r['final_board'], 'law': r.get('no_tracks_on')}
+    return {'full_open': g['unconnected_total'], 'full_copper': g.get('copper_violations'), 'routed': r['final_board'], 'law': r.get('no_tracks_on'), 'ledgers': [_ledger(r['final_board'])], **_before(r['final_board'])}
+
+
+def _ledger(routed): return os.path.join(os.path.dirname(routed), 'ledger.json')
+
+
+def _before(routed):
+    """{'own_copper'}: the copper faults AUTO itself counted before it routed,
+    by the same rules as those after."""
+    try:
+        with open(_ledger(routed), encoding='utf-8', errors='replace') as f: g = next(e['data'] for e in json.load(f) if e.get('step') == 'gate')
+        return {'own_copper': g['copper_violations']} if os.path.basename(g['board']) == 'base.kicad_pcb' and g.get('copper_violations') is not None else {}
+    except (OSError, ValueError, KeyError, TypeError, StopIteration): return {}
 
 
 def nudge(r, cfg, until=None, log=print):
@@ -205,7 +218,7 @@ def nudge(r, cfg, until=None, log=print):
     p = pipeline.Pipeline(c, _full_board(r['board']), log); n = p.nudge_final(r['routed'], r['movable'])
     if not n['moves'] or n['open'] is None or n['open'] >= r['full_open']: return {}
     b = os.path.join(os.path.dirname(r['board']), 'nudged.kicad_pcb'); p.move_parts(r['board'], b, n['moves']); _sidecars(r['board'], b)
-    return {'full_open': n['open'], 'full_copper': n['copper'], 'routed': n['routed'], 'nudged': n['moves'], 'board': b}
+    return {'full_open': n['open'], 'full_copper': n['copper'], 'routed': n['routed'], 'nudged': n['moves'], 'board': b, 'ledgers': (r.get('ledgers') or []) + [_ledger(n['routed'])]}
 
 
 def _give_intent(board, intent):
@@ -243,7 +256,10 @@ def _place(board_path, intent, cfg, work, seeds=range(1, TRIES + 1), keep=(), sc
     it ({ref: (width, height) or (width, height, x, y)}, see
     precheck.courtyard); with any other, precheck.NotReady is raised.
     `origin`: the user's own board where `board_path` is an earlier result;
-    the project's footprint libraries are beside it."""
+    the project's footprint libraries are beside it.
+    The result: `placed`, with its tracks where it was fully routed, and
+    `unrouted`, the same placement without anything routing added, which the
+    next round starts from."""
     t0 = time.time(); os.makedirs(work, exist_ok=True); end = (cfg or {}).get('deadline_epoch'); hit = []
     def over(): return bool(end and time.time() >= end and (hit or hit.append(1) or True))
     with open(board_path, encoding='utf-8', newline='') as f: text = f.read()
@@ -258,7 +274,7 @@ def _place(board_path, intent, cfg, work, seeds=range(1, TRIES + 1), keep=(), sc
     have = {a['ref'] for a in spec['anchors']}; spec['anchors'] += [{'ref': r, 'why': 'kept by you'} for r in sorted(set(keep) - have)]
     spec['rooms'] += edge_rooms(parts.b, {r: f for r, f in rules.items() if r in parts.parts}, {r for m in spec['rooms'] for r in m['refs']} | {a['ref'] for a in spec['anchors']} | {r for r, f in parts.parts.items() if f['locked']})
     spec['rooms'] = join_rooms(spec['rooms'], panel_rooms(parts, {a['ref'] for a in spec['anchors']} | {r for r, f in parts.parts.items() if f['locked']}))
-    bare, gone = strip_copper(text); src = os.path.join(work, 'input.kicad_pcb'); _write(src, bare)
+    bare, gone = strip_copper(text); bare = unfill(bare); src = os.path.join(work, 'input.kicad_pcb'); _write(src, bare)
     side = [(s, e) for s, e in zip(naming.sidecar_paths(board_path), ('.kicad_pro', '.kicad_dru')) if s]
     for s, e in side: shutil.copyfile(s, os.path.join(work, 'input' + e))
     track, gap = solver.track_and_gap(board_path); cons = solver.constraint_file(spec, parts, track, gap)
@@ -266,7 +282,7 @@ def _place(board_path, intent, cfg, work, seeds=range(1, TRIES + 1), keep=(), sc
     log('placement: %d parts, %d ties, %d groups, %d parts stay' % (len(parts.parts), len(spec['ties']), len(spec['clusters']), len(spec['anchors'])))
     sides = solver.side_flags(engine, stay_on_side(spec, parts)) if both_sides else []; arrange = scratch and solver.can_arrange(engine)
     seeds = list(seeds); short = route and len(seeds) > finals; res = []; errors = []
-    def judged(out, d, mv, t): return gate.judge(out, spec, d, cfg, movable=mv or None, route=route, time_s=t, threads=threads, lib=lib)
+    def judged(out, d, mv, t): return gate.judge(out, spec, d, cfg, movable=mv or None, route=route, time_s=t, threads=threads, lib=lib, intent=intent)
     def said(s, r, how=''): log('try %d%s: %d placement faults, %s connections left open by the %stest route, %d wishes missed' % (s, ' again' if how else '', len(r['faults']), '-' if r['open'] is None else r['open'], how or ('short ' if short else ''), len(r['findings'])))
     for s in seeds:
         if cancelled() or res and over(): break
@@ -297,7 +313,8 @@ def _place(board_path, intent, cfg, work, seeds=range(1, TRIES + 1), keep=(), sc
         for r in ranked[:full]:
             if cancelled() or over() or (until and time.time() >= until): break
             t1 = time.time(); log('try %d: routing it fully' % r['seed'])
-            try: _give_intent(r['board'], intent); r.update(route_fully(r['board'], cfg, until, log))
+            try: _give_intent(r['board'], intent); r['bare_copper'] = r.get('own_copper') or 0; r.update(route_fully(r['board'], cfg, until, log))
+            except child.Cancelled: break
             except FAILED as e: errors.append('try %d, full route: %s' % (r['seed'], e)); log(errors[-1]); continue
             r['full_s'] = round(time.time() - t1); ways.append(r); log('try %d: %s connections open after the full route' % (r['seed'], r['full_open']))
             if r['full_open'] == 0: break
@@ -308,17 +325,20 @@ def _place(board_path, intent, cfg, work, seeds=range(1, TRIES + 1), keep=(), sc
             try:
                 n = nudge(r, cfg, stop, log)
                 if not n: continue
-                n.update({k: v for k, v in gate.judge(n['board'], spec, os.path.dirname(n['board']), cfg, movable=set(r['movable']) or None, route=False, lib=lib).items() if k in ('faults', 'findings', 'own_copper')}); n['findings'] += [f for f in r['findings'] if f['kind'] == 'walled' and not {m['ref'] for m in n['nudged']} & set(f['refs'])]; new = dict(r, **n)
+                j = gate.judge(n['board'], spec, os.path.dirname(n['board']), cfg, movable=set(r['movable']) or None, route=False, lib=lib); n.update(faults=j['faults'], findings=j['findings'], bare_copper=j['own_copper'], own_copper=max(0, (r.get('own_copper') or 0) + j['own_copper'] - r['bare_copper'])); n['findings'] += [f for f in r['findings'] if f['kind'] == 'walled' and not {m['ref'] for m in n['nudged']} & set(f['refs'])]; new = dict(r, **n)
                 if gate.routed([r, new])[0] is new: r.update(n); w = gate.routed(ways)[0]
                 else: log('try %d: the moves are not kept: they connect more but cost a rule or a placement fault' % r['seed'])
             except child.Cancelled: break
             except FAILED as e: errors.append('try %d, moving parts: %s' % (r['seed'], e)); log(errors[-1])
         if w.get('full_open'): over()                 # the limit may have cut the last step short
-    with open(w.get('routed') or w['board'], encoding='utf-8', newline='') as f: placed = precheck.hold(f.read(), held, on=False)
-    if not w.get('routed'): placed = unfill(placed)
-    final = os.path.join(work, 'placed.kicad_pcb'); _write(final, placed)
-    for s, e in side: shutil.copyfile(s, os.path.join(work, 'placed' + e))
-    out = {'version': 1, 'placed': final, 'seed': w['seed'], 'legal': w['legal'], 'faults': w['faults'], 'findings': w['findings'], 'open': w['open'], 'full_open': w.get('full_open'), 'full_copper': w.get('full_copper'), 'copper_added': None if w.get('full_copper') is None else max(0, w['full_copper'] - (w.get('own_copper') or 0)), 'routed': w.get('routed'), 'nudged': w.get('nudged') or [], 'vias': w['vias'], 'length_mm': w['length_mm'],
+    def finish(path, name, fill):
+        with open(path, encoding='utf-8', newline='') as f: t = precheck.hold(f.read(), held, on=False)
+        p = os.path.join(work, name + '.kicad_pcb'); _write(p, t if fill else unfill(t))
+        for s, e in side: shutil.copyfile(s, os.path.join(work, name + e))
+        return p, t
+    start, placed = finish(w['board'], 'unrouted', False); final, placed = finish(w.get('routed') or w['board'], 'placed', bool(w.get('routed')))
+    if w.get('routed'): _sidecars(w['routed'], final)         # with the net classes and rules the design intent added for the tracks
+    out = {'version': 1, 'placed': final, 'unrouted': start, 'seed': w['seed'], 'legal': w['legal'], 'faults': w['faults'], 'findings': w['findings'], 'open': w['open'], 'full_open': w.get('full_open'), 'full_copper': w.get('full_copper'), 'copper_added': None if w.get('full_copper') is None else max(0, w['full_copper'] - (w.get('own_copper') or 0)), 'routed': w.get('routed'), 'ledgers': w.get('ledgers') or [], 'nudged': w.get('nudged') or [], 'vias': w['vias'], 'length_mm': w['length_mm'],
            'moved': moved(positions(bare), positions(placed)), 'spec': spec, 'connectors': [r for r in w['movable'] if (parts.parts.get(r) or {}).get('cls') == 'conn' and not r.startswith('JP')], 'removed_copper': gone, 'both_sides': bool(both_sides), 'packed': w['packed'], 'stayed': w.get('stayed') or [], 'repaired': fixed, 'left_out': leave_out, 'part_notes': [r for r in checked if r['level'] == 'note'], 'errors': errors, 'deadline_hit': bool(hit), 'seconds': round(time.time() - t0, 1),
            'candidates': [{k: r[k] for k in ('seed', 'arrangement', 'legal', 'open', 'vias', 'length_mm', 'short_open', 'full_open', 'full_copper', 'full_s') if k in r} | {'faults': len(r['faults']), 'missed': len(r['findings'])} for r in res]}
     _write(os.path.join(work, 'result.json'), json.dumps(out, indent=1)); return out

@@ -202,10 +202,20 @@ def run_place(cfg, jd, options, write_status):
     first = options.get('seed', 1)
     r = flow.place(os.path.join(jd, 'input.kicad_pcb'), intent, cfg, os.path.join(jd, 'place'), seeds=range(first, first + options.get('tries', flow.TRIES)), keep=options.get('keep') or (),
                    scratch=options.get('scratch', True), both_sides=options.get('both_sides', False), fix_parts=options.get('fix_parts', False), leave_out=options.get('leave_out') or (), sizes=options.get('sizes') or {}, full=flow.FINALS if options.get('full_min') else 0, full_s=60 * options.get('full_min', 0), threads=max(1, min(16, os.cpu_count() or 1)), log=lambda m: print('[job] ' + str(m), flush=True))
-    _atomic_copy(r['placed'], os.path.join(jd, 'result.kicad_pcb')); r['placed'] = 'result.kicad_pcb'; r['routed'] = os.path.basename(r['routed']) if r.get('routed') else None; r.update(headline=review.headline(r), rows=review.rows(r))
+    # the result's own project and rules: a full route adds the design intent's net classes to them
     for ext in ('.kicad_pro', '.kicad_dru'):
-        s = os.path.join(jd, 'input' + ext)
+        s = os.path.splitext(r['placed'])[0] + ext
         if os.path.isfile(s): _atomic_copy(s, os.path.join(jd, 'result' + ext))
+    _atomic_copy(r['unrouted'], os.path.join(jd, 'unrouted.kicad_pcb')); r['unrouted'] = 'unrouted.kicad_pcb'; ledger = []
+    for p in r.pop('ledgers'):                    # of the tries routed fully, the one that is the result
+        try:
+            with open(p, encoding='utf-8', errors='replace') as f: ledger += json.load(f)
+        except (OSError, ValueError): pass
+    if ledger:
+        tmp = os.path.join(jd, 'ledger.json.tmp')
+        with open(tmp, 'w', encoding='utf-8') as f: json.dump(ledger, f, indent=1)
+        os.replace(tmp, os.path.join(jd, 'ledger.json'))
+    _atomic_copy(r['placed'], os.path.join(jd, 'result.kicad_pcb')); r['placed'] = 'result.kicad_pcb'; r['routed'] = os.path.basename(r['routed']) if r.get('routed') else None; r.update(headline=review.headline(r), rows=review.rows(r))
     tmp = os.path.join(jd, 'place.json.tmp')
     with open(tmp, 'w', encoding='utf-8') as f: json.dump(r, f, indent=1)
     os.replace(tmp, os.path.join(jd, 'place.json'))

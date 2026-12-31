@@ -99,9 +99,9 @@ def test_the_datasheet_of_a_part_is_found_on_the_board_or_in_the_schematic(tmp_p
 
 def test_pads_that_differ_from_the_users_datasheet_library(tmp_path, said, monkeypatch):
     j = {'footprints': [{'ref': 'U1', 'status': 'mismatch', 'issues': [{'message': 'pad 3 is 0.2 mm off'}]}, {'ref': 'U2', 'status': 'ok', 'issues': []}]}; seen = []
-    def fake(cmd, **k): seen.append(cmd); open(cmd[cmd.index('--json') + 1], 'w').write(json.dumps(j)); return type('P', (), {'stderr': '', 'stdout': '', 'returncode': 4})()
-    monkeypatch.setattr(precheck.subprocess, 'run', fake); r = rows(tmp_path, FULL, engine='tm', references='lib'); assert stop(r) == [('land_pattern', ['U1'], False)] and 'pad 3 is 0.2 mm off' in r[0]['text'] and seen[0][1] == 'footprint-check'
-    monkeypatch.setattr(precheck.subprocess, 'run', lambda *a, **k: type('P', (), {'stderr': 'no such library', 'stdout': '', 'returncode': 1})()); r = rows(tmp_path, FULL, engine='tm', references='lib'); assert stop(r) == [] and any('no such library' in x['text'] for x in r)
+    def fake(cmd, *a, **k): seen.append(cmd); open(cmd[cmd.index('--json') + 1], 'w').write(json.dumps(j)); return type('P', (), {'stderr': '', 'stdout': '', 'returncode': 4})()
+    monkeypatch.setattr(precheck.child, 'run', fake); r = rows(tmp_path, FULL, engine='tm', references='lib'); assert stop(r) == [('land_pattern', ['U1'], False)] and 'pad 3 is 0.2 mm off' in r[0]['text'] and seen[0][1] == 'footprint-check'
+    monkeypatch.setattr(precheck.child, 'run', lambda *a, **k: type('P', (), {'stderr': 'no such library', 'stdout': '', 'returncode': 1})()); r = rows(tmp_path, FULL, engine='tm', references='lib'); assert stop(r) == [] and any('no such library' in x['text'] for x in r)
 
 
 def test_a_check_that_did_not_run_says_so(tmp_path, monkeypatch):

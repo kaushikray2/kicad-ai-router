@@ -221,7 +221,7 @@ def test_a_full_route_is_auto_itself_on_a_copy(tmp_path, monkeypatch):
     b = tmp_path / 'placed.kicad_pcb'; b.write_text(FULL, encoding='utf-8'); (tmp_path / 'placed.kicad_pro').write_text('{}'); got = {}
     monkeypatch.setattr(pipeline, 'Pipeline', lambda cfg, board, log: got.update(cfg=cfg, board=board) or 'pipe')
     monkeypatch.setattr(orchestrator, 'run_auto', lambda cfg, pipe, log: {'final_board': 'f', 'no_tracks_on': 'In1.Cu', 'gate': {'unconnected_total': 1, 'copper_violations': 7}})
-    assert flow.route_fully(str(b), {'mode': 'llm', 'route_open_only': True}, 99.) == {'full_open': 1, 'full_copper': 7, 'routed': 'f', 'law': 'In1.Cu'}
+    assert flow.route_fully(str(b), {'mode': 'llm', 'route_open_only': True}, 99.) == {'full_open': 1, 'full_copper': 7, 'routed': 'f', 'law': 'In1.Cu', 'ledgers': ['ledger.json']}
     assert got['cfg'] == {'mode': 'auto', 'strip_existing': True, 'route_open_only': False, 'deadline_epoch': 99.} and got['board'] != str(b) and os.path.isfile(got['board'][:-3] + 'pro') and b.read_text(encoding='utf-8') == FULL
     monkeypatch.setattr(orchestrator, 'run_auto', lambda *a: {'final_board': 'f', 'gate': {}})
     with pytest.raises(RuntimeError): flow.route_fully(str(b), {})
@@ -327,7 +327,7 @@ def rev(placed, tmp_path):
 
 
 def test_the_review_loop_keeps_what_the_user_likes(rev):
-    b, r, go = rev; go(); assert [m['ref'] for m in r.last['moved']] == ['C2'] and r.source()[0] == r.last['placed'] != str(b)
+    b, r, go = rev; go(); assert [m['ref'] for m in r.last['moved']] == ['C2'] and r.source()[0] == r.last['unrouted'] != str(b)
     assert review.headline(r.last).startswith('1 part placed \u00b7 no placement faults \u00b7 the test route completed')
     assert r.nearest(21, 26) == 'C2' and r.nearest(79, 59) is None
     assert r.toggle('C2') and r.source()[1] == ['C2']

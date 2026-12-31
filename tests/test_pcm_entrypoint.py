@@ -69,6 +69,9 @@ def test_zip_layout():
     names = zipfile.ZipFile(zpath).namelist()
     assert 'plugins/__init__.py' in names, 'PCM entry point missing from zip: %s' % (names,)
     assert 'plugins/ai_router/__init__.py' in names, names
+    src = os.path.join(ROOT, 'ai_router', 'place')
+    for f in sorted(os.listdir(src)):                      # Phase 3: the placement package
+        if f.endswith('.py'): assert 'plugins/ai_router/place/' + f in names, f
 
 def test_pcm_entrypoint():
     import pytest

@@ -281,7 +281,7 @@ class PlaceDialog(wx.Dialog):
 
     def _local(self, tries, scratch, both=False, full=0):
         try: r = self.rev.run_here(pipeline.with_deadline(self.cfg), tries, scratch, threads=max(1, min(16, os.cpu_count() or 1)), log=self._say, cancelled=self.stop.is_set, engine=self.engine, both_sides=both, full_min=full)
-        except Exception:
+        except (Exception, child.Cancelled):
             if self.stop.is_set(): raise Stopped()
             raise
         if self.stop.is_set(): raise Stopped()
@@ -292,9 +292,11 @@ class PlaceDialog(wx.Dialog):
         jid = backend_client.submit_place(url, tok, src, dict({'keep': keep, 'scratch': scratch, 'tries': tries, 'seed': self.rev.seeds(tries)[0]}, **({'both_sides': True} if both else {}), **({'full_min': full} if full else {}), **({'fix_parts': True} if self.rev.fix else {}), **({'leave_out': self.rev.leave} if self.rev.leave else {}), **({'sizes': self.rev.sizes} if self.rev.sizes else {})), intent=self.rev.intent)
         try: self._say('Placing on the backend: job %s' % jid); self._follow(url, tok, jid)
         except Stopped: backend_client.cancel(url, tok, jid); raise
-        r = backend_client.get_place(url, tok, jid); d = self.rev.round_dir(); os.makedirs(d, exist_ok=True); r['placed'] = backend_client.download_result(url, tok, jid, os.path.join(d, 'placed.kicad_pcb'))
+        r = backend_client.get_place(url, tok, jid); d = self.rev.round_dir(); os.makedirs(d, exist_ok=True); r['placed'] = backend_client.download_result(url, tok, jid, os.path.join(d, 'placed.kicad_pcb')); start = os.path.join(d, 'unrouted.kicad_pcb')
+        r['unrouted'] = start if backend_client.download_sidecar(url, tok, jid, 'unrouted', start) else None        # an older backend has none
         for s, ext in zip(R.naming.sidecar_paths(self.rev.path), ('.kicad_pro', '.kicad_dru')):
-            if s: R.shutil.copyfile(s, os.path.join(d, 'placed' + ext))
+            if s: R.shutil.copyfile(s, os.path.join(d, 'unrouted' + ext))
+            if not backend_client.download_sidecar(url, tok, jid, 'result' + ext.replace('.kicad_', '.'), os.path.join(d, 'placed' + ext)) and s: R.shutil.copyfile(s, os.path.join(d, 'placed' + ext))       # a full route adds the design intent to them
         return r
 
     def _follow(self, url, tok, jid):
@@ -319,7 +321,7 @@ class PlaceDialog(wx.Dialog):
         if err: self._add(err); self.head.SetLabel(err.splitlines()[0][:300]); self._buttons(); return
         self.rev.add(r); self.refresh()
 
-    def cancel(self): self.stop.set(); self.halt.Disable(); self._add('Stopping\u2026 A full route ends at its next step.' if self.full.GetValue() else 'Stopping\u2026')
+    def cancel(self): self.stop.set(); self.halt.Disable(); self._add('Stopping\u2026')
 
     def back(self): self.rev.back(); self.refresh()
 

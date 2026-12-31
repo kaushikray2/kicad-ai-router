@@ -278,7 +278,7 @@ class Board:
         c, s = math.cos(math.radians(ang)), math.sin(math.radians(ang))
         f = {'ref': ref, 'uuid': _val(t, 'uuid') or _val(t, 'tstamp'), 'x': x, 'y': y, 'rot': ang, 'side': 'bottom' if (_val(t, 'layer') or '').startswith('B') else 'top',
              'locked': 'locked' in t or (_val(t, 'locked') == 'yes'), 'span': (a, b), 'lib': t[1] if len(t) > 1 and isinstance(t[1], str) else '', 'pads': []}
-        f['courtyard'] = any(isinstance(n, list) and (_val(n, 'layer') or '').endswith('.CrtYd') for n in t)
+        f['courtyard'] = any(isinstance(n, list) and n and str(n[0]).startswith('fp_') and n[0] not in ('fp_text', 'fp_text_box') and (_val(n, 'layer') or '').endswith(('.CrtYd', '.Courtyard')) for n in t)      # a text there is no courtyard
         f['net_ties'] = [g for g in (get(t, 'net_tie_pad_groups') or [])[1:]]
         f['value'] = next((n[2] for n in t if isinstance(n, list) and len(n) > 2 and ((n[0] == 'property' and n[1] == 'Value') or (n[0] == 'fp_text' and n[1] == 'value'))), '')
         f['sheet'] = _val(t, 'sheetname') or '/'.join((_val(t, 'path') or '').split('/')[:-1]) or '/'
