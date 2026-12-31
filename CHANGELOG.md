@@ -175,6 +175,17 @@ by hand). Record: `docs/programme-plan.md`, Phase 3.
 - Backend: job kind `place` with the options `keep`, `scratch`,
   `both_sides`, `tries`, `full_min`, `seed`, `fix_parts`, `leave_out` and `sizes`; report at `GET /api/runs/<id>/place` and on the job page.
 
+### LLM mode: tool calls written as text (2026-12-30)
+
+- A model that writes its tool call as JSON text gets the result back as a
+  user message. Before, the reply was a tool message without a tool call,
+  which strict OpenAI-compatible servers reject, so the run fell back to
+  AUTO after one step (#339, contributed by EwertonLealBR in #365).
+- Tool arguments that are not an object no longer stop the run: they become
+  `{}` and are logged. Empty arguments are normal and are not logged.
+- A tool name that is not text no longer stops the run: the model is told
+  the tool is unknown and can go on.
+
 ## v1.13.0 -- 2026-12-27
 
 The main changes; each has its own section below.

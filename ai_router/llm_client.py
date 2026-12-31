@@ -28,6 +28,22 @@ import json, re, urllib.request, urllib.error
 class LLMError(Exception):
     pass
 
+
+def _tool_call(call_id, name, args):
+    # RepeatGuard and the done handler expect a text name and an object of
+    # arguments before dispatch.  A name of another type is kept as its JSON
+    # text, so the model gets the usual unknown-tool error back.
+    if not isinstance(name, str):
+        name = json.dumps(name)[:100]
+    if args is None:  # no arguments given: nothing to report
+        args = {}
+    call = {'id': call_id, 'name': name, 'args': args}
+    if not isinstance(args, dict):
+        call['args'] = {}
+        call['invalid_args'] = True
+    return call
+
+
 class LLMClient:
     def __init__(self, endpoint, model, api_key='', timeout_s=600):
         self.endpoint = endpoint.rstrip('/')
@@ -61,13 +77,13 @@ class LLMClient:
         calls = []
         for tc in (msg.get('tool_calls') or []):
             fn = tc.get('function') or {}
-            args = fn.get('arguments') or '{}'
+            args = fn.get('arguments')
             if isinstance(args, str):
                 try:
-                    args = json.loads(args)
+                    args = json.loads(args) if args.strip() else None
                 except Exception:
-                    args = {}
-            calls.append({'id': tc.get('id', ''), 'name': fn.get('name', ''), 'args': args})
+                    pass  # not JSON: stays text, reported as invalid
+            calls.append(_tool_call(tc.get('id', ''), fn.get('name', ''), args))
         content = msg.get('content') or ''
         if not calls and content:
             # JSON-action fallback: find {"tool": ..., "args"/"arguments": ...}
@@ -76,8 +92,14 @@ class LLMClient:
                 try:
                     obj = json.loads(m.group(0))
                     if isinstance(obj, dict) and 'tool' in obj:
-                        calls.append({'id': 'fallback', 'name': obj['tool'],
-                                      'args': obj.get('args') or obj.get('arguments') or {}})
+                        args = obj.get('args')
+                        if not args and 'arguments' in obj:
+                            args = obj['arguments']
+                        if args == '':
+                            args = None
+                        call = _tool_call('fallback', obj['tool'], args)
+                        call['from_text'] = True
+                        calls.append(call)
                 except Exception:
                     pass
         return {'content': content, 'tool_calls': calls, 'raw': msg}
