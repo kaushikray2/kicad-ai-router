@@ -3234,6 +3234,31 @@ class Pipeline:
             return wg
         return None
 
+    def tool_groups_cost(self, engines, gate):
+        # Phase 4 item 4: a connection comes before a length.  The engine
+        # keeps the tracks of a matched group where they are, so on a
+        # full board the steps after it have less room: two of fourteen
+        # boards ended with two open connections that they closed without
+        # the groups, and on both the first stage was already behind.
+        # So where that stage leaves something open, it runs once more
+        # without the groups, and the run goes on with whichever left
+        # fewer open; a tie keeps the groups.
+        if not _unc_key(gate) or not self._length_flags(None):   # asked here: a raced leg builds its flags in its own process
+            return gate
+        was = (self.current, self.last_gate, self.last_route)
+        self.cfg['engine_length_groups'] = False
+        try: other = self.tool_portfolio(engines)
+        except Exception as e:
+            other = None; self.log('The first stage without length groups failed (%s)' % e)
+        drop = other is not None and _unc_key(other) < _unc_key(gate)
+        if not drop:
+            self.cfg['engine_length_groups'] = True
+            self.current, self.last_gate, self.last_route = was
+        self._record('length_groups_cost', {'open_with': gate.get('unconnected_total'), 'open_without': (other or {}).get('unconnected_total'), 'kept': not drop})
+        self.log('Length groups while routing: %s open with them, %s without -- %s' % (gate.get('unconnected_total'), (other or {}).get('unconnected_total', 'no result'),
+                 'going on without; lengths are matched after routing where there is room' if drop else 'kept'))
+        return other if drop else gate
+
     def _design_invariance_error(self, board):
         # #45: compare a portfolio candidate's design fingerprint
         # (footprint ref/pos/orientation/side, pad-net assignments,

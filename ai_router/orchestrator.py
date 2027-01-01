@@ -547,6 +547,7 @@ def _run_auto_once(cfg, pipe, log):
             log('Portfolio stage failed (%s) -- continuing with TraceMaker passes' % e)
             pg = None
         if pg is not None:
+            pg = pipe.tool_groups_cost(engines, pg)
             if (pipe.last_gate or {}).get('board') != pipe.current:
                 pg = pipe.tool_gate(pipe.current)  # last_gate may hold a losing candidate's gate
             best = (_final_key(pg), pipe.current, pg)  # v1.11.4 (#115): was an inline copy of this key's shape

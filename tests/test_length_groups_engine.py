@@ -89,6 +89,37 @@ def test_off_or_unmarked_changes_nothing(engine, tmp_path):
         assert p._length_flags(None) == [] and not p.said and not p.rec
 
 
+class Stage(pl.Pipeline):
+    """The first stage without an engine: the open count with and without the groups."""
+    def __init__(self, tmp_path, groups, **opens):
+        self.__dict__.update(_pipe(tmp_path, groups).__dict__); self.opens = opens; self.ran = []; self.start()
+
+    def start(self): self.current = 'with'; self.last_gate = {'board': 'with'}; self.last_route = {'source': 'with'}
+
+    def tool_portfolio(self, engines):
+        self.ran.append((engines, bool(self._length_flags(None)))); o = self.opens['without']
+        if isinstance(o, Exception): raise o
+        if o is None: return None
+        self.current = 'without'; self.last_gate = {'board': 'without'}; self.last_route = {'source': 'without'}
+        return {'unconnected_total': o}
+
+
+@pytest.mark.parametrize('with_, without, keep', [(3, 1, False), (3, 3, True), (3, 5, True), (3, None, True), (3, RuntimeError('x'), True)])
+def test_a_group_never_costs_the_first_stage_a_connection(engine, tmp_path, with_, without, keep):
+    p = Stage(tmp_path, [g('a', ['n1', 'n2'])], without=without); gate = {'unconnected_total': with_}
+    r = p.tool_groups_cost(['tm_relax'], gate); side = 'with' if keep else 'without'
+    assert p.ran == [(['tm_relax'], False)] and (r is gate) == keep
+    assert (p.current, p.last_gate['board'], p.last_route['source']) == (side,) * 3
+    assert bool(p._length_flags(None)) == keep                       # and so for every engine pass after it
+    assert p.rec[-1][0] == 'length_groups_cost' and p.rec[-1][1]['kept'] == keep
+
+
+def test_the_second_first_stage_runs_only_where_it_can_matter(engine, tmp_path):
+    for groups, opens in (([g('a', ['n1', 'n2'])], 0), ([], 3), ([g('usb', ['D+', 'D-'])], 3)):
+        p = Stage(tmp_path, groups, without=0); gate = {'unconnected_total': opens}
+        assert p.tool_groups_cost(['tm_relax'], gate) is gate and not p.ran and p.current == 'with'
+
+
 def test_a_raced_leg_knows_the_markings(tmp_path, monkeypatch):
     p = _pipe(tmp_path, [g('a', ['n1', 'n2'])]); p.workdir = str(tmp_path); p._intent = object(); p._domains_path = 'd.json'
     p._eng.update(diff={'U': {'nets': ['D+', 'D-'], 'width_mm': 0.2}}, first_nets=['n1'], entries={'not': 'sent'})
