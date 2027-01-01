@@ -2386,7 +2386,7 @@ def cmd_finish_probe(board_path, net, victims):
                         for (ml, mx1, my1, mx2, my2) in leg_segs:
                             if ml == li and seg_seg_dist((x1, y1, x2, y2), (mx1, my1, mx2, my2)) < hr + tw / 2 + CLR: hit = True
                 if hit: hits.append(t)
-            for t in hits: b.Remove(t)
+            for t in hits: b.RemoveNative(t)
         nets = {n: b.FindNet(n) for n in [net] + list(victims)}
         if not _new_items_clean(b, net, leg_segs, leg_vias, Grid(b, window).keepouts, w=tw):
             continue  # grazed leg at this bump; re-plan higher
@@ -2428,9 +2428,12 @@ def _finish_attempt(board_path, out_path, net, A, Bp, simp, victims, window):
     vr_leg = net_class_via(b, net)[0] / 2
     for v in victims:
         # Two-phase delete: collect hits first, remove after the scan.
-        # Removing tracks WHILE iterating the GetTracks() snapshot
-        # corrupts the board's net-info in KiCad 10's binding (lookups
-        # degrade to bare SwigPyObjects) -- measured during v1.1 work.
+        # RemoveNative, never Remove: Remove makes the Python object the
+        # owner, and after some of those are freed (on most boards the
+        # first) KiCad 10's binding breaks: GetTracks() and the item
+        # getters return bare SwigPyObjects (10.0.9, 2027-01-01). Here
+        # that was when the second victim's hits replaced the first's,
+        # and the attempt died and was reported as rolled back.
         hits = []
         for t in list(b.GetTracks()):
             if t.GetNetname() != v: continue
@@ -2451,7 +2454,7 @@ def _finish_attempt(board_path, out_path, net, A, Bp, simp, victims, window):
                     for (ml, mx1, my1, mx2, my2) in leg_segs:
                         if ml == li and seg_seg_dist((x1, y1, x2, y2), (mx1, my1, mx2, my2)) < hr + tw / 2 + CLR: hit = True
             if hit: hits.append(t)
-        for t in hits: b.Remove(t)
+        for t in hits: b.RemoveNative(t)
     # Fetch the net map only AFTER the deletions above: stripping a
     # victim's copper invalidates a previously fetched NETNAMES_MAP
     # (measured: lookups degrade to bare SwigPyObjects once the victim
@@ -3976,7 +3979,7 @@ def _bridge_island(b, conn, netname, pad):
         v.SetNetCode(nets[netname].GetNetCode()); b.Add(v); added.append(v)
     refill(b); conn.Build(b)
     if len(padset()) > len(before): return True
-    for t in added: b.Remove(t)
+    for t in added: b.RemoveNative(t)
     refill(b); conn.Build(b)
     return False
 
@@ -4207,7 +4210,7 @@ def cmd_stitch(board_path, out_path):
                     if v2 or t2:
                         stitched.append({'pad': name, 'net': netname, 'via': [round(vx, 1), round(vy, 1)]})
                         obs_vias.append((vx, vy, sv_r)); return True
-                    b.Remove(v); refill(b); conn.Build(b)
+                    b.RemoveNative(v); refill(b); conn.Build(b)
                 return False
             if not attempt(CLR, 0.2, 30) and not attempt(board_clearance(b) + 0.005, 0.1, 60):
                 if _bridge_island(b, conn, netname, pad):
@@ -4242,7 +4245,7 @@ def cmd_prune(board_path, out_path):
             dead.append(t)
     if not dead:
         return {'pruned': 0}
-    for t in dead: b.Remove(t)
+    for t in dead: b.RemoveNative(t)
     refill(b); conn.Build(b)
     after = pad_comps()
     if any(after.get(n, 0) > c for n, c in before.items()):
@@ -4304,7 +4307,7 @@ def cmd_strip(board_path, out_path):
     for t in tracks:
         if t.Type() == pcbnew.PCB_VIA_T: vias.append(t); continue
         if t.IsLocked(): kept_tracks.append(t)
-        else: b.Remove(t); removed += 1
+        else: b.RemoveNative(t); removed += 1
     segs = []
     for t in kept_tracks:
         st, en = t.GetStart(), t.GetEnd()
@@ -4328,7 +4331,7 @@ def cmd_strip(board_path, out_path):
         if v.IsLocked(): kept_locked += 1; continue
         if _via_is_free(v, zone_layers): kept_free += 1; continue
         if _via_connected(v): continue
-        b.Remove(v); removed += 1
+        b.RemoveNative(v); removed += 1
     # NO refill here: the stripped board is an internal router input, and refilling it
     # before TraceMaker measurably fragments the pours (measured A/B 2026-11-21: pass 1
     # gate 22 unconnected / DIO1 split with refill vs 5 / 0 splits without). Refill
@@ -4877,7 +4880,7 @@ def _remove_law_zones(b):
     # Remove every zone _stamp_law_zones wrote (matched by name).
     for z in list(b.Zones()):
         if z.GetZoneName() == LAW_ZONE_NAME:
-            b.Remove(z)
+            b.RemoveNative(z)
 
 
 def cmd_krt_route(board_path, out_path, banned=None):
@@ -6615,7 +6618,7 @@ def cmd_meander(board_path, net, add_mm):
                 continue
             netcode = t.GetNetCode()
             width_nm = t.GetWidth()
-            b.Remove(t)
+            b.RemoveNative(t)
             drawn = 0.0
             for (x1, y1), (x2, y2) in zip(pts, pts[1:]):
                 ln = math.hypot(x2 - x1, y2 - y1)
