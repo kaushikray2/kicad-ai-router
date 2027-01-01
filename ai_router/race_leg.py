@@ -71,6 +71,9 @@ def main():
         pipe._copper_layers = job['copper_layers']
     if job.get('locks_protected'):
         pipe._locks_protected = True
+    pipe._eng = job.get('eng')
+    pipe._domains_path = job.get('domains_path')
+    pipe._intent = True if job.get('intent') else None   # _engine_view asks only whether there is one
     for attr, key in (('_base_starved', 'base_starved'),
                       ('_base_banned', 'base_banned'),
                       ('_base_sha', 'base_sha')):

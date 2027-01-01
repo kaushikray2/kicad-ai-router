@@ -44,7 +44,7 @@ Verified against the binary built at fork tag phase-2-end (commit
   bound ever binds, the engine reports deterministic: false).
 """
 
-import hashlib, os, subprocess
+import hashlib, os, re, subprocess
 
 try:
     from . import oom_probe
@@ -70,7 +70,7 @@ except Exception:
 # --finish-rip-walls was the second one until Phase 4: it does nothing
 # without the engine's --finish, which was never sent.
 _OPT_IN_FLAGS = (('pair_negotiate', '--pair-negotiate'),)
-_flag_probe_cache = {}   # (abspath, sha256) -> frozenset of supported flags, or None
+_flag_probe_cache = {}   # (abspath, sha256) -> the text of `route --help`, or None
 _flag_sha_memo = {}      # (abspath, mtime_ns, size) -> sha256 hexdigest
 
 
@@ -88,6 +88,27 @@ def _binary_sha256(path):
     return sha
 
 
+def _route_help(engine_path):
+    """The engine's `route --help`, or None when it cannot be asked."""
+    if not engine_path or not os.path.isfile(engine_path):
+        return None
+    path = os.path.abspath(engine_path)
+    try:
+        sha = _binary_sha256(path)
+    except OSError:
+        return None
+    key = (path, sha)
+    if key not in _flag_probe_cache:
+        out = None
+        try:
+            p = subprocess.run([path, 'route', '--help'], capture_output=True, encoding='utf-8', errors='replace', timeout=30)
+            out = (p.stdout or '') + (p.stderr or '') or None
+        except Exception:
+            pass
+        _flag_probe_cache[key] = out
+    return _flag_probe_cache[key]
+
+
 def engine_flag_support(engine_path):
     """The opt-in flags the engine at engine_path supports, as a
     frozenset of '--flag' strings -- or None when support cannot
@@ -97,26 +118,56 @@ def engine_flag_support(engine_path):
     unsupported, so an unprobeable engine keeps the historical
     behaviour and the run's own spawn errors stay the failure
     surface. Never consults the version string."""
-    if not engine_path or not os.path.isfile(engine_path):
-        return None
-    path = os.path.abspath(engine_path)
-    try:
-        sha = _binary_sha256(path)
-    except OSError:
-        return None
-    key = (path, sha)
-    if key in _flag_probe_cache:
-        return _flag_probe_cache[key]
-    support = None
-    try:
-        p = subprocess.run([path, 'route', '--help'], capture_output=True, encoding='utf-8', errors='replace', timeout=30)
-        out = (p.stdout or '') + (p.stderr or '')
-        if out:
-            support = frozenset(flag for _k, flag in _OPT_IN_FLAGS if flag in out)
-    except Exception:
-        support = None
-    _flag_probe_cache[key] = support
-    return support
+    out = _route_help(engine_path)
+    return None if out is None else frozenset(flag for _k, flag in _OPT_IN_FLAGS if flag in out)
+
+
+def bus_flags(engine_path, groups, pad_nets, names=None, pairs=()):
+    """(flags, left_out): the length groups of the markings as the
+    engine's named groups, so that it matches their lengths itself.
+
+    groups: length_groups entries, each with its 'nets'.  pad_nets: the
+    nets with a pad on the board, by their real names; the engine refuses
+    the whole run for a group with fewer than two.  names: real name ->
+    the name on the board the engine gets.  pairs: [(net, net)] routed as
+    differential pairs, which the engine does not split into lanes.
+    left_out: [(group, why)].
+
+    The limit is the board's own skew rule (the design intent writes one
+    for each group); --bus-skew-mm is for a board without.  A group with a
+    length or a delay to reach, not just to match, is not one of these."""
+    if not groups:
+        return [], []
+    out = _route_help(engine_path)
+    if out is None or not re.search(r'--bus(?![\w-])', out):
+        return [], [(g.get('name'), 'the engine does not know named groups') for g in groups]
+    names = names or {}
+    paired = {n for p in pairs for n in p}
+    flags, left, taken, used, tols = [], [], set(), set(), []
+    for g in groups:
+        why, nets = None, [n for n in g.get('nets') or [] if n in pad_nets]
+        if g.get('target_mode', 'longest') != 'longest': why = 'has a target length, not only a match'
+        elif not (g.get('tolerance_mm') or 0) > 0: why = 'has no tolerance in mm'
+        elif len(nets) < 2: why = 'fewer than two of its nets have pads'
+        elif paired & set(nets): why = 'holds a differential pair'
+        elif taken & set(nets): why = 'shares a net with another group'
+        if why:
+            left.append((g.get('name'), why))
+            continue
+        label = base = re.sub(r'[^A-Za-z0-9_.-]', '_', str(g.get('name') or '')) or 'group'
+        k = 2
+        while label in used:
+            label, k = '%s_%d' % (base, k), k + 1
+        used.add(label)
+        taken |= set(nets)
+        tols.append(float(g['tolerance_mm']))
+        # exact names: the engine takes a pattern as wildcards or as one
+        # whole regular expression
+        one = [re.sub(r'([\\^$.|?*+()\[\]{}])', r'\\\1', names.get(n, n)) for n in nets]
+        flags += ['--bus', '%s=(%s)' % (label, '|'.join(one))]
+    if tols:
+        flags += ['--bus-skew-mm', '%g' % min(tols)]
+    return flags, left
 
 
 _command_cache = {}   # (abspath, sha256, command) -> bool

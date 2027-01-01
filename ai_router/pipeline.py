@@ -163,6 +163,7 @@ try:
     from ai_router import linesize as _linesize
     from ai_router import rfcheck as _rfcheck
     from ai_router import engineview as _engineview
+    from ai_router import kicad_text as _kicad_text
     from ai_router import powertree as _powertree
     from ai_router import powerplan as _powerplan
     from ai_router import wcca as _wcca
@@ -189,7 +190,7 @@ except Exception as _e:
     _tlcalc = None
     _linesize = None
     _rfcheck = None
-    _engineview = None
+    _engineview = _kicad_text = None
     _powertree = None
     _powerplan = None
     _wcca = None
@@ -1137,7 +1138,8 @@ class Pipeline:
         state = {'markings_file': os.path.basename(mk.path or ''),
                  'first_nets': all_marked, 'nets': {},
                  'entries': {e['net']: e for e in mk.impedance},
-                 'diff_entries': {p['name']: p for p in pairs}, 'diff': {}}
+                 'diff_entries': {p['name']: p for p in pairs}, 'diff': {},
+                 'pairs': [list(p['nets']) for p in pairs], 'length_groups': mk.length_groups}
         self._eng = state
         if not nets and not pairs:
             self._record('engineered_nets',
@@ -2810,6 +2812,32 @@ class Pipeline:
                  ', %d left out (a net name with a quote or backslash)' % view.skipped if view.skipped else ''))
         return view.path, view
 
+    def _length_flags(self, view):
+        # Phase 4 item 4: the marked length groups, as the engine's named
+        # groups.  tool_length_match still measures and reports them, and
+        # tries its own meanders on what is left.
+        eng = getattr(self, '_eng', None)
+        groups = (eng.get('length_groups') if isinstance(eng, dict) else None) or []
+        if not groups or not self.cfg.get('engine_length_groups', True):
+            return []
+        pairs = list(eng.get('pairs') or [])
+        for g in groups:                 # and the ones KiCad and the engine know by their names
+            nets = g.get('nets') or []
+            pairs += [(a, b) for i, a in enumerate(nets) for b in nets[i + 1:] if _engineview.is_named_pair(a, b)]
+        try:
+            if getattr(self, '_pad_nets', None) is None:
+                with open(self.base, encoding='utf-8') as f: self._pad_nets = {p['net'] for fp in _kicad_text.Board(f.read()).footprints for p in fp['pads'] if p['net']}
+            flags, left = engine_run.bus_flags(self.cfg.get('tracemaker_path'), groups, self._pad_nets, view.names if view else None, pairs)
+        except Exception as e:
+            self.log('Length groups could not be given to the engine (%s): matched after routing only' % e)
+            return []
+        if not getattr(self, '_length_flags_said', False):
+            self._length_flags_said = True
+            self._record('engine_length_groups', {'given': flags.count('--bus'), 'left_out': [list(x) for x in left]})
+            if flags: self.log('Engine input: %d length group(s) to match while routing' % flags.count('--bus'))
+            for name, why in left: self.log('Length group %s is not matched by the engine: %s' % (name, why))
+        return flags
+
     def _engine_restore(self, view, outp, reports, logs):
         if view is None:
             return
@@ -2857,6 +2885,7 @@ class Pipeline:
                    '--stuck-report', os.path.join(self.workdir, 'stuck%d.json' % self.pass_no),
                    '--advice', advice, '--soft-zones', '--keep-vias-off-pads',
                    '--diff-pairs', '--si-rules', '--critical-auto', '--cut-report']
+        cmdline += self._length_flags(view)
         if banned:
             cmdline += ['--no-tracks-on', ','.join(banned)]
         _cost = self._layer_cost_spec(inp)  # v1.11 (#73)
@@ -3455,6 +3484,8 @@ class Pipeline:
         # base-gate references (the #175 discipline: deltas key
         # against the base board's own first-gate counts).
         slug = re.sub(r'[^A-Za-z0-9]+', '-', eng)
+        eng_state = getattr(self, '_eng', None)
+        if not isinstance(eng_state, dict): eng_state = None
         legdir = os.path.join(self.workdir, 'race-%d-%s' % (idx, slug))
         os.makedirs(legdir, exist_ok=True)
         job = {'engine': eng, 'workdir': legdir,
@@ -3464,7 +3495,12 @@ class Pipeline:
                'base_banned': getattr(self, '_base_banned', None),
                'base_sha': getattr(self, '_base_sha', None),
                'copper_layers': getattr(self, '_copper_layers', None),
-               'locks_protected': bool(getattr(self, '_locks_protected', False))}
+               'locks_protected': bool(getattr(self, '_locks_protected', False)),
+               # what _engine_view and _length_flags go by; without it a
+               # raced leg routed as if nothing were marked
+               'eng': {k: eng_state.get(k) for k in ('first_nets', 'diff', 'pairs', 'length_groups')} if eng_state else None,
+               'domains_path': getattr(self, '_domains_path', None),
+               'intent': getattr(self, '_intent', None) is not None}
         job_path = os.path.join(legdir, 'job.json')
         with open(job_path, 'w') as f:
             json.dump(job, f, default=str)
@@ -3562,6 +3598,7 @@ class Pipeline:
         cmdline = [self.cfg['tracemaker_path'], 'route', einp, '-o', outp, flag,
                    '--json', outp + '.route.json',  # v1.12.2 (#177): the variant's structured record, seeded into last_route if it wins
                    *engine_run.VARIANT_FLAGS]
+        cmdline += self._length_flags(view)
         if banned: cmdline += ['--no-tracks-on', ','.join(banned)]
         _cost = self._layer_cost_spec(self.base)  # v1.11 (#73)
         if _cost: cmdline += ['--layer-cost', _cost]
@@ -4267,6 +4304,7 @@ class Pipeline:
                    '--stuck-report', os.path.join(self.workdir, 'stuck-rw-%d.json' % self._oseq),
                    '--advice', advice, '--soft-zones', '--keep-vias-off-pads',
                    '--diff-pairs', '--si-rules', '--critical-auto', '--cut-report']
+        cmdline += self._length_flags(view)
         if banned: cmdline += ['--no-tracks-on', ','.join(banned)]
         _cost = self._layer_cost_spec(self.current)  # v1.11 (#73)
         if _cost: cmdline += ['--layer-cost', _cost]
@@ -4377,6 +4415,7 @@ class Pipeline:
         einp, view = self._engine_view(self.current, outp)
         cmdline = [self.cfg['tracemaker_path'], 'route', einp, '-o', outp, '--json', jp, '--stuck-report', sp,
                    '--soft-zones', '--keep-vias-off-pads', '--diff-pairs', '--si-rules', '--critical-auto']
+        cmdline += self._length_flags(view)
         if banned: cmdline += ['--no-tracks-on', ','.join(banned)]
         _cost = self._layer_cost_spec(self.current)
         if _cost: cmdline += ['--layer-cost', _cost]
