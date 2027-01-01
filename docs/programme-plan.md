@@ -531,7 +531,18 @@ If 1 to 4 do not reach 15 of 22, stop and report which boards miss and why; anot
 
      Nothing open and no other copper fault more in any engine run, and no longer run time. Only two boards, and straight engine runs, not AUTO.
    - Why `cmd_meander` never helps: its lobes are 45 degree ramps, which need about 3 mm of straight track for each mm added, all in one segment. All six nets asked again on the finished boards gave "span too short".
-   - Next: AUTO passes each length group of the intent as a `--bus`; whole AUTO runs with and without it; `cmd_meander` stays as the fallback.
+   - **Built (2027-01-01, branch `phase4-determinism`, not merged):** AUTO gives each length group of the intent to the engine as a `--bus` (config `engine_length_groups`, on by default); `cmd_meander` stays as the fallback. Group lengths now count via height, as KiCad's check does, and a meander that adds a KiCad fault is undone.
+   - **Whole AUTO runs, groups off and on**, 14 boards with an intent file, one run each, KiCad 10.0.9 DRC, engine phase-4-end a013f365; ML350 `phase4-len/runs` (plugin ce0baba) and `phase4-len/again` (1de9bbd):
+
+     | 14 boards | Length violations | Connections open | Other DRC errors | Run time |
+     |---|---|---|---|---|
+     | Groups off | 112 | 12 | 823 | 7.4 h |
+     | Groups on (ce0baba) | 30 | 15 | 835 | 9.2 h |
+     | Groups on, connections first (1de9bbd) | **43** | **11** | 820 | 12.4 h |
+
+     In the last row six boards are the ce0baba runs: nothing was open after their first stage, so the change does not touch them. No board has more connections open or more length violations than with the groups off.
+   - Why connections first: with the groups always on, mengxyz and mlab each ended with 2 connections open that they close without them. The engine keeps matched tracks in place, so later repair has less room. Now, when the first stage leaves something open, it runs once more without the groups and the run goes on with whichever left fewer open; a tie keeps the groups. mengxyz and mlab are back to 0 open, with the length violations they had before (29 and 4). zl2brg also gives its groups up: 3 length violations where 0 was possible at the same 1 open.
+   - The price is time: a second first stage, 2 to 32 minutes for each layer variant on these boards. Only boards with marked length groups and something open after the first stage pay it. The runs are limited by time, so single numbers can move between runs.
 5. **Determinism labels:**
    - every wall-clock timeout marks a run non-deterministic (#269 follow-up);
    - adopt the engine's deterministic gate protocol for engine A/Bs.

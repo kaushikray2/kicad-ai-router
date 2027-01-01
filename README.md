@@ -56,7 +56,7 @@ Only the gate's result matters.
 
 The limits add to the ones your project has: an error KiCad gives for your board stays an error in the copy. The one exception is a differential pair you ask an impedance for: between its two halves KiCad uses the gap worked out for it, even if your netclass asks for more. Two things to know: clock spacing is checked between tracks only, not to vias or pads, and KiCad rules do not tell apart net names that differ only in upper and lower case (the wizard's result points these out).
 
-Old `.ai-router-markings.json` files are still read. Length matches, switching loops, thermal pads and test points are checked and reported; the router does not yet build them.
+Old `.ai-router-markings.json` files are still read. AUTO matches marked length groups while it routes, but a connection comes first: on a very full board some lengths may stay unmatched, and the run can take longer, in our tests up to half an hour for each layer variant. Every length that is off is reported. Switching loops, thermal pads and test points are checked and reported; the router does not yet build them.
 
 ### Automatic placement (experimental)
 

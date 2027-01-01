@@ -12,6 +12,26 @@ Entries below are in a single descending order, newest first (the pre-version da
 
 ## Unreleased
 
+**AUTO matches marked length groups while it routes.** Before, the
+lengths were only mended afterwards, and there was seldom room.
+
+- Each length group of the design intent goes to the engine as a named
+  group (`--bus`). Config key `engine_length_groups`, on by default.
+- A connection comes before a length. Where the first stage leaves
+  something open, it runs once more without the groups, and the run goes
+  on with whichever left fewer open. This adds 2 to 32 minutes for each
+  layer variant on the boards measured, and nothing on a board without
+  length groups or with nothing open after the first stage.
+- Measured on 14 boards with an intent file (KiCad 10.0.9, engine
+  phase-4-end, plugin ce0baba and 1de9bbd, one AUTO run each): length
+  violations 112 to 43, connections open 12 to 11, other DRC errors 823
+  to 820, run time 7.4 to 12.4 hours. No board got worse in length or
+  connections; mengxyz and mlab gained nothing, because there the groups
+  cost connections.
+- Group lengths count via height, as KiCad's check does. A meander that
+  adds a KiCad fault is undone. Routing legs that run side by side used
+  to ignore the markings; they know them now.
+
 **AUTO closes more of what the engine leaves open.** Two changes to the
 steps after the last engine pass; the acceptance keys are unchanged.
 
