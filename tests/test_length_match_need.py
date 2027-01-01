@@ -49,7 +49,7 @@ def test_delay_only_failure_requests_meander():
         pipe._eng_layer_delay_info = lambda: {}
         pipe._eng_member_stats = lambda nets, layers: dict(STATS)
         calls = []
-        def gate(cmd, args, tag):
+        def gate(cmd, args, tag, extra_ok=None):
             calls.append((cmd, args))
             return {'adopted': False, 'status': 'stubbed'}
         pipe._eng_gate_try = gate
