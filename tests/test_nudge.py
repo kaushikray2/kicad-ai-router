@@ -19,12 +19,13 @@ class Pipe:
     tool_nudge = pipeline.Pipeline.tool_nudge; _trim_loose = pipeline.Pipeline._trim_loose; _finish_open = pipeline.Pipeline._finish_open
 
     def __init__(self, tmp_path, left, start=1, faults=None, late=99):
-        self.workdir = str(tmp_path); self.current = 'start'; self.last_gate = None; self.left = left; self.start = start; self.faults = faults or {}; self.late = late; self.moved = []; self.routed = []; self.n = 0; self.notes = []; self.split = []; self.easy = (); self.legs = []; self.nets = []
+        self.workdir = str(tmp_path); self.current = 'start'; self.last_gate = None; self.timed = []; self.left = left; self.start = start; self.faults = faults or {}; self.late = late; self.moved = []; self.routed = []; self.n = 0; self.notes = []; self.split = []; self.easy = (); self.legs = []; self.nets = []
 
     def deadline_passed(self): return self.n >= self.late
     def _out(self, tag): self.n += 1; return os.path.join(self.workdir, '%s-%d.kicad_pcb' % (tag, self.n))
     def _sidecars(self, p): pass
     def log(self, m): self.notes.append(m)
+    def _mark_nondeterministic(self, s): self.timed.append(s)
     def _record(self, step, data): self.notes.append(data)
 
     def _worker(self, cmd, *a):
@@ -58,7 +59,8 @@ def test_a_move_stands_only_when_fewer_connections_are_open(tmp_path, monkeypatc
     p = Pipe(tmp_path, {'C1': 0}, start=pipeline.NUDGE_OPEN + 1); assert p.tool_nudge({'C1'})['tried'] == 0                                               # not for a board that is far from done
     p = Pipe(tmp_path, {'C1': 0}, start=0); assert p.tool_nudge({'C1'})['tried'] == 0
     p = Pipe(tmp_path, {'C1': 1, 'C2': 0}, late=1); r = p.tool_nudge({'C1'}); assert r['tried'] == 1 and p.current == 'start'                             # out of time: the board as it was
-    p = Pipe(tmp_path, {'C1': 1, 'C2': 0}); assert p.tool_nudge({'C1'}, tries=1)['tried'] == 1
+    p = Pipe(tmp_path, {'C1': 1, 'C2': 0}); assert p.tool_nudge({'C1'}, tries=1)['tried'] == 1 and not p.timed                                          # its number of tries is no clock
+    p = Pipe(tmp_path, {'C1': 1, 'C2': 0}); assert p.tool_nudge({'C1'}, budget_s=-1)['tried'] == 0 and p.timed == ['nudge_budget']
 
 
 def test_what_the_engine_leaves_beside_a_moved_part_goes_to_the_finishers(tmp_path, monkeypatch):
@@ -77,6 +79,7 @@ def test_a_loose_end_of_the_old_route_does_not_cost_the_connection(tmp_path, mon
 def test_the_flow_moves_parts_only_on_a_nearly_finished_board(tmp_path, monkeypatch):
     b = tmp_path / 'placed.kicad_pcb'; b.write_text(FULL, encoding='utf-8'); (tmp_path / 'placed.kicad_pro').write_text('{}'); made = []; asked = []; got = {'moves': MOVES[1:2], 'open': 0, 'copper': 3, 'routed': 'g'}
     class P:
+        deadline_hit = nondeterministic = False
         def __init__(self, cfg, board, log): made.append(cfg)
         def nudge_final(self, final, movable): asked.append((final, movable)); return got
         def move_parts(self, board, out, moves): assert board == str(b) and moves == MOVES[1:2]; open(out, 'w').close()

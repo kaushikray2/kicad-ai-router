@@ -219,7 +219,7 @@ def run_place(cfg, jd, options, write_status):
     tmp = os.path.join(jd, 'place.json.tmp')
     with open(tmp, 'w', encoding='utf-8') as f: json.dump(r, f, indent=1)
     os.replace(tmp, os.path.join(jd, 'place.json'))
-    write_status(status='done', placement={'faults': len(r['faults']), 'missed': len(r['findings']), 'open_after_test_route': r['open'], 'open_after_full_route': r.get('full_open'), 'copper_faults_added': r.get('copper_added'), 'moved': len(r['moved']), 'seed': r['seed'], 'tries': len(r['candidates']), 'seconds': r['seconds']}, **({'deadline_epoch': cfg['deadline_epoch'], 'deadline_hit': r['deadline_hit'], 'nondeterministic': r['deadline_hit']} if cfg.get('deadline_epoch') else {}))
+    write_status(status='done', placement={'faults': len(r['faults']), 'missed': len(r['findings']), 'open_after_test_route': r['open'], 'open_after_full_route': r.get('full_open'), 'copper_faults_added': r.get('copper_added'), 'moved': len(r['moved']), 'seed': r['seed'], 'tries': len(r['candidates']), 'seconds': r['seconds']}, **({'deadline_epoch': cfg['deadline_epoch'], 'deadline_hit': r['deadline_hit'], 'nondeterministic': r['nondeterministic']} if cfg.get('deadline_epoch') else {'nondeterministic': True} if r['nondeterministic'] else {}))
 
 def main():
     ap = argparse.ArgumentParser()

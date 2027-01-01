@@ -257,6 +257,46 @@ def _case_finish_attempt():
     return pipe
 
 
+def _case_reroute_time_limited():
+    # The engine ended the window reroute on its clock and still
+    # wrote a board: the label comes from its report.
+    pipe = _engine_shell()
+    pipe._worker = lambda *a, **k: {'status': 'locked'}
+    def fake_run(cmdline, stdout=None, stderr=None, timeout=None, **kw):
+        with open(cmdline[cmdline.index('-o') + 1], 'w') as f:
+            f.write('board')
+        with open(os.path.join(pipe.workdir, 'route-rw-%d.json' % pipe._oseq), 'w') as f:
+            json.dump({'exit_code': 0, 'time_limited': True, 'stopped_by': 'time'}, f)
+        return subprocess.CompletedProcess(cmdline, 0)
+    with _patched_run(fake_run):
+        try: pipe.tool_reroute_window('NET')
+        except Exception: pass  # the gate after it has no board to read here
+    return pipe
+
+
+def _case_portfolio_engine(eng, child):
+    # Freerouting and KRT are stopped by the worker itself, which
+    # reports it; the leg stays failed.
+    def case():
+        pipe = _shell()
+        pipe._worker = lambda *a, **k: {'status': 'run_failed', 'timeout_hit': True, 'timeout_children': [child]}
+        pipe._banned_for = lambda b: []
+        r = pipe._run_leg(eng)
+        assert r['board'] is None, r
+        return pipe
+    return case
+
+
+def _case_netlist_timeout():
+    pipe = _shell()
+    open(os.path.splitext(pipe.board_path)[0] + '.kicad_sch', 'w').close()
+    orig, which = pl.subprocess.run, pl.shutil.which
+    pl.subprocess.run = _boom_run; pl.shutil.which = lambda n: n
+    try: assert pipe._eng_power_netlist() is None
+    finally: pl.subprocess.run = orig; pl.shutil.which = which
+    return pipe
+
+
 def _oom_shell(confirmed):
     pipe = _engine_shell()
     def dead_run(cmdline, stdout=None, stderr=None, timeout=None, **kw):
@@ -302,6 +342,10 @@ CASES = [
     ('fix_census', 'fix_census', _case_fix_census),
     ('finish_attempt', 'finish_attempt', _case_finish_attempt),
     ('engine_oom', 'engine_oom', _case_engine_oom),
+    ('reroute_time_limited', 'engine_time_limited', _case_reroute_time_limited),
+    ('freerouting', 'freerouting', _case_portfolio_engine('freerouting', 'freerouting')),
+    ('krt', 'krt', _case_portfolio_engine('krt', 'krt')),
+    ('netlist_timeout', 'netlist_timeout', _case_netlist_timeout),
 ]
 
 

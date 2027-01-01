@@ -30,8 +30,7 @@ timed-out probe BEHIND every completed verdict.
 dies verdict-less, the worker result carries 'timeout_hit'; the
 Pipeline then labels the run non-deterministic through the #61
 channel (Pipeline.nondeterministic -> run_auto result -> run_job
-'nondeterministic') when cfg['deterministic'] is set, and does
-not label non-deterministic-mode runs.
+'nondeterministic'), whatever cfg['deterministic'] says.
 
 Run: python3 tests/test_probe_timeout_rank_label.py  (needs
 pcbnew for the worker load + the ilp board; skips without it)"""
@@ -134,12 +133,12 @@ def test_pipeline_labels_deterministic_run_on_timeout_hit():
     assert pipe2.deadline_hit is False  # #302
 
 
-def test_pipeline_no_label_without_deterministic_or_timeout():
-    pipe = _shell({})  # deterministic not set: no label
+def test_pipeline_labels_every_run_and_only_on_a_timeout():
+    pipe = _shell({})  # every run is labelled, not only a Reproducible one
     pipe._worker = lambda *a, **k: {'status': 'failed', 'timeout_hit': True}
     pipe.tool_finish_leg('NET')
     assert pipe.deadline_hit is False
-    assert pipe.nondeterministic is False
+    assert pipe.nondeterministic is True
     pipe2 = _shell({'deterministic': True})  # no timeout: no label
     pipe2._worker = lambda *a, **k: {'status': 'failed'}
     pipe2.tool_finish_leg('NET')
@@ -151,5 +150,5 @@ if __name__ == '__main__':
     test_probe_rank_timeout_behind_completed_verdict()
     test_ilp_leg_timeout_marks_result()
     test_pipeline_labels_deterministic_run_on_timeout_hit()
-    test_pipeline_no_label_without_deterministic_or_timeout()
+    test_pipeline_labels_every_run_and_only_on_a_timeout()
     print('probe timeout rank/label OK')

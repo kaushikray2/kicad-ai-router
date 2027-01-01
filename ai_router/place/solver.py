@@ -39,6 +39,10 @@ class SolverError(RuntimeError):
     pass
 
 
+class TooSlow(SolverError):
+    """The placer was stopped by the clock."""
+
+
 def track_and_gap(board_path):
     """Track width and clearance of the board's default net class (mm)."""
     try:
@@ -147,7 +151,7 @@ class EnginePlacer:
         cmd = [self.path, board, '-o', out, '--mode', 'full', '--seed', str(seed), '--threads', str(self.threads), '--effort', str(self.effort), '--no-decap-affinity', '--component-rules', 'off', '--beta', str(BETA), '--constraints', cf, '--json', rep]
         cmd += (['--exits', str(EXITS)] if supports(self.path, '--exits') else []) + (['--scratch'] if scratch else []) + list(extra)
         try: p = child.run(cmd, self.timeout_s)
-        except subprocess.TimeoutExpired: raise SolverError('the placer did not finish within %d s' % self.timeout_s)
+        except subprocess.TimeoutExpired: raise TooSlow('the placer did not finish within %d s' % self.timeout_s)
         # 0 legal, 2 written but with conflicts; anything else wrote nothing useful
         if p.returncode not in (0, 2) or not os.path.isfile(out): raise SolverError((p.stderr or p.stdout or '').strip()[-400:] or 'the placer stopped with code %s' % p.returncode)
         with open(rep, encoding='utf-8') as f: r = json.load(f)

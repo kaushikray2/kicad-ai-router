@@ -955,6 +955,14 @@ class Pipeline:
         if callable(_log):
             _log('run labelled non-deterministic: %s (#317)' % source)
 
+    def _note_timeouts(self, r, child):
+        # A worker command says with timeout_hit that one of its
+        # children was stopped by the clock, and with timeout_children
+        # which.  Every run is labelled, not only a Reproducible one:
+        # two runs of any kind may be compared.  Never deadline_hit,
+        # which gates the escalation to Variant A (#241, #302).
+        if (r or {}).get('timeout_hit'): self._mark_nondeterministic(','.join(r.get('timeout_children') or [child]))
+
     def _note_engine_flags_ignored(self, flags):
         # Phase 1 item 3 Step 2 (hold round): route_flags omitted
         # these ticked opt-in flags because the capability probe
@@ -1825,6 +1833,7 @@ class Pipeline:
                                 'kicadsexpr', '-o', out, sch],
                                capture_output=True, timeout=180)
             except Exception as e:
+                if isinstance(e, subprocess.TimeoutExpired): self._mark_nondeterministic('netlist_timeout')
                 self.log('power: netlist export failed: %s' % e)
                 return None
             if os.path.exists(out):
@@ -3258,6 +3267,7 @@ class Pipeline:
         except Exception as e:
             return {'engine': eng, 'status': 'failed', 'board': None,
                     'error': str(e)}
+        self._note_timeouts(r, eng)
         if not os.path.exists(outp):
             return {'engine': eng, 'status': 'no_board', 'board': None,
                     'seconds': (r or {}).get('seconds'),
@@ -4187,17 +4197,7 @@ class Pipeline:
                          *self._leg_ban_args(), *self._leg_layer_args(), *self._leg_skeleton_args(), *self._leg_domain_args())
         if r.get('budget_exhausted'):
             self.log('fix_violations: stage budget exhausted -- remaining faults not attempted, standing fixes kept (#316)')
-        if r.get('timeout_hit') and self.cfg.get('deterministic'):
-            # #307 through the #269 channel: the worker's per-fault
-            # DRC census child hit its wall-clock timeout, so this
-            # outcome depended on host timing -- label the run
-            # non-deterministic. #302: this sets the dedicated
-            # nondeterministic flag, NOT deadline_hit -- deadline_hit
-            # means the run's own deadline expired and gates Variant
-            # A escalation (orchestrator #241); a child timeout must
-            # not.
-            self._mark_nondeterministic(','.join(r.get('timeout_children') or ['fix_census']))
-            self.log('fix_violations: subprocess timeout (%s) in a deterministic run -- run labelled non-deterministic (#307)' % ','.join(r.get('timeout_children') or ['fix_census']))
+        self._note_timeouts(r, 'fix_census')
         if r.get('fixed') and os.path.exists(outp):
             prev = self.current; self.current = outp
             after = self.tool_gate()
@@ -4313,6 +4313,7 @@ class Pipeline:
             self.log('reroute_window %s: %s: %s (see %s)' % (net, _err, _tail, log_path))
             self._record('reroute_window', {'net': net, 'status': 'engine_failed', 'detail': _err, 'exit_reason': _rwj.get('exit_reason')})  # Phase 1 item 3 Step 2: the reroute leg's exit_reason rides its records too
             return {'status': 'engine_failed', 'net': net}
+        if _rwj.get('time_limited') or _rwj.get('stopped_by') == 'time': self._mark_nondeterministic('engine_time_limited')
         try: self._worker('refill', '--board', outp, '--out', outp)
         except Exception: pass
         if res.get('locks_file'):  # v1.10.1 (#50): restore the original lock flags before this board can be delivered
@@ -4466,7 +4467,8 @@ class Pipeline:
         while before.get('unconnected_total') and before['unconnected_total'] <= NUDGE_OPEN and n < tries:
             plan = ask('nudge_plan', {'movable': sorted(movable)}, '--board', self.current); better = False
             for m in plan.get('moves') or []:
-                if n >= tries or time.time() - t0 > budget_s: break
+                if n >= tries: break
+                if time.time() - t0 > budget_s: self._mark_nondeterministic('nudge_budget'); break
                 if self.deadline_passed(): break
                 n += 1; prev = self.current; outp = self._out('nudged')
                 r = ask('nudge_move', m, '--board', prev, '--out', outp)
@@ -4570,17 +4572,7 @@ class Pipeline:
         kb = _accept_key(before)
         extra = ['--attempt-select'] if self.cfg.get('attempt_select') else []
         r = self._worker('finish_leg', '--board', self.current, '--out', outp, '--net', net, '--tabu-file', os.path.join(self.workdir, 'attempt-tabu.json'), *self._leg_ban_args(), *extra, *self._leg_layer_args(), *self._leg_skeleton_args(), *self._leg_domain_args())  # #262: tabu file shared with ilp_repair for this run
-        if r.get('timeout_hit') and self.cfg.get('deterministic'):
-            # #269 through the #61 channel: a finisher child hit
-            # its wall-clock timeout (or a probe died verdict-
-            # less), so this outcome depended on host timing --
-            # label the run non-deterministic. #302: this sets
-            # the dedicated nondeterministic flag, NOT
-            # deadline_hit -- deadline_hit means the run's own
-            # deadline expired and gates Variant A escalation
-            # (orchestrator #241); a child timeout must not.
-            self._mark_nondeterministic(','.join(r.get('timeout_children') or ['finish_attempt']))
-            self.log('finish_leg %s: subprocess timeout (%s) in a deterministic run -- run labelled non-deterministic (#269)' % (net, ','.join(r.get('timeout_children') or ['finisher child'])))
+        self._note_timeouts(r, 'finish_attempt')
         if r.get('status') in ('routed', 'already_connected') and os.path.exists(outp):
             prev = self.current
             self.current = outp
@@ -4606,14 +4598,7 @@ class Pipeline:
         before = self.last_gate if self.last_gate is not None else self.tool_gate()
         kb = _accept_key(before)
         r = self._worker('long_leg', '--board', self.current, '--out', outp, '--net', net, *self._leg_ban_args(), *self._leg_layer_args(), *self._leg_skeleton_args(), *self._leg_domain_args())
-        if r.get('timeout_hit') and self.cfg.get('deterministic'):
-            # #293 through the #61 channel, exactly as finish_leg
-            # (#269): a long_attempt child hit its 900 s wall-clock
-            # timeout, so this outcome depended on host timing --
-            # label the run non-deterministic (#302 flag split:
-            # nondeterministic, not deadline_hit).
-            self._mark_nondeterministic(','.join(r.get('timeout_children') or ['long_attempt']))
-            self.log('long_finish %s: subprocess timeout (%s) in a deterministic run -- run labelled non-deterministic (#293)' % (net, ','.join(r.get('timeout_children') or ['long_attempt'])))
+        self._note_timeouts(r, 'long_attempt')
         if r.get('status') in ('routed', 'already_connected') and os.path.exists(outp):
             prev = self.current
             self.current = outp
@@ -4643,13 +4628,7 @@ class Pipeline:
         before = self.last_gate if self.last_gate is not None else self.tool_gate()
         kb = _accept_key(before)
         r = self._worker('ilp_repair', '--board', self.current, '--out', outp, '--nets', ','.join(nets), '--tabu-file', os.path.join(self.workdir, 'attempt-tabu.json'), *self._leg_ban_args(), *self._leg_layer_args(), *self._leg_skeleton_args(), *self._leg_domain_args())  # #262: tabu file shared with finish_leg for this run
-        if r.get('timeout_hit') and self.cfg.get('deterministic'):
-            # #269 through the #61 channel: an ilp leg hit its
-            # 600 s wall-clock timeout, so this outcome depended
-            # on host timing -- label the run non-deterministic
-            # (#302 flag split: nondeterministic, not deadline_hit).
-            self._mark_nondeterministic(','.join(r.get('timeout_children') or ['finish_attempt']))
-            self.log('ilp_repair %s: subprocess timeout (%s) in a deterministic run -- run labelled non-deterministic (#269)' % (','.join(nets), ','.join(r.get('timeout_children') or ['finish_attempt'])))
+        self._note_timeouts(r, 'finish_attempt')
         if r.get('routed') and os.path.exists(outp):
             prev = self.current
             self.current = outp
@@ -4686,15 +4665,7 @@ class Pipeline:
             r = self._worker('heal', *args)
             if r.get('timeout_hit'):
                 agg['timeout_hit'] = True
-                if self.cfg.get('deterministic'):
-                    # #294 through the #61 channel, exactly as
-                    # finish_leg (#269): a heal_attempt child hit
-                    # its 300 s wall-clock timeout, so this heal
-                    # outcome depended on host timing -- label the
-                    # run non-deterministic (#302 flag split:
-                    # nondeterministic, not deadline_hit).
-                    self._mark_nondeterministic(','.join(r.get('timeout_children') or ['heal_attempt']))
-                    self.log('heal[%s]: subprocess timeout (%s) in a deterministic run -- run labelled non-deterministic (#294)' % (net, ','.join(r.get('timeout_children') or ['heal_attempt'])))
+                self._note_timeouts(r, 'heal_attempt')
             agg['per_net'][net or '*'] = r.get('status')
             if r.get('bridges') and os.path.exists(outp):
                 prev = self.current

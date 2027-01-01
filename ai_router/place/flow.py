@@ -190,7 +190,13 @@ def route_fully(board, cfg, until=None, log=print):
     if until: c['deadline_epoch'] = until
     r = orchestrator.run_auto(c, pipeline.Pipeline(c, b, log), log); g = r.get('gate') or {}
     if g.get('unconnected_total') is None: raise RuntimeError('the full route came to no result')
-    return {'full_open': g['unconnected_total'], 'full_copper': g.get('copper_violations'), 'routed': r['final_board'], 'law': r.get('no_tracks_on'), 'ledgers': [_ledger(r['final_board'])], **_before(r['final_board'])}
+    return {**_timed(r.get('deadline_hit'), r.get('nondeterministic')), 'full_open': g['unconnected_total'], 'full_copper': g.get('copper_violations'), 'routed': r['final_board'], 'law': r.get('no_tracks_on'), 'ledgers': [_ledger(r['final_board'])], **_before(r['final_board'])}
+
+
+def _timed(limit, child):
+    """What the clock decided in an AUTO run of a placement."""
+    t = ['full_route_time'] * bool(limit) + ['full_route_step'] * bool(child)
+    return {'timed': t} if t else {}
 
 
 def _ledger(routed): return os.path.join(os.path.dirname(routed), 'ledger.json')
@@ -216,6 +222,7 @@ def nudge(r, cfg, until=None, log=print):
     if r.get('law'): c['no_tracks_on'] = r['law']  # the layers the routed board kept free
     time.sleep(1.1)                               # a working folder of its own
     p = pipeline.Pipeline(c, _full_board(r['board']), log); n = p.nudge_final(r['routed'], r['movable'])
+    r.update(_timed(p.deadline_hit, p.nondeterministic))       # also where nothing came of it
     if not n['moves'] or n['open'] is None or n['open'] >= r['full_open']: return {}
     b = os.path.join(os.path.dirname(r['board']), 'nudged.kicad_pcb'); p.move_parts(r['board'], b, n['moves']); _sidecars(r['board'], b)
     return {'full_open': n['open'], 'full_copper': n['copper'], 'routed': n['routed'], 'nudged': n['moves'], 'board': b, 'ledgers': (r.get('ledgers') or []) + [_ledger(n['routed'])]}
@@ -260,7 +267,7 @@ def _place(board_path, intent, cfg, work, seeds=range(1, TRIES + 1), keep=(), sc
     The result: `placed`, with its tracks where it was fully routed, and
     `unrouted`, the same placement without anything routing added, which the
     next round starts from."""
-    t0 = time.time(); os.makedirs(work, exist_ok=True); end = (cfg or {}).get('deadline_epoch'); hit = []
+    t0 = time.time(); os.makedirs(work, exist_ok=True); end = (cfg or {}).get('deadline_epoch'); hit = []; timed = set()
     def over(): return bool(end and time.time() >= end and (hit or hit.append(1) or True))
     with open(board_path, encoding='utf-8', newline='') as f: text = f.read()
     checked = precheck.check(board_path, text, (cfg or {}).get('kicad_cli'), set(keep) | {a['ref'] for a in ((intent or {}).get('placement') or {}).get('anchors') or []}, schematic=False, engine=(cfg or {}).get('tracemaker_path'), references=(cfg or {}).get('footprint_refs')); checked, own = precheck.sized(checked, sizes); bad = precheck.settle(checked, fix_parts, leave_out)
@@ -282,7 +289,10 @@ def _place(board_path, intent, cfg, work, seeds=range(1, TRIES + 1), keep=(), sc
     log('placement: %d parts, %d ties, %d groups, %d parts stay' % (len(parts.parts), len(spec['ties']), len(spec['clusters']), len(spec['anchors'])))
     sides = solver.side_flags(engine, stay_on_side(spec, parts)) if both_sides else []; arrange = scratch and solver.can_arrange(engine)
     seeds = list(seeds); short = route and len(seeds) > finals; res = []; errors = []
-    def judged(out, d, mv, t): return gate.judge(out, spec, d, cfg, movable=mv or None, route=route, time_s=t, threads=threads, lib=lib, intent=intent)
+    def clock(r): timed.update(r.pop('timed', None) or ()); return r
+    def slow(e):
+        if isinstance(e, (solver.TooSlow, subprocess.TimeoutExpired)): timed.add('placer_time' if isinstance(e, solver.TooSlow) else 'step_timeout')
+    def judged(out, d, mv, t): return clock(gate.judge(out, spec, d, cfg, movable=mv or None, route=route, time_s=t, threads=threads, lib=lib, intent=intent))
     def said(s, r, how=''): log('try %d%s: %d placement faults, %s connections left open by the %stest route, %d wishes missed' % (s, ' again' if how else '', len(r['faults']), '-' if r['open'] is None else r['open'], how or ('short ' if short else ''), len(r['findings'])))
     for s in seeds:
         if cancelled() or res and over(): break
@@ -294,7 +304,7 @@ def _place(board_path, intent, cfg, work, seeds=range(1, TRIES + 1), keep=(), sc
             r = judged(out, d, mv, quick_s if short else probe_s)
         except child.Cancelled: break
         except FAILED as e:
-            errors.append('try %d: %s' % (s, e)); log(errors[-1]); continue
+            slow(e); errors.append('try %d: %s' % (s, e)); log(errors[-1]); continue
         r.update(seed=s, legal=rep['legal'], movable=sorted(mv), stayed=[f for f in rep.get('fixed_parts') or [] if f.get('reason') in STAYS and f.get('ref')], arrangement=(rep.get('arrange') or {}).get('index', 0), packed=bool((rep.get('legalise') or {}).get('packed'))); res.append(r); said(s, r)
     if not res: raise RuntimeError('no placement came out. ' + '; '.join(errors))
     ranked = [res[i] for i in gate.order(res)]; w = ranked[0]
@@ -304,32 +314,35 @@ def _place(board_path, intent, cfg, work, seeds=range(1, TRIES + 1), keep=(), sc
             if cancelled() or over(): break
             try: n = judged(r['board'], os.path.dirname(r['board']), set(r['movable']), probe_s)
             except child.Cancelled: break
-            except FAILED as e: errors.append('try %d again: %s' % (r['seed'], e)); log(errors[-1]); continue
+            except FAILED as e: slow(e); errors.append('try %d again: %s' % (r['seed'], e)); log(errors[-1]); continue
             n['short_open'] = r['open']; r.update(n); last.append(r); said(r['seed'], r, 'long ')
         ranked = [last[i] for i in gate.order(last)] + [r for r in ranked if not any(r is q for q in last)]; w = ranked[0]
     ways = []                                     # the test route has no finishing steps: where it leaves connections open, only the real thing tells
     if full and route and w['open']:
         until = min((t for t in (time.time() + full_s if full_s else None, end) if t), default=None)
         for r in ranked[:full]:
-            if cancelled() or over() or (until and time.time() >= until): break
+            if cancelled() or over(): break
+            if until and time.time() >= until: timed.add('full_route_time'); break
             t1 = time.time(); log('try %d: routing it fully' % r['seed'])
-            try: _give_intent(r['board'], intent); r['bare_copper'] = r.get('own_copper') or 0; r.update(route_fully(r['board'], cfg, until, log))
+            try: _give_intent(r['board'], intent); r['bare_copper'] = r.get('own_copper') or 0; r.update(clock(route_fully(r['board'], cfg, until, log)))
             except child.Cancelled: break
-            except FAILED as e: errors.append('try %d, full route: %s' % (r['seed'], e)); log(errors[-1]); continue
+            except FAILED as e: slow(e); errors.append('try %d, full route: %s' % (r['seed'], e)); log(errors[-1]); continue
             r['full_s'] = round(time.time() - t1); ways.append(r); log('try %d: %s connections open after the full route' % (r['seed'], r['full_open']))
             if r['full_open'] == 0: break
         if ways: w = gate.routed(ways)[0]
         stop = min(time.time() + pipeline.NUDGE_S, end or float('inf'))     # its own time: full routes that ran into their limit would leave none
         for r in gate.routed(ways):
-            if not w['full_open'] or cancelled() or over() or time.time() >= stop: break
+            if not w['full_open'] or cancelled() or over(): break
+            if time.time() >= stop: timed.add('nudge_budget'); break
             try:
-                n = nudge(r, cfg, stop, log)
+                try: n = nudge(r, cfg, stop, log)
+                finally: clock(r)
                 if not n: continue
                 j = gate.judge(n['board'], spec, os.path.dirname(n['board']), cfg, movable=set(r['movable']) or None, route=False, lib=lib); n.update(faults=j['faults'], findings=j['findings'], bare_copper=j['own_copper'], own_copper=max(0, (r.get('own_copper') or 0) + j['own_copper'] - r['bare_copper'])); n['findings'] += [f for f in r['findings'] if f['kind'] == 'walled' and not {m['ref'] for m in n['nudged']} & set(f['refs'])]; new = dict(r, **n)
                 if gate.routed([r, new])[0] is new: r.update(n); w = gate.routed(ways)[0]
                 else: log('try %d: the moves are not kept: they connect more but cost a rule or a placement fault' % r['seed'])
             except child.Cancelled: break
-            except FAILED as e: errors.append('try %d, moving parts: %s' % (r['seed'], e)); log(errors[-1])
+            except FAILED as e: slow(e); errors.append('try %d, moving parts: %s' % (r['seed'], e)); log(errors[-1])
         if w.get('full_open'): over()                 # the limit may have cut the last step short
     def finish(path, name, fill):
         with open(path, encoding='utf-8', newline='') as f: t = precheck.hold(f.read(), held, on=False)
@@ -339,6 +352,6 @@ def _place(board_path, intent, cfg, work, seeds=range(1, TRIES + 1), keep=(), sc
     start, placed = finish(w['board'], 'unrouted', False); final, placed = finish(w.get('routed') or w['board'], 'placed', bool(w.get('routed')))
     if w.get('routed'): _sidecars(w['routed'], final)         # with the net classes and rules the design intent added for the tracks
     out = {'version': 1, 'placed': final, 'unrouted': start, 'seed': w['seed'], 'legal': w['legal'], 'faults': w['faults'], 'findings': w['findings'], 'open': w['open'], 'full_open': w.get('full_open'), 'full_copper': w.get('full_copper'), 'copper_added': None if w.get('full_copper') is None else max(0, w['full_copper'] - (w.get('own_copper') or 0)), 'routed': w.get('routed'), 'ledgers': w.get('ledgers') or [], 'nudged': w.get('nudged') or [], 'vias': w['vias'], 'length_mm': w['length_mm'],
-           'moved': moved(positions(bare), positions(placed)), 'spec': spec, 'connectors': [r for r in w['movable'] if (parts.parts.get(r) or {}).get('cls') == 'conn' and not r.startswith('JP')], 'removed_copper': gone, 'both_sides': bool(both_sides), 'packed': w['packed'], 'stayed': w.get('stayed') or [], 'repaired': fixed, 'left_out': leave_out, 'part_notes': [r for r in checked if r['level'] == 'note'], 'errors': errors, 'deadline_hit': bool(hit), 'seconds': round(time.time() - t0, 1),
+           'moved': moved(positions(bare), positions(placed)), 'spec': spec, 'connectors': [r for r in w['movable'] if (parts.parts.get(r) or {}).get('cls') == 'conn' and not r.startswith('JP')], 'removed_copper': gone, 'both_sides': bool(both_sides), 'packed': w['packed'], 'stayed': w.get('stayed') or [], 'repaired': fixed, 'left_out': leave_out, 'part_notes': [r for r in checked if r['level'] == 'note'], 'errors': errors, 'deadline_hit': bool(hit), 'nondeterministic': bool(hit or timed), 'time_limits': sorted(timed), 'seconds': round(time.time() - t0, 1),
            'candidates': [{k: r[k] for k in ('seed', 'arrangement', 'legal', 'open', 'vias', 'length_mm', 'short_open', 'full_open', 'full_copper', 'full_s') if k in r} | {'faults': len(r['faults']), 'missed': len(r['findings'])} for r in res]}
     _write(os.path.join(work, 'result.json'), json.dumps(out, indent=1)); return out

@@ -522,6 +522,12 @@ If 1 to 4 do not reach 15 of 22, stop and report which boards miss and why; anot
 5. **Determinism labels:**
    - every wall-clock timeout marks a run non-deterministic (#269 follow-up);
    - adopt the engine's deterministic gate protocol for engine A/Bs.
+   - **Status (2027-01-01): labels built** on branch `phase4-determinism`, not merged. Labels only: no step is accepted, refused or run differently.
+     - The five worker steps (`finish_leg`, `long_finish`, `ilp_repair`, `heal`, `fix_violations`) labelled only a run with the Reproducible setting. Now every run is labelled.
+     - Newly labelled: a window reroute the engine ended on time, Freerouting and KRT stopped by their limits, the exact size count inside `fix_violations`, the schematic netlist export, the time budget of `tool_nudge`.
+     - A placement says which limits decided it (`time_limits` in `place.json`, `nondeterministic` in the job): test route, full route, moving parts, the placer, and a step that timed out. Before, only the job's own time limit counted.
+     - Not labelled: the setup checks of the intent wizard and of the HV report, which decide no routing.
+   - **Protocol for comparing two engines:** one worker container, the same input files, `--deterministic --no-kb --seed 1 --work N` without `--time`, the plugin's own flags for each mode; compare the written boards byte for byte, and count a run only when both engines ended with code 0 or 3. Without that last check two engines that refuse the same flags look identical: in the 1.0.0 comparison `--repair off` with `--route-open-only` did so on 39 of 71 boards.
 
 **Exit:** dev-set completion and clean pass improve on the Phase 1 exam baseline at equal wall time, without regression on the 7-board set.
 

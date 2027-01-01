@@ -22,7 +22,7 @@ system python3 (which can import pcbnew on the host). Every subcommand
 prints exactly one JSON object on the last stdout line.
 
 Subcommands: strip, summary, scorecard, finish_leg, stitch"""
-import sys, os, json, math, argparse, heapq
+import sys, os, json, math, argparse, heapq, subprocess
 import numpy as np
 import pcbnew
 
@@ -934,7 +934,8 @@ def cmd_size_census(board_path):
 def _size_census_child(board_file, timeout):
     # In its own process: a second LoadBoard here could switch the
     # project settings under the board being edited.
-    res, _err = _worker_child([sys.executable, os.path.abspath(__file__), 'size_census', '--board', board_file, '--result', board_file + '.sizes.json'], board_file + '.sizes.json', timeout)
+    res, err = _worker_child([sys.executable, os.path.abspath(__file__), 'size_census', '--board', board_file, '--result', board_file + '.sizes.json'], board_file + '.sizes.json', timeout)
+    if (err or {}).get('reason') == 'timeout': return {'timed_out': True}
     return res if (res or {}).get('status') == 'ok' else {}
 
 def _drc_fault_census(board_file, kicad_cli, timeout=900):
@@ -973,7 +974,9 @@ def _drc_fault_census(board_file, kicad_cli, timeout=900):
     out = {'faults': n, 'unconnected': len(uncs), 'pour_unconnected': pour}
     if any(t in drc_caps.COUNTABLE for t in drc_caps.capped_types(kinds)):
         listed = dict(kinds)
-        kinds, used = drc_caps.use_exact(kinds, _size_census_child(board_file, min(timeout, 300)))
+        sizes = _size_census_child(board_file, min(timeout, 300))
+        if sizes.get('timed_out'): out['timed_out'] = True  # the counts stay minimums, so the fix cannot stand
+        kinds, used = drc_caps.use_exact(kinds, sizes)
         out['faults'] += sum(kinds[t] - listed[t] for t in used)
         for t in used: kinds.pop(t)  # counted exactly, so no longer a minimum
     capped = drc_caps.capped_types(kinds)
@@ -1161,6 +1164,7 @@ def cmd_fix_violations(board_path, out_path, faults, kicad_cli='kicad-cli', budg
                     _rollback_to_snapshot(b, snap)
                     attempts.append({'net': net, 'outcome': 'census_error', 'reason': cerr, 'faults_before': census_before['faults'], 'faults_after': None, 'unconnected_before': census_before['unconnected'], 'unconnected_after': None, 'pour_before': census_before['pour_unconnected'], 'pour_after': None})
                     break
+                if census_before.get('timed_out') or census_after.get('timed_out'): timeout_hit = True; timeout_children.append('size_census')
                 att = {'net': net, 'faults_before': census_before['faults'], 'faults_after': census_after['faults'],
                        'unconnected_before': census_before['unconnected'], 'unconnected_after': census_after['unconnected'],
                        'pour_before': census_before['pour_unconnected'], 'pour_after': census_after['pour_unconnected']}
@@ -2691,7 +2695,7 @@ def cmd_finish_leg(board_path, out_path, net, attempt_select=False):
         return {'status': 'already_connected', 'net': net}
     attempted = False
     tabu_all = []  # #262: (board sha, net, victims) attempts skipped this call
-    wc_hit = False  # #269: set when a child's wall-clock fate -- a subprocess timeout, or a probe dying verdict-less -- decided part of this leg; reported as 'timeout_hit' so the pipeline can label a deterministic run non-deterministic (#61 channel)
+    wc_hit = False  # #269: set when a child's wall-clock fate -- a subprocess timeout, or a probe dying verdict-less -- decided part of this leg; reported as 'timeout_hit' so the pipeline can label the run non-deterministic (#61 channel)
     wc_kids = set()  # owner addendum on #269: WHICH child timed out ('finish_probe' / 'finish_attempt'), reported as 'timeout_children' so the ledger record distinguishes a timeout from a real deadline
     probed_all = []
     routed_res = None
@@ -3318,7 +3322,7 @@ def cmd_long_leg(board_path, out_path, net):
     if len(pclusters) <= 1:
         return {'status': 'already_connected', 'net': net}
     board_in = board_path; routed_res = None
-    timeout_hit = False  # #293: set when a long_attempt child hits its 900 s wall clock; reported as 'timeout_hit' so the pipeline labels a deterministic run non-deterministic (#269 channel)
+    timeout_hit = False  # #293: set when a long_attempt child hits its 900 s wall clock; reported as 'timeout_hit' so the pipeline labels the run non-deterministic (#269 channel)
     for _round in range(3):
         fd, rpath = tempfile.mkstemp(suffix='.json'); os.close(fd)
         cmdline = [sys.executable, os.path.abspath(__file__), 'long_attempt',
@@ -3787,7 +3791,7 @@ def cmd_heal(board_path, out_path, only=None):
         if n and n not in pour: pour.append(n)
     if only: pour = [n for n in pour if n in only]
     healed, failed, bridges = [], [], 0
-    timeout_hit = False  # #294: set when a heal_attempt child hits its 300 s wall clock; reported as 'timeout_hit' so the pipeline labels a deterministic run non-deterministic (#269 channel)
+    timeout_hit = False  # #294: set when a heal_attempt child hits its 300 s wall clock; reported as 'timeout_hit' so the pipeline labels the run non-deterministic (#269 channel)
     board_in = board_path
     for net in pour:
         was_split = False; net_failed = False
@@ -4800,6 +4804,7 @@ def cmd_freeroute(board_path, out_path, passes=50, banned=None):
     except Exception as e:
         shutil.rmtree(d, ignore_errors=True)
         res = {'status': 'run_failed', 'detail': str(e)[:200]}
+        if isinstance(e, subprocess.TimeoutExpired): res.update(timeout_hit=True, timeout_children=['freerouting'])
         if law is not None: res['dsn_law'] = law
         return res
     if p.returncode != 0:
@@ -4922,7 +4927,7 @@ def cmd_krt_route(board_path, out_path, banned=None):
         tail = ((p.stdout or '')[-300:] + (p.stderr or '')[-200:])
     except Exception as e:
         shutil.rmtree(d, ignore_errors=True)
-        return {'status': 'run_failed', 'detail': str(e)[:200]}
+        return dict({'status': 'run_failed', 'detail': str(e)[:200]}, **({'timeout_hit': True, 'timeout_children': ['krt']} if isinstance(e, subprocess.TimeoutExpired) else {}))
     if p.returncode != 0:
         # (#321): autoroute.py exits 0 whenever it ships a board.
         shutil.rmtree(d, ignore_errors=True)

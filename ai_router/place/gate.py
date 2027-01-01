@@ -328,8 +328,12 @@ def probe(board, out, cfg, time_s=600, threads=8, intent=None):
     for e in ('.kicad_pro', '.kicad_dru'):                # the rules it was routed by
         s = os.path.splitext(pipe.base if pipe else board)[0] + e
         if os.path.isfile(s): shutil.copyfile(s, os.path.splitext(out)[0] + e)
+    try:
+        with open(rep, encoding='utf-8', errors='replace') as f: t = json.load(f)
+        limited = bool(t.get('time_limited') or t.get('stopped_by') == 'time')
+    except (OSError, ValueError, AttributeError): limited = False
     with open(out, encoding='utf-8') as f: b = kicad_text.Board(f.read())
-    return {'vias': len(b.vias), 'length_mm': round(sum(math.hypot(x2 - x1, y2 - y1) for segs in b.tracks().values() for _l, x1, y1, x2, y2, _w in segs), 1)}
+    return {**({'timed': ['test_route_time']} if limited else {}), 'vias': len(b.vias), 'length_mm': round(sum(math.hypot(x2 - x1, y2 - y1) for segs in b.tracks().values() for _l, x1, y1, x2, y2, _w in segs), 1)}
 
 
 def judge(board, spec, work, cfg, movable=None, route=True, time_s=600, threads=8, lib=None, intent=None):

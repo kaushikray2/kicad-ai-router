@@ -227,3 +227,19 @@ def test_a_run_that_finished_does_not_say_it_was_cut_short(placed, monkeypatch):
 def test_the_time_limit_holds_on_this_computer_too(monkeypatch):
     D, d = dialog(monkeypatch, None, {'time_limit_s': 60}); got = []; d.engine = None; d.rev.run_here = lambda cfg, *a, **k: got.append(cfg) or 'r'
     assert D.PlaceDialog._local(d, 1, True) == 'r' and 0 < got[0]['deadline_epoch'] - time.time() <= 60 and 'deadline_epoch' not in d.cfg
+
+
+def test_a_result_the_clock_decided_says_so(placed, monkeypatch):
+    _b, run = placed; r = run(seeds=(1,)); assert r['nondeterministic'] is False and r['time_limits'] == []
+    probe = gate.probe; monkeypatch.setattr(gate, 'probe', lambda *a: dict(probe(*a), timed=['test_route_time'])); r = run(seeds=(1,)); assert r['nondeterministic'] and r['time_limits'] == ['test_route_time'] and not r['deadline_hit']
+    monkeypatch.setattr(gate, 'probe', probe); full = full_route({1: 1}); monkeypatch.setattr(flow, 'route_fully', lambda *a: dict(full(*a), timed=['full_route_step']))
+    def nudge(r, *a): r['timed'] = ['full_route_time']; return {}
+    monkeypatch.setattr(flow, 'nudge', nudge); assert run(seeds=(1,), full=1)['time_limits'] == ['full_route_step', 'full_route_time']      # also where the moves came to nothing
+    monkeypatch.setattr(flow, 'nudge', lambda *a: (_ for _ in ()).throw(subprocess.TimeoutExpired('x', 1))); assert 'step_timeout' in run(seeds=(1,), full=1)['time_limits']
+
+
+def test_what_the_clock_did_to_a_full_route_is_passed_on(tmp_path, monkeypatch):
+    from ai_router import orchestrator, pipeline
+    b = tmp_path / 'placed.kicad_pcb'; b.write_text(FULL, encoding='utf-8'); monkeypatch.setattr(pipeline, 'Pipeline', lambda *a: 'pipe')
+    for more, want in (({}, None), ({'deadline_hit': True}, ['full_route_time']), ({'nondeterministic': True}, ['full_route_step'])):
+        monkeypatch.setattr(orchestrator, 'run_auto', lambda *a: dict({'final_board': 'f', 'gate': {'unconnected_total': 1}}, **more)); assert flow.route_fully(str(b), {}).get('timed') == want

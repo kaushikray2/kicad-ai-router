@@ -153,11 +153,11 @@ def test_pipeline_labels_long_finish_on_timeout_hit():
     assert pipe.deadline_hit is False  # #302: a child timeout is not a run deadline
 
 def test_pipeline_long_finish_no_label_controls():
-    pipe = _shell({})  # deterministic not set: no label
+    pipe = _shell({})  # every run is labelled, not only a Reproducible one
     pipe._worker = lambda *a, **k: {'status': 'failed', 'timeout_hit': True, 'timeout_children': ['long_attempt']}
     pipe.tool_long_finish('NET')
     assert pipe.deadline_hit is False
-    assert pipe.nondeterministic is False
+    assert pipe.nondeterministic is True
     pipe2 = _shell({'deterministic': True})  # no timeout: no label
     pipe2._worker = lambda *a, **k: {'status': 'failed'}
     pipe2.tool_long_finish('NET')

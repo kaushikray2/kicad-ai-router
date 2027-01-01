@@ -69,6 +69,14 @@ steps after the last engine pass; the acceptance keys are unchanged.
 - What it does not do: mlab's last ground island is walled in by
   several nets at once, and no via or single lifted net frees it.
 
+**Every result the clock decided says so.** A step stopped by a time
+limit can end differently on a slower computer. Five repair steps said so
+only with the "Reproducible run" setting, and a few limits never did
+(window reroute, Freerouting, KRT, the schematic netlist, moving small
+parts, and everything in automatic placement except the job's own limit).
+All set `nondeterministic` now, with the cause in the ledger, or in
+`time_limits` for a placement. Routing decisions are unchanged.
+
 **Automatic placement (Phase 3), experimental and off until turned on.**
 "Place parts (experimental)..." in the plugin window, which asks before
 the first use (config key `placement`), and `POST /api/place` on a

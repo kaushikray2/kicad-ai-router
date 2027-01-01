@@ -109,11 +109,11 @@ def test_pipeline_labels_heal_on_timeout_hit():
     assert agg.get('timeout_hit') is True, agg
 
 def test_pipeline_heal_no_label_controls():
-    pipe = _shell({})  # deterministic not set: no label
+    pipe = _shell({})  # every run is labelled, not only a Reproducible one
     pipe._worker = lambda *a, **k: dict(_HEAL_TIMEOUT_RES)
     pipe.tool_heal()
     assert pipe.deadline_hit is False
-    assert pipe.nondeterministic is False
+    assert pipe.nondeterministic is True
     pipe2 = _shell({'deterministic': True})  # no timeout: no label
     pipe2._worker = lambda *a, **k: {'status': 'no_path', 'bridges': 0, 'healed': [], 'failed': []}
     pipe2.tool_heal()
