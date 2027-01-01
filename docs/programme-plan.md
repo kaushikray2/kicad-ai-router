@@ -519,6 +519,19 @@ If 1 to 4 do not reach 15 of 22, stop and report which boards miss and why; anot
    
    Otherwise P2.3 is requested from TraceMaker (T3) and called through `--reroute-window`.
 4. **Engineered-net routing order:** marked nets first, pairs via `--pair-negotiate`, length/delay tuning (`cmd_meander` vs engine tuning A/B; keep the winner).
+   - **Status (2027-01-01): IN PROGRESS.** Marked nets already go first (`_engineered_first_nets`). `--pair-negotiate` stays opt-in; not measured here.
+   - **Length matching: the engine wins, by its `--bus NAME=PATTERN` option with the groups named.** Two Phase 2 intent boards with 2 mm groups, same base board, KiCad 10.0.9 DRC, TraceMaker 1.0.0+3ce029b, `--deterministic --work 3000000 --seed 1`; ML350 `tm-release/skew`:
+
+     | Length violations (`skew_out_of_range`) | ondras12345 | ANYB0DYTH3R3 |
+     |---|---|---|
+     | Engine as the plugin calls it | 15 | 18 |
+     | Then the plugin's `cmd_meander` (AUTO runs of 2026-12-26/27, `phase2-merge/intent/routes*`) | 15 (0 of 15 tries kept) | 18 (0 of 18 kept) |
+     | Engine, `--buses` (finds groups by name) | 7 | 18 |
+     | Engine, groups named with `--bus` | **3** | **0** |
+
+     Nothing open and no other copper fault more in any engine run, and no longer run time. Only two boards, and straight engine runs, not AUTO.
+   - Why `cmd_meander` never helps: its lobes are 45 degree ramps, which need about 3 mm of straight track for each mm added, all in one segment. All six nets asked again on the finished boards gave "span too short".
+   - Next: AUTO passes each length group of the intent as a `--bus`; whole AUTO runs with and without it; `cmd_meander` stays as the fallback.
 5. **Determinism labels:**
    - every wall-clock timeout marks a run non-deterministic (#269 follow-up);
    - adopt the engine's deterministic gate protocol for engine A/Bs.
