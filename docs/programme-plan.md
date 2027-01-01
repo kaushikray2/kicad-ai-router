@@ -518,6 +518,20 @@ If 1 to 4 do not reach 15 of 22, stop and report which boards miss and why; anot
    - the **windowed negotiated reroute** (P2.3) built on the A* kernel's new `extra_cost` entry point with its own identity battery.
    
    Otherwise P2.3 is requested from TraceMaker (T3) and called through `--reroute-window`.
+
+   **Status (2027-01-01): DONE, on branch `phase4-determinism`, not merged. None of the three is worth building; looking into them uncovered a crash, which is fixed.** Measured on the 33 saved boards of item 2 (KiCad 10.0.9, engine phase-4-end a013f365, old = plugin 1de9bbd, fixed = 1edeea0; ML350 `phase4-item3`):
+   - **P2.2 KILLED.** Of 134 open nets, 30 have no way through even with every other signal track near them lifted, and for 22 no set of blockers is found. For the rest up to five sets were tried instead of one: 0 nets more.
+   - **P2.4 dropped.** The finisher's paths are already the shortest 45 degree paths. Collapsing staircases would only take out corners, not copper or open connections.
+   - **P2.3 KILLED**, engine `--reroute-window` with 8 mm around each open connection (item 2 had tried 3 mm):
+
+     | 32 boards | Connections open, before and after | Time |
+     |---|---|---|
+     | Python steps, old | 217 to 198 | 3.3 h |
+     | Python steps, fixed | 217 to **197** | 3.5 h |
+     | Window reroute, 8 mm | 217 to 212 | 6.7 h |
+
+     The 33rd board (sfast_ovc) is left out: with the fix its one `finish_leg` ran into the 1,800 s limit of the step and the measuring script stopped; AUTO logs that and goes on. The old code needed 1,490 s there and closed nothing either.
+   - **The crash:** in KiCad 10 `board.Remove(item)` gives the item to Python, and when Python frees it the binding can break for the rest of the process. 28 finishing attempts on these boards died that way, mostly attempts that move two nets; they were reported as plain failures. `board.RemoveNative(item)` does not do this and is now used throughout `worker.py`. 4 of the 28 attempts route now, which closes one connection more.
 4. **Engineered-net routing order:** marked nets first, pairs via `--pair-negotiate`, length/delay tuning (`cmd_meander` vs engine tuning A/B; keep the winner).
    - **Status (2027-01-01): IN PROGRESS.** Marked nets already go first (`_engineered_first_nets`). `--pair-negotiate` stays opt-in; not measured here.
    - **Length matching: the engine wins, by its `--bus NAME=PATTERN` option with the groups named.** Two Phase 2 intent boards with 2 mm groups, same base board, KiCad 10.0.9 DRC, TraceMaker 1.0.0+3ce029b, `--deterministic --work 3000000 --seed 1`; ML350 `tm-release/skew`:

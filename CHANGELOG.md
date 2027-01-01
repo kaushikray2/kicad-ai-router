@@ -32,6 +32,11 @@ lengths were only mended afterwards, and there was seldom room.
   adds a KiCad fault is undone. Routing legs that run side by side used
   to ignore the markings; they know them now.
 
+**Finishing attempts that move two tracks no longer crash.** KiCad 10's
+Python binding could break after a track was removed from the board, and
+the attempt then counted as a plain failure. 28 attempts on 33 saved
+boards died that way; 4 of them route now (KiCad 10.0.9, plugin 1edeea0).
+
 **AUTO closes more of what the engine leaves open.** Two changes to the
 steps after the last engine pass; the acceptance keys are unchanged.
 
