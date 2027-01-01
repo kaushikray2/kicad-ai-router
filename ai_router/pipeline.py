@@ -1739,6 +1739,11 @@ class Pipeline:
                                  'length_mm': _m.hypot(t['x2'] - t['x1'], t['y2'] - t['y1']),
                                  'width_mm': t['w']})
             out[net] = _lengthmatch.member_stats(segs, layers)
+            # KiCad's length and skew checks, and the engine's, count the
+            # height of each via.  Without it a group the engine had
+            # matched looked up to 13 mm out, and "correcting" one net
+            # took the others out of KiCad's limit.
+            out[net]['length_mm'] += sum(v.get('height_mm') or 0.0 for v in (facts.get(net) or {}).get('vias', []))
         return out
 
     def tool_length_match(self):
@@ -1774,7 +1779,7 @@ class Pipeline:
                 'against self-coupling (H_diel = dielectric to the nearest '
                 'pour plane, 0 when no stackup/pour); residual coupling '
                 'beyond the spacing rule is not modelled',
-                'via barrel length is not counted in member length']
+                'via height counts in the length as in KiCad\'s own check, not in the delay']
             for net, m in ev['members'].items():
                 if m['within_tolerance']:
                     continue
@@ -1788,8 +1793,10 @@ class Pipeline:
                 need = _lengthmatch.meander_need(m, entry, rate)
                 if need is None or need <= 0:
                     continue
-                r = self._eng_gate_try('meander', ['--net', net, '--add-mm', '%.3f' % need],
-                                       'meander')
+                # the key does not count length faults, so KiCad's total
+                # has to agree that the meander made nothing worse
+                r = self._eng_gate_try('meander', ['--net', net, '--add-mm', '%.3f' % need], 'meander',
+                                       extra_ok=lambda b, a: (a.get('violations_total') or 0) <= (b.get('violations_total') or 0))
                 if r.get('added_mm') == 0:
                     # a no-op meander (the worker found no legal
                     # site) is not an adoption, whatever the gate

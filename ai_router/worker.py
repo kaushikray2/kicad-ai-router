@@ -6641,6 +6641,45 @@ def cmd_meander(board_path, net, add_mm):
     return last
 
 
+def _via_heights(b, board_path):
+    """KiCad's height of a via between two copper layers, for its length
+    and skew checks: {layer id: (top, bottom)} in mm down the stackup, an
+    inner layer counted by half.  Empty when the project leaves height out
+    of lengths.  No stackup in the file: KiCad's default one."""
+    ds = b.GetDesignSettings()
+    stack = copper_stack(b); n = len(stack)
+    if n < 2 or not getattr(ds, 'm_UseHeightForLengthCalcs', True):
+        return {}
+    rows = [e for e in _stackup_entries(board_path) or [] if e['type'] == 'copper' or _is_dielectric(e)]
+    if sum(e['type'] == 'copper' for e in rows) != n:
+        masks = sum(0.01 for l in (pcbnew.F_Mask, pcbnew.B_Mask) if b.IsLayerEnabled(l))
+        gap = (mm(ds.GetBoardThickness()) - 0.035 * n - masks) / (n - 1)
+        rows = [{'type': t, 'thickness_mm': h} for _k in range(n) for t, h in (('copper', 0.035), ('core', gap))][:-1]
+    out, z, k = {}, 0.0, 0
+    for e in rows:
+        t = e['thickness_mm'] or 0.0
+        if e['type'] == 'copper':
+            half = 0.0 if k in (0, n - 1) else t / 2
+            out[stack[k]] = (z + half, z + t - half); k += 1
+        z += t
+    return out
+
+
+def _via_height(via, tracks, pads, heights):
+    """The height between the outermost layers the via joins: those of
+    the net's tracks that end in it and of the pad it is in."""
+    at, r = via.GetPosition(), via.GetWidth(pcbnew.F_Cu) / 2.0
+    on = {t.GetLayer() for t in tracks if any(math.hypot(q.x - at.x, q.y - at.y) <= r for q in (t.GetStart(), t.GetEnd()))}
+    for p in pads:
+        if p.HitTest(at, int(r)):
+            cu = [l for l in heights if p.IsOnLayer(l)]
+            if p.GetAttribute() == pcbnew.PAD_ATTRIB_PTH: cu = [pcbnew.B_Cu if p.GetParentFootprint().IsFlipped() else pcbnew.F_Cu]
+            on |= set(cu[:1])
+            break
+    on = [heights[l] for l in on if l in heights]
+    return max(0.0, max(z for _a, z in on) - min(a for a, _z in on)) if len(on) > 1 else 0.0
+
+
 def cmd_powergeom(board_path, nets_csv):
     # Per-net copper facts for the power planner (#68 Step 2): tracks,
     # vias, pads (with copper layers) and filled zone outlines.
@@ -6648,14 +6687,18 @@ def cmd_powergeom(board_path, nets_csv):
     refill(b)
     want = [n for n in nets_csv.split(',') if n]
     out = {}
+    heights = _via_heights(b, board_path)
     for net in want:
         f = {'tracks': [], 'vias': [], 'pads': [], 'zones': []}
+        mine = [t for t in b.GetTracks() if t.GetNetname() == net and t.Type() != pcbnew.PCB_VIA_T]
+        my_pads = [p for fp in b.GetFootprints() for p in fp.Pads() if p.GetNetname() == net]
         for t in b.GetTracks():
             if t.GetNetname() != net:
                 continue
             if t.Type() == pcbnew.PCB_VIA_T:
                 f['vias'].append({'x': mm(t.GetPosition().x), 'y': mm(t.GetPosition().y),
-                                  'drill': mm(t.GetDrill()), 'uuid': t.m_Uuid.AsString()})
+                                  'drill': mm(t.GetDrill()), 'uuid': t.m_Uuid.AsString(),
+                                  'height_mm': _via_height(t, mine, my_pads, heights)})
             elif t.Type() == pcbnew.PCB_TRACE_T:
                 f['tracks'].append({'uuid': t.m_Uuid.AsString(),
                                     'layer': b.GetLayerName(t.GetLayer()),
