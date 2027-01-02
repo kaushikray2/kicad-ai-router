@@ -671,7 +671,14 @@ If 1 to 4 do not reach 15 of 22, stop and report which boards miss and why; anot
 
 **Skipped, abandoned in our fork:** GPU, Metal, macOS.
 
-**Open question for the owner:** upstream also builds the engine for Windows without WSL or Docker. The code is in our tree; nobody builds or tests it here.
+**Step 4: the engine as a Windows program, without Docker or WSL (owner, 2027-01-01: "Add Windows").** Status: PLANNED, after steps 1 to 3. The plugin can already run on the desktop without a backend (#319), but on Windows it lacks the engine: releases are Linux builds. Upstream's Windows port is in our tree (presets `windows-cpu` and `windows-dist`, MSYS2 UCRT64), but it has never been built here.
+1. Build router and placer on Windows and run the engine's test suite there. This needs MSYS2 installed on the owner's PC or a CI machine.
+2. Same boards, same `--deterministic --seed 1 --work N` on Windows and Linux: the written boards must be the same, or every difference explained. Compare the time too.
+3. A Windows job in the engine's CI, and a Windows zip in its release, built and tested like the Linux one. Both change workflow files.
+4. Plugin: find the engine on Windows, check its version and checksum against the pin as the Docker image does, and say clearly when it is missing. Whether the engine ships inside the plugin package or as a separate download is decided then (size, and the licence text that must go with it).
+5. Whole AUTO runs in KiCad on Windows without Docker, on development boards, against the same runs on a backend. Steps that need Linux today are listed and either ported or reported as not available.
+
+**Exit of step 4:** a user with KiCad 10 on Windows and no Docker routes a development board with AUTO, with the same result as on a backend at the same budget. macOS stays out.
 
 **Exit:** every row of steps 1 to 3 is in the plugin with its A/B recorded, or KILLED with a reason.
 
