@@ -671,6 +671,8 @@ If 1 to 4 do not reach 15 of 22, stop and report which boards miss and why; anot
 
 **Skipped, abandoned in our fork:** GPU, Metal, macOS.
 
+**Later upstream work (owner, 2027-01-01).** Once a month the upstream repository is checked for work worth taking. The tag `upstream-synced-2027-01-01` in our TraceMaker repository marks the upstream commit taken so far (`22b9eeea`); `git log --no-merges <newest upstream-synced tag>..<upstream main>` is what is new. Each upstream merge gets a new dated tag, old ones are not moved. The check only reports: porting and merging wait for the owner. Merge upstream with a merge commit, never squashed, so that git knows what is already in.
+
 **Step 4: the engine as a Windows program, without Docker or WSL (owner, 2027-01-01: "Add Windows").** Status: PLANNED, after steps 1 to 3. The plugin can already run on the desktop without a backend (#319), but on Windows it lacks the engine: releases are Linux builds. Upstream's Windows port is in our tree (presets `windows-cpu` and `windows-dist`, MSYS2 UCRT64), but it has never been built here.
 1. Build router and placer on Windows and run the engine's test suite there. This needs MSYS2 installed on the owner's PC or a CI machine.
 2. Same boards, same `--deterministic --seed 1 --work N` on Windows and Linux: the written boards must be the same, or every difference explained. Compare the time too.
