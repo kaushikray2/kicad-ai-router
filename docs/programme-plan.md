@@ -622,6 +622,61 @@ If 1 to 4 do not reach 15 of 22, stop and report which boards miss and why; anot
 
 ---
 
+## Engine features from upstream: bring them into the plugin (owner, 2027-01-01)
+
+**Status (2027-01-01): PLANNED.** Upstream TraceMaker added these after our fork point (d34cbd0). All of its 49 commits (without merges), up to 22b9eeea, are in our engine on branch `upstream-merge` (TraceMaker pull request 105, not merged). Checked by comparing both trees: none of upstream's 56 new options, 6 new commands or new files is missing, and no side branch of upstream holds a feature that its main branch lacks. Nothing below reaches a user before an engine release and a new pin.
+
+"Tried" means real boards, judged by KiCad 10.0.9, engine build of a6ed7f5d. Numbers are in the engine's doc 05 §90; those for guides, pin swapping, the DDR bus, the neck limit, the global planner and `build` are in ML350 `tm-upstream/demo`, `f5`, `f6_2`, `f6_3` and `bld` (2027-01-01). Names in brackets are the engine's options.
+
+**Step 1: with the next engine release.** No new choice for the user, or one checkbox each. Each needs an A/B in whole AUTO runs before it is on by default.
+
+| Feature | Tried | In the plugin | Phase |
+|---|---|---|---|
+| Speed-ups, router bug fixes, lower memory | a third of the time, same totals | comes with the pin | 4 |
+| Antenna modules are placed, others stay clear of the antenna | 7 of 7 modules | comes with the pin, in automatic placement | 3 |
+| Tracks may start from existing copper pieces; saved fills do not block | upstream's tests | comes with the pin | 4 |
+| Vias that tie cut-off ground pieces (`--stitch-vias islands`) | 66 to 61 open, no board worse | AUTO step beside `stitch` | 5 |
+| Ground vias at decoupling capacitors (`--decap-vias`) | 66 to 64 open, no board worse | checkbox | 5 |
+| Vias under thermal pads (`--thermal-vias`) | 66 to 65 open, no board worse | checkbox; vias in a pad may need filling | 5 |
+| Length matching through series resistors, xSignals (`--xsignals`, `--xsignal-group`) | USB on juniper 1.74 to 0.20 mm; DDR on upstream's demo 0.25 mm | from "Net through series parts" and the length groups of the intent, which only report today | 4 |
+| Layout check with 11 rules, board maker limits (`layout-audit`, `dfm`) | 22 boards | part of the sign-off report | 6 |
+| Labels moved off pads and the board edge (`silk`) | 69 silkscreen findings fewer, no board worse | last step, checkbox | 6 |
+| Part library with 8,731 parts | fills in missing pin names and limits | input for the intent wizard and the checks before placement | 3, 6 |
+
+**Step 2: needs something from the user.**
+
+| Feature | Tried | In the plugin | Phase |
+|---|---|---|---|
+| Route guides drawn in KiCad on a user layer (`--route-guides`) | upstream's demo: 61 % of the bus inside the corridor without, 87 % with, 94 % with `:hard` | on when the board holds a `guide:` text; the setup check lists the guides it found | 4 |
+| Capacitor tied to a chosen pin (`bind`) | 28 of 31 came nearer | field in the intent wizard | 3 |
+| Track width and vias for a current (`--net-current`, `--widen-power`, `--power-vias`) | 4 boards, no new error | from the currents of the intent, against the plugin's own `power_widen` | 5 |
+| How long a track may stay narrow (`--max-neck-mm`) | sfast_ovc: 93 tracks wider again, 148 mm, no new error; the other boards have no such tracks | setting | 5 |
+| Presets of board makers (`--fab-preset`) | keeps the limits, 3 connections more open | list in the settings | 6 |
+| Return paths, crosstalk (`--return-paths`, `--crosstalk-audit`) | run, report only | sign-off report | 6 |
+| Vias along the board edge (`--edge-via-fence`) | no error, no gain in connections | checkbox; compare with `rf_fence` | 5 |
+
+**Step 3: changes the schematic.** Only after a preview and a clear yes, with a backup of the schematic.
+
+| Feature | Tried | In the plugin | Phase |
+|---|---|---|---|
+| Pin swapping (`--swap-pins`) with write-back (`backannotate`) | upstream's demo: the swapped bus goes from 5 vias to 0 | pins that may swap are marked in the intent wizard | 4 |
+| Flipping resistors and capacitors (`--auto-swap-passives`) | 66 to 53 open, 4 boards better, 2 worse | checkbox, off | 4 |
+
+**Measure first, then decide.** `--router-mode=global-congestion` (21 boards, seeds 1, 2 and 3: 66 to 59, 67 to 57 and 68 to 58 open, no board worse, but all of it on one very full board, RWeick, with about 75 vias more), `--thermal-lanes` (42 against 47 open on 18 boards, but two to three times as slow), `--pour-after` (2 boards better, 2 worse), `--island-repair`, RF nets (`--rf-nets`: no board has an RF class), repeated channels (`--replicate-channels`: no board had any effect), `build` (from parked parts to a checked board in one command: Seborah clean, juniper routed with the faults of its own footprints, mathias could not be placed).
+
+**Kept in the engine, not planned for the plugin.**
+- The corridor modes of the global planner (`--router-mode=global`, `global-confine`): worse over 21 boards, 73 and 76 open against 66.
+- `--decap-hold` moves capacitors away from their pins. `--gloss` and `--centerline-stubs` changed nothing.
+- Upstream's own KiCad plugin (route the selected area, settings window) and the live viewer with playback. Routing only a selected area may be worth having in our plugin later.
+
+**Skipped, abandoned in our fork:** GPU, Metal, macOS.
+
+**Open question for the owner:** upstream also builds the engine for Windows without WSL or Docker. The code is in our tree; nobody builds or tests it here.
+
+**Exit:** every row of steps 1 to 3 is in the plugin with its A/B recorded, or KILLED with a reason.
+
+---
+
 ## Parallel (non-blocking)
 - **Native kernel distribution** for desktop PCM installs (P2.7b open question).
 - **Windows native verification pass** for each release (owner).
