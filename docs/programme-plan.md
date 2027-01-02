@@ -666,7 +666,7 @@ If 1 to 4 do not reach 15 of 22, stop and report which boards miss and why; anot
 
 **Kept in the engine, not planned for the plugin.**
 - The corridor modes of the global planner (`--router-mode=global`, `global-confine`): worse over 21 boards, 73 and 76 open against 66.
-- `--decap-hold` moves capacitors away from their pins. `--gloss` and `--centerline-stubs` changed nothing.
+- `--decap-hold` moves capacitors away from their pins. `--gloss` changed nothing. Neither did `--centerline-stubs`, but it looks with a grid of 0 mm unless `--pitch-um` is set and so finds almost no pad; worth one measured run with the real grid.
 - Upstream's own KiCad plugin (route the selected area, settings window) and the live viewer with playback. Routing only a selected area may be worth having in our plugin later.
 
 **Skipped, abandoned in our fork:** GPU, Metal, macOS.
